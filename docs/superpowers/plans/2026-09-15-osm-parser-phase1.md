@@ -718,11 +718,13 @@ bool XmlOsmParser::parse(QIODevice &in, OsmData &out, QString *error,
             return false;
         }
 
+        // 注意：characterOffset 按解码后字符计数，含多字节 UTF-8 时不会达到字节总数，
+        // 因此结束前显式补报 1.0（见循环后）
         if (progress && total > 0) {
             const qint64 offset = xml.characterOffset();
             if (offset >= 0) {
                 const double p = double(offset) / double(total);
-                if (p - lastReported >= 0.001 || p >= 1.0) {
+                if (p - lastReported >= 0.001) {
                     lastReported = p;
                     progress(p);
                 }
@@ -831,6 +833,9 @@ bool XmlOsmParser::parse(QIODevice &in, OsmData &out, QString *error,
             }
         }
     }
+    // 解析成功结束时显式补报 1.0，保证进度条到达 100%
+    if (progress && total > 0)
+        progress(1.0);
     return true;
 }
 
