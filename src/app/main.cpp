@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "model/osmdata.h"
 
 #include <QApplication>
 #include <QLocale>
@@ -7,6 +8,8 @@
 int main(int argc, char *argv[])
 {
     QApplication a(argc, argv);
+
+    qRegisterMetaType<std::shared_ptr<osm::OsmData>>("std::shared_ptr<osm::OsmData>");
 
     QTranslator translator;
     const QStringList uiLanguages = QLocale::system().uiLanguages();
