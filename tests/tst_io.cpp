@@ -1,0 +1,172 @@
+#include "io/osmbinaryreader.h"
+#include "io/osmbinarywriter.h"
+#include "io/osmjsonexporter.h"
+#include "model/osmdata.h"
+
+#include <QBuffer>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QtTest>
+
+using QL1S = QLatin1String;
+
+namespace {
+
+osm::OsmData makeSampleData()
+{
+    osm::OsmData data;
+    data.sourceFile = QStringLiteral("test.osm");
+    data.bounds = osm::Bounds{true, 39.0, 116.0, 40.0, 117.0};
+
+    osm::Node n1;
+    n1.id = 1;
+    n1.lat = 39.9;
+    n1.lon = 116.4;
+    n1.tags = {{QStringLiteral("name"), QStringLiteral("测试点")},
+               {QStringLiteral("highway"), QStringLiteral("bus_stop")}};
+    data.nodes.insert(1, n1);
+
+    osm::Node n2;
+    n2.id = 2;
+    n2.lat = 39.91;
+    n2.lon = 116.41;
+    data.nodes.insert(2, n2);
+
+    osm::Way w;
+    w.id = 10;
+    w.nodeIds = {1, 2};
+    w.tags = {{QStringLiteral("highway"), QStringLiteral("residential")}};
+    data.ways.insert(10, w);
+
+    osm::Relation r;
+    r.id = 100;
+    r.members = {{osm::RelationMember::Type::Way, 10, QStringLiteral("outer")},
+                 {osm::RelationMember::Type::Node, 1, QStringLiteral("admin_centre")}};
+    r.tags = {{QStringLiteral("type"), QStringLiteral("multipolygon")}};
+    data.relations.insert(100, r);
+    return data;
+}
+
+bool writeBinary(const osm::OsmData &data, QByteArray *out, QString *errorOut = nullptr)
+{
+    QBuffer buffer(out);
+    if (!buffer.open(QIODevice::WriteOnly))
+        return false;
+    QString error;
+    const bool ok = osm::io::OsmBinaryWriter().write(buffer, data, &error);
+    if (errorOut)
+        *errorOut = error;
+    return ok;
+}
+
+} // namespace
+
+class TstIo : public QObject
+{
+    Q_OBJECT
+private slots:
+    void binaryRoundtrip();
+    void binaryEmptyRoundtrip();
+    void rejectsBadMagic();
+    void rejectsBadVersion();
+    void jsonContainsAllElements();
+};
+
+void TstIo::binaryRoundtrip()
+{
+    const osm::OsmData source = makeSampleData();
+    QByteArray bytes;
+    QString err;
+    QVERIFY2(writeBinary(source, &bytes, &err), qPrintable(err));
+
+    QBuffer buffer;
+    buffer.setData(bytes);
+    QVERIFY(buffer.open(QIODevice::ReadOnly));
+    osm::OsmData out;
+    QVERIFY2(osm::io::OsmBinaryReader().read(buffer, out, &err), qPrintable(err));
+
+    QCOMPARE(out.sourceFile, source.sourceFile);
+    QVERIFY(out.bounds.valid);
+    QCOMPARE(out.bounds.minLat, source.bounds.minLat);
+    QCOMPARE(out.bounds.maxLon, source.bounds.maxLon);
+    QCOMPARE(out.nodes.size(), 2);
+    QCOMPARE(out.ways.size(), 1);
+    QCOMPARE(out.relations.size(), 1);
+
+    const osm::Node &n = out.nodes.value(1);
+    QCOMPARE(n.lat, 39.9);
+    QCOMPARE(n.tags.size(), 2);
+    QCOMPARE(n.tags.last().value, QStringLiteral("bus_stop"));
+
+    QCOMPARE(out.ways.value(10).nodeIds, (QVector<qint64>{1, 2}));
+    QCOMPARE(out.relations.value(100).members.first().ref, qint64(10));
+    QCOMPARE(out.relations.value(100).members.first().type, osm::RelationMember::Type::Way);
+}
+
+void TstIo::binaryEmptyRoundtrip()
+{
+    osm::OsmData empty;
+    QByteArray bytes;
+    QString err;
+    QVERIFY2(writeBinary(empty, &bytes, &err), qPrintable(err));
+    QBuffer buffer;
+    buffer.setData(bytes);
+    buffer.open(QIODevice::ReadOnly);
+    osm::OsmData out;
+    QVERIFY2(osm::io::OsmBinaryReader().read(buffer, out, &err), qPrintable(err));
+    QVERIFY(out.isEmpty());
+    QVERIFY(!out.bounds.valid);
+}
+
+void TstIo::rejectsBadMagic()
+{
+    QByteArray bytes;
+    QString err;
+    QVERIFY(writeBinary(makeSampleData(), &bytes, &err));
+    bytes[0] = 'X'; // 破坏 magic
+    QBuffer buffer;
+    buffer.setData(bytes);
+    buffer.open(QIODevice::ReadOnly);
+    osm::OsmData out;
+    QVERIFY(!osm::io::OsmBinaryReader().read(buffer, out, &err));
+    QVERIFY(err.contains(QL1S("magic")));
+}
+
+void TstIo::rejectsBadVersion()
+{
+    QByteArray bytes;
+    QString err;
+    QVERIFY(writeBinary(makeSampleData(), &bytes, &err));
+    bytes[4] = char(0xFF); // 破坏 version 低位（LittleEndian）
+    QBuffer buffer;
+    buffer.setData(bytes);
+    buffer.open(QIODevice::ReadOnly);
+    osm::OsmData out;
+    QVERIFY(!osm::io::OsmBinaryReader().read(buffer, out, &err));
+    // 注意：QLatin1String 不做 UTF-8 解码，非 ASCII 字面量必须用 QStringLiteral
+    QVERIFY2(err.contains(QStringLiteral("版本")), qPrintable(err));
+}
+
+void TstIo::jsonContainsAllElements()
+{
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    QVERIFY(buffer.open(QIODevice::WriteOnly));
+    QString error;
+    QVERIFY2(osm::io::OsmJsonExporter().write(buffer, makeSampleData(), &error), qPrintable(error));
+
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(bytes, &parseError);
+    QCOMPARE(parseError.error, QJsonParseError::NoError);
+    const QJsonObject root = doc.object();
+    QCOMPARE(root.value(QL1S("nodes")).toArray().size(), 2);
+    QCOMPARE(root.value(QL1S("ways")).toArray().size(), 1);
+    QCOMPARE(root.value(QL1S("relations")).toArray().size(), 1);
+    const QJsonObject node = root.value(QL1S("nodes")).toArray().first().toObject();
+    QCOMPARE(node.value(QL1S("id")).toVariant().toLongLong(), qint64(1));
+    QCOMPARE(node.value(QL1S("tags")).toArray().first().toObject().value(QL1S("k")).toString(),
+             QStringLiteral("name"));
+}
+
+QTEST_APPLESS_MAIN(TstIo)
+#include "tst_io.moc"

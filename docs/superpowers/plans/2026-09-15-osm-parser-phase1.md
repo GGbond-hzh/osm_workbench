@@ -1023,7 +1023,8 @@ void TstIo::rejectsBadVersion()
     osm::OsmData out;
     QString error;
     QVERIFY(!osm::io::OsmBinaryReader().read(buffer, out, &error));
-    QVERIFY(error.contains(QL1S("版本")));
+    // 注意：QLatin1String 不做 UTF-8 解码，非 ASCII 字面量必须用 QStringLiteral
+    QVERIFY(error.contains(QStringLiteral("版本")));
 }
 
 void TstIo::jsonContainsAllElements()
