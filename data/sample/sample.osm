@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="osm_workbench_sample">
+  <bounds minlat="39.90" minlon="116.39" maxlat="39.92" maxlon="116.41"/>
+  <node id="1001" lat="39.905" lon="116.397">
+    <tag k="name" v="天安门广场"/>
+    <tag k="highway" v="crossing"/>
+  </node>
+  <node id="1002" lat="39.906" lon="116.398">
+    <tag k="highway" v="traffic_signals"/>
+  </node>
+  <node id="1003" lat="39.907" lon="116.399"/>
+  <node id="1004" lat="39.908" lon="116.400">
+    <tag k="amenity" v="cafe"/>
+    <tag k="name" v="测试咖啡"/>
+  </node>
+  <way id="2001">
+    <nd ref="1001"/>
+    <nd ref="1002"/>
+    <nd ref="1003"/>
+    <nd ref="1004"/>
+    <tag k="highway" v="residential"/>
+    <tag k="name" v="测试路"/>
+  </way>
+  <relation id="3001">
+    <member type="way" ref="2001" role="outer"/>
+    <member type="node" ref="1001" role="admin_centre"/>
+    <tag k="type" v="multipolygon"/>
+    <tag k="landuse" v="residential"/>
+  </relation>
+</osm>

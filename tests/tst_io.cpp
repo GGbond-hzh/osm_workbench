@@ -162,8 +162,14 @@ void TstIo::jsonContainsAllElements()
     QCOMPARE(root.value(QL1S("nodes")).toArray().size(), 2);
     QCOMPARE(root.value(QL1S("ways")).toArray().size(), 1);
     QCOMPARE(root.value(QL1S("relations")).toArray().size(), 1);
-    const QJsonObject node = root.value(QL1S("nodes")).toArray().first().toObject();
-    QCOMPARE(node.value(QL1S("id")).toVariant().toLongLong(), qint64(1));
+    // QHash 迭代顺序随机，不能假设数组顺序——按 id 查找
+    QJsonObject node;
+    const QJsonArray nodeArray = root.value(QL1S("nodes")).toArray();
+    for (const QJsonValue &v : nodeArray) {
+        if (v.toObject().value(QL1S("id")).toVariant().toLongLong() == 1)
+            node = v.toObject();
+    }
+    QVERIFY(!node.isEmpty());
     QCOMPARE(node.value(QL1S("tags")).toArray().first().toObject().value(QL1S("k")).toString(),
              QStringLiteral("name"));
 }
