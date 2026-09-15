@@ -296,9 +296,9 @@ struct Way {
 struct RelationMember {
     enum class Type { Node, Way, Relation };
 
+    Type type = Type::Node;
     qint64 ref = 0;
     QString role;
-    Type type = Type::Node;
 };
 
 inline QDataStream &operator<<(QDataStream &s, const RelationMember &m)
