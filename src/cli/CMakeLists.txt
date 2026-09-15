@@ -1,0 +1,5 @@
+qt_add_executable(osm_cli main.cpp)
+target_link_libraries(osm_cli PRIVATE osm_core Qt6::Core)
+if(WIN32)
+    target_link_libraries(osm_cli PRIVATE psapi)
+endif()
