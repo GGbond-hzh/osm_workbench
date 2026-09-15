@@ -80,3 +80,8 @@ CMakeLists.txt.user*
 .rcc/
 .uic/
 /build*/
+
+# OSM 数据与中间格式
+*.osmx
+/data/*
+!/data/sample/
