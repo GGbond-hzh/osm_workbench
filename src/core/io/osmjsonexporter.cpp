@@ -10,6 +10,7 @@ namespace osm::io {
 
 namespace {
 
+// 标签列表 → JSON 数组 [{"k": ..., "v": ...}, ...]
 QJsonArray tagsToJson(const QVector<Tag> &tags)
 {
     QJsonArray array;
@@ -22,6 +23,10 @@ QJsonArray tagsToJson(const QVector<Tag> &tags)
 
 bool OsmJsonExporter::write(QIODevice &out, const OsmData &data, QString *error)
 {
+    // JSON 结构：{source_file, nodes[], ways[], relations[]}
+    // 字段命名与 OSM 惯例一致：nds（路径节点）、members（关系成员）
+
+    // nodes：id/lat/lon/tags
     QJsonArray nodes;
     for (auto it = data.nodes.cbegin(); it != data.nodes.cend(); ++it) {
         const Node &n = it.value();
@@ -31,6 +36,7 @@ bool OsmJsonExporter::write(QIODevice &out, const OsmData &data, QString *error)
                                  {QStringLiteral("tags"), tagsToJson(n.tags)}});
     }
 
+    // ways：id/nds（节点引用序列）/tags
     QJsonArray ways;
     for (auto it = data.ways.cbegin(); it != data.ways.cend(); ++it) {
         const Way &w = it.value();
@@ -42,11 +48,13 @@ bool OsmJsonExporter::write(QIODevice &out, const OsmData &data, QString *error)
                                 {QStringLiteral("tags"), tagsToJson(w.tags)}});
     }
 
+    // relations：id/members（type/ref/role）/tags
     QJsonArray relations;
     for (auto it = data.relations.cbegin(); it != data.relations.cend(); ++it) {
         const Relation &r = it.value();
         QJsonArray members;
         for (const RelationMember &m : r.members) {
+            // 枚举转字符串，保持 JSON 可读性
             QString type;
             switch (m.type) {
             case RelationMember::Type::Node: type = QStringLiteral("node"); break;
@@ -62,6 +70,7 @@ bool OsmJsonExporter::write(QIODevice &out, const OsmData &data, QString *error)
                                      {QStringLiteral("tags"), tagsToJson(r.tags)}});
     }
 
+    // 组装根对象并整块写出（缩进格式便于阅读）
     QJsonObject root;
     root.insert(QStringLiteral("source_file"), data.sourceFile);
     root.insert(QStringLiteral("nodes"), nodes);

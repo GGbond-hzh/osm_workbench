@@ -7,7 +7,7 @@ void OsmData::clear()
     nodes.clear();
     ways.clear();
     relations.clear();
-    bounds = Bounds{};
+    bounds = Bounds{}; // 重置为无效状态
     sourceFile.clear();
 }
 
