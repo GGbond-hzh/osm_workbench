@@ -1,4 +1,5 @@
 add_library(osm_core STATIC
+    cleaner/osmcleaner.cpp
     model/osmdata.cpp
     parser/osmparser.cpp
     parser/xmlparser.cpp
