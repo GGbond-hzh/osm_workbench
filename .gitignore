@@ -86,6 +86,3 @@ CMakeLists.txt.user*
 *.osmx
 /data/*
 !/data/sample/
-
-# qmlcache
-qmlcache/*
