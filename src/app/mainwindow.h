@@ -29,7 +29,8 @@ private slots:
     void onBrowseClicked();
     void onParseClicked();
     void onCancelClicked();
-    void onParseFinished(std::shared_ptr<osm::OsmData> data, double elapsedMs);
+    // [改动] 修改：onParseFinished 新增参数 peakMemoryBytes，接收 ParseWorker 传来的解析内存占用
+    void onParseFinished(std::shared_ptr<osm::OsmData> data, double elapsedMs, qint64 peakMemoryBytes);
     void onParseFailed(const QString &message);
 
 private:

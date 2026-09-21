@@ -43,7 +43,7 @@ MainWindow::~MainWindow()
 void MainWindow::onBrowseClicked()
 {
     const QString path = QFileDialog::getOpenFileName(this, tr("选择 OSM 文件"),
-                                                      QString(), tr("OSM 文件 (*.osm)"));
+                                                      QString(), tr("OSM 文件 (*.osm *.pbf)")); // [改动] 修改：过滤器支持 .pbf
     if (!path.isEmpty())
         ui->fileEdit->setText(path);
 }
@@ -78,7 +78,8 @@ void MainWindow::onCancelClicked()
         QMetaObject::invokeMethod(m_worker, "cancel", Qt::QueuedConnection);
 }
 
-void MainWindow::onParseFinished(std::shared_ptr<osm::OsmData> data, double elapsedMs)
+// [改动] 修改：函数签名新增参数 peakMemoryBytes，接收解析内存占用（字节；-1 表示不可用）
+void MainWindow::onParseFinished(std::shared_ptr<osm::OsmData> data, double elapsedMs, qint64 peakMemoryBytes)
 {
     m_thread->quit();
     m_thread->wait();
@@ -92,11 +93,17 @@ void MainWindow::onParseFinished(std::shared_ptr<osm::OsmData> data, double elap
     ui->progressBar->setVisible(false);
 
     const osm::OsmStats stats = osm::computeStats(*m_data);
-    ui->statsLabel->setText(tr("节点数: %1\n路径数: %2\n关系数: %3\n解析耗时: %4 ms")
-                                .arg(stats.nodeCount)
-                                .arg(stats.wayCount)
-                                .arg(stats.relationCount)
-                                .arg(elapsedMs, 0, 'f', 0));
+    // [改动] 修改：概览文本由 4 项改为 5 项，新增“解析内存占用”一行
+    QString statsText = tr("节点数: %1\n路径数: %2\n关系数: %3\n解析耗时: %4 ms")
+                            .arg(stats.nodeCount)
+                            .arg(stats.wayCount)
+                            .arg(stats.relationCount)
+                            .arg(elapsedMs, 0, 'f', 0);
+    if (peakMemoryBytes >= 0)
+        statsText += tr("\n解析内存占用: %1 MB").arg(peakMemoryBytes / 1048576.0, 0, 'f', 2);
+    else
+        statsText += tr("\n解析内存占用: 不可用");
+    ui->statsLabel->setText(statsText);
 
     const int top = qMin(20, stats.tagKeyCounts.size());
     ui->tagTable->setRowCount(top);

@@ -20,7 +20,7 @@
       <item>
        <widget class="QLineEdit" name="fileEdit">
         <property name="placeholderText">
-         <string>选择 OSM 文件（.osm）…</string>
+         <string>选择 OSM 文件（.osm / .pbf）…</string>
         </property>
        </widget>
       </item>

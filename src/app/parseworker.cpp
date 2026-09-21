@@ -5,6 +5,35 @@
 #include <QElapsedTimer>
 #include <QFile>
 
+// ============ [改动] 新增：解析内存占用测量（Windows 用 psapi，其他平台返回 -1） ============
+#ifdef Q_OS_WIN
+#include <windows.h> // 必须先于 psapi.h（后者依赖 WINAPI/BOOL 定义）
+#include <psapi.h>
+#endif
+
+// [改动] 新增：读取当前进程工作集大小（字节），失败返回 -1
+static qint64 currentWorkingSetBytes()
+{
+#ifdef Q_OS_WIN
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc)))
+        return static_cast<qint64>(pmc.WorkingSetSize);
+#endif
+    return -1;
+}
+
+// [改动] 新增：读取当前进程历史峰值工作集大小（字节），失败返回 -1
+static qint64 peakWorkingSetBytes()
+{
+#ifdef Q_OS_WIN
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc)))
+        return static_cast<qint64>(pmc.PeakWorkingSetSize);
+#endif
+    return -1;
+}
+// ============ [改动] 结束 ============
+
 ParseWorker::ParseWorker(QObject *parent)
     : QObject(parent)
 {
@@ -24,13 +53,18 @@ void ParseWorker::run()
     }
     auto parser = osm::OsmParser::createForPath(m_path);
     if (!parser) {
-        emit failed(tr("不支持的文件格式（仅支持 .osm XML 文件）"));
+        // [改动] 修改：提示文案支持 .pbf 二进制格式
+        emit failed(tr("不支持的文件格式（支持 .osm XML 与 .pbf 二进制文件）"));
         return;
     }
     auto data = std::make_shared<osm::OsmData>();
     QString error;
     QElapsedTimer timer;
     timer.start();
+
+    // [改动] 新增：解析前记录基线内存，用于计算本次解析的净增量（排除程序自身基线）
+    const qint64 baselineBytes = currentWorkingSetBytes();
+
     const bool ok = parser->parse(file, *data, &error,
                                   [this](double p) { emit progressChanged(int(p * 100.0)); },
                                   &m_cancel);
@@ -38,7 +72,15 @@ void ParseWorker::run()
         emit failed(error.isEmpty() ? tr("解析失败") : error);
         return;
     }
-    emit finished(std::move(data), timer.elapsed());
+
+    // [改动] 新增：解析后计算本次解析的峰值内存净增量（峰值 - 基线，防止负数）
+    const qint64 peakBytes = peakWorkingSetBytes();
+    const qint64 netPeakBytes = (baselineBytes >= 0 && peakBytes >= 0)
+                                    ? qMax<qint64>(0, peakBytes - baselineBytes)
+                                    : -1;
+
+    // [改动] 修改：finished 信号多传一个参数 netPeakBytes（解析内存占用，字节；-1 表示不可用）
+    emit finished(std::move(data), timer.elapsed(), netPeakBytes);
 }
 
 void ParseWorker::cancel()

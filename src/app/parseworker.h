@@ -24,7 +24,8 @@ public slots:
 
 signals:
     void progressChanged(int percent);
-    void finished(std::shared_ptr<osm::OsmData> data, double elapsedMs);
+    // [改动] 修改：finished 信号新增参数 peakMemoryBytes（本次解析内存占用，字节；-1 表示不可用）
+    void finished(std::shared_ptr<osm::OsmData> data, double elapsedMs, qint64 peakMemoryBytes);
     void failed(const QString &message);
 
 private:

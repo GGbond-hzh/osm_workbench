@@ -48,6 +48,11 @@ static void printStats(QTextStream &out, const osm::OsmStats &stats, qint64 elap
 
 int main(int argc, char *argv[])
 {
+#ifdef Q_OS_WIN
+    // 将控制台输入/输出代码页设为 UTF-8，避免中文在默认 GBK 控制台下显示为乱码
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+#endif
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("osm_cli"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
@@ -96,7 +101,8 @@ int main(int argc, char *argv[])
     } else {
         auto osmParser = osm::OsmParser::createForPath(inputPath);
         if (!osmParser) {
-            QTextStream(stderr) << "不支持的文件格式: " << inputPath << "（支持 .osm 与 .osmx）\n";
+            // [改动] 修改：提示文案支持 .pbf 二进制格式
+            QTextStream(stderr) << "不支持的文件格式: " << inputPath << "（支持 .osm、.pbf 与 .osmx）\n";
             return 1;
         }
         if (!osmParser->parse(in, data, &error)) {
