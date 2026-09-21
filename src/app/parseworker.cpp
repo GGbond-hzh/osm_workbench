@@ -58,6 +58,8 @@ void ParseWorker::run()
         return;
     }
     auto data = std::make_shared<osm::OsmData>();
+    // 当前 QML 界面仅显示概览和标签分布，不需要持久化所有几何要素。
+    data->summaryOnly = true;
     QString error;
     QElapsedTimer timer;
     timer.start();

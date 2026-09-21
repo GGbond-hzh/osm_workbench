@@ -2,7 +2,7 @@
 
 OSM 数据导入与处理工具。第一阶段：OSM XML 解析器，支持解析 node/way/relation，保存为自定义中间格式（.osmx），提供 GUI 与命令行两个可运行程序。
 
-技术栈：Qt 6.5+ / C++17 / CMake / Qt Test，目标平台 Windows 桌面。
+技术栈：Qt 6.5+ / C++17 / CMake / Qt Test，GUI 基于 Qt Quick (QML)，目标平台 Windows 桌面。
 
 ## 目录结构
 
@@ -68,7 +68,7 @@ osm_cli data/sample/sample.osm -o out.osmx --json out.json --stats
 
 ## GUI
 
-启动 `osm_workbench.exe`：浏览选择 .osm 文件 → 解析（后台线程，可取消）→ 概览统计 + 标签分布表。
+启动 `osm_workbench.exe`：浏览选择 .osm 文件 → 解析（后台线程，可取消）→ 概览统计 + 标签分布表。界面由 QML 实现（`src/app/qml/`），C++ 侧通过 `AppController` 暴露状态与操作。
 
 ## 中间格式 .osmx
 

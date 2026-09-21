@@ -43,6 +43,7 @@ private slots:
     void emptyDataGivesZeroStats();
     void tagCountsSortedDescending();
     void tieBreaksByKey();
+    void summaryOnlyKeepsEquivalentStats();
 };
 
 void TstStats::countsElements()
@@ -79,6 +80,28 @@ void TstStats::tieBreaksByKey()
     // highway 与 name 同为 1 次，按 key 升序：highway 在前
     const osm::OsmStats stats = osm::computeStats(makeTaggedData());
     QVERIFY(stats.tagKeyCounts[1].key < stats.tagKeyCounts[2].key);
+}
+
+void TstStats::summaryOnlyKeepsEquivalentStats()
+{
+    osm::OsmData data;
+    data.summaryOnly = true;
+    osm::Node node;
+    node.id = 1;
+    node.tags = {{QStringLiteral("name"), QStringLiteral("node")}};
+    osm::Way way;
+    way.id = 2;
+    way.tags = {{QStringLiteral("highway"), QStringLiteral("service")},
+                {QStringLiteral("name"), QStringLiteral("way")}};
+    data.addNode(node);
+    data.addWay(way);
+
+    const osm::OsmStats stats = osm::computeStats(data);
+    QVERIFY(data.nodes.isEmpty());
+    QCOMPARE(stats.nodeCount, qint64(1));
+    QCOMPARE(stats.wayCount, qint64(1));
+    QCOMPARE(stats.tagKeyCounts[0].key, QStringLiteral("name"));
+    QCOMPARE(stats.tagKeyCounts[0].count, qint64(2));
 }
 
 QTEST_APPLESS_MAIN(TstStats)

@@ -290,7 +290,7 @@ bool parseNode(const char *data, int len, const QVector<QString> &st,
         if (keys[i] < quint64(st.size()) && vals[i] < quint64(st.size()))
             node.tags.append(Tag{st[int(keys[i])], st[int(vals[i])]});
     }
-    out.nodes.insert(node.id, node);
+    out.addNode(node);
     return true;
 }
 
@@ -338,10 +338,6 @@ bool parseDenseNodes(const char *data, int len, const QVector<QString> &st,
     acc = 0;
     for (qint64 &v : lons) { acc += v; v = acc; }
 
-    // delta 解码 keys_vals
-    qint32 kvAcc = 0;
-    for (qint32 &v : keysVals) { kvAcc += v; v = kvAcc; }
-
     int kvIdx = 0;
     for (int i = 0; i < ids.size(); ++i) {
         Node node;
@@ -360,7 +356,7 @@ bool parseDenseNodes(const char *data, int len, const QVector<QString> &st,
         if (kvIdx < keysVals.size())
             ++kvIdx; // 跳过节点分隔符 0
 
-        out.nodes.insert(node.id, node);
+        out.addNode(node);
     }
     return true;
 }
@@ -408,7 +404,7 @@ bool parseWay(const char *data, int len, const QVector<QString> &st, OsmData &ou
         ref += delta;
         way.nodeIds.append(ref);
     }
-    out.ways.insert(way.id, way);
+    out.addWay(way);
     return true;
 }
 
@@ -481,7 +477,7 @@ bool parseRelation(const char *data, int len, const QVector<QString> &st, OsmDat
             m.role = st[rolesSid[i]];
         rel.members.append(m);
     }
-    out.relations.insert(rel.id, rel);
+    out.addRelation(rel);
     return true;
 }
 
