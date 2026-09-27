@@ -1,19 +1,233 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// 概览页：对应原 overviewTab 的 statsLabel 多行统计文本
 Item {
     id: root
 
-    Label {
-        id: statsLabel
-        anchors.top: parent.top
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.margins: 12
-        text: ctrl.statsText
-        wrapMode: Text.Wrap
-        verticalAlignment: Text.AlignTop
+    property var theme: null
+    property bool statsValid: false
+    readonly property color bg1: theme ? theme.bg1 : "#252526"
+    readonly property color bg3: theme ? theme.bg3 : "#333337"
+    readonly property color lineSoft: theme ? theme.lineSoft : "#333338"
+    readonly property color text0: theme ? theme.text0 : "#ededed"
+    readonly property color text1: theme ? theme.text1 : "#c9c9c9"
+    readonly property color text2: theme ? theme.text2 : "#999999"
+    readonly property color text3: theme ? theme.text3 : "#777777"
+    readonly property color accent: theme ? theme.accent : "#ff7c34"
+    readonly property color accentSoft: theme ? theme.accentSoft : "#3b2a21"
+    readonly property color blue: theme ? theme.blue : "#4aa8ff"
+    readonly property color blueSoft: theme ? theme.blueSoft : "#213244"
+    readonly property color green: theme ? theme.green : "#67cf7a"
+    readonly property color yellow: theme ? theme.yellow : "#f2c94c"
+
+    readonly property string nodeCount: statValue(qsTr("节点数: "))
+    readonly property string wayCount: statValue(qsTr("路径数: "))
+    readonly property string relationCount: statValue(qsTr("关系数: "))
+    readonly property string elapsedText: statValue(qsTr("解析耗时: "))
+    readonly property string memoryText: statValue(qsTr("解析内存占用: "))
+
+    function statValue(prefix) {
+        if (!root.statsValid || ctrl.statsText === qsTr("尚未解析数据"))
+            return "—"
+        const lines = ctrl.statsText.split("\n")
+        for (let i = 0; i < lines.length; ++i) {
+            if (lines[i].indexOf(prefix) === 0)
+                return lines[i].substring(prefix.length).trim()
+        }
+        return "—"
+    }
+
+    component StatCard: Rectangle {
+        id: card
+        property string label: ""
+        property string value: "—"
+        property string note: ""
+        property color valueColor: root.accent
+
+        Layout.fillWidth: true
+        Layout.minimumWidth: 150
+        Layout.preferredHeight: 108
+        color: root.bg1
+        border.color: root.lineSoft
+        radius: 5
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 14
+            spacing: 4
+
+            Label {
+                text: card.label
+                color: root.text2
+                font.pixelSize: 11
+            }
+
+            Label {
+                Layout.fillWidth: true
+                text: card.value
+                color: card.valueColor
+                font.family: "Cascadia Mono"
+                font.pixelSize: 22
+                font.bold: true
+                elide: Text.ElideRight
+            }
+
+            Item { Layout.fillHeight: true }
+
+            Label {
+                Layout.fillWidth: true
+                text: card.note
+                color: root.text3
+                font.pixelSize: 10
+                elide: Text.ElideRight
+            }
+        }
+    }
+
+    ScrollView {
+        id: overviewScroll
+        anchors.fill: parent
+        clip: true
+
+        ColumnLayout {
+            width: Math.max(0, overviewScroll.width - 12)
+            spacing: 0
+
+            GridLayout {
+                Layout.fillWidth: true
+                Layout.margins: 14
+                columns: width >= 760 ? 4 : (width >= 390 ? 2 : 1)
+                columnSpacing: 10
+                rowSpacing: 10
+
+                StatCard {
+                    label: qsTr("节点数 node")
+                    value: root.nodeCount
+                    note: qsTr("OSM 节点元素")
+                    valueColor: root.accent
+                }
+
+                StatCard {
+                    label: qsTr("路径数 way")
+                    value: root.wayCount
+                    note: qsTr("由节点引用组成")
+                    valueColor: root.blue
+                }
+
+                StatCard {
+                    label: qsTr("关系数 relation")
+                    value: root.relationCount
+                    note: qsTr("包含成员和角色")
+                    valueColor: root.green
+                }
+
+                StatCard {
+                    label: qsTr("解析耗时")
+                    value: root.elapsedText
+                    note: root.memoryText !== "—" ? qsTr("内存占用 %1").arg(root.memoryText) : qsTr("等待解析结果")
+                    valueColor: root.yellow
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: 14
+                Layout.rightMargin: 14
+                Layout.preferredHeight: 154
+                color: root.bg1
+                border.color: root.lineSoft
+                radius: 5
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 14
+                    spacing: 8
+
+                    Label {
+                        text: qsTr("解析流程")
+                        color: root.text0
+                        font.bold: true
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+
+                        Repeater {
+                            model: [
+                                { step: "1", title: qsTr("选择文件"), text: qsTr("OSM XML、PBF 或 XML") },
+                                { step: "2", title: qsTr("后台解析"), text: qsTr("解析期间可查看进度或取消") },
+                                { step: "3", title: qsTr("查看统计"), text: qsTr("节点、路径、关系与标签分布") }
+                            ]
+
+                            delegate: ColumnLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                spacing: 4
+
+                                Rectangle {
+                                    Layout.preferredWidth: 26
+                                    Layout.preferredHeight: 26
+                                    radius: 13
+                                    color: root.accentSoft
+
+                                    Label {
+                                        anchors.centerIn: parent
+                                        text: modelData.step
+                                        color: root.accent
+                                        font.bold: true
+                                    }
+                                }
+
+                                Label {
+                                    text: modelData.title
+                                    color: root.text0
+                                    font.bold: true
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: modelData.text
+                                    color: root.text3
+                                    font.pixelSize: 10
+                                    wrapMode: Text.WordWrap
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.margins: 14
+                Layout.topMargin: 0
+                Layout.preferredHeight: 72
+                color: root.blueSoft
+                radius: 5
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: 14
+                    spacing: 10
+
+                    Label {
+                        text: qsTr("性能要求")
+                        color: root.blue
+                        font.bold: true
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("第一阶段目标为解析 10 万节点小于 5 秒。正式测试数据请以报告中的实测环境、耗时和峰值内存为准。")
+                        color: root.text1
+                        wrapMode: Text.WordWrap
+                    }
+                }
+            }
+        }
     }
 }
