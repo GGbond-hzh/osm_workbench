@@ -23,6 +23,7 @@ ApplicationWindow {
     property bool statusBusy: false
     property bool statusError: false
     property bool statsValid: false
+    property bool exporting: false
     property var events: []
 
     readonly property color bg0: darkMode ? "#1e1e1e" : "#f1f2f4"
@@ -99,6 +100,37 @@ ApplicationWindow {
         statusBusy = false
         statusError = false
         activeView = 0
+    }
+
+    FileDialog {
+        id: exportDialog
+        title: qsTr("导出数据")
+        fileMode: FileDialog.SaveFile
+        nameFilters: [
+            qsTr("OSMX 中间格式 (*.osmx)"),
+            qsTr("JSON 调试文件 (*.json)")
+        ]
+        onAccepted: {
+            let path = selectedFile.toString()
+            const lower = path.toLowerCase()
+            // 按所选过滤器补默认扩展名（扩展名决定导出格式）。
+            // Qt 6.10 中 selectedNameFilter 是 nameFilter 对象，用其 extensions 列表判断
+            if (selectedNameFilter.extensions.indexOf("json") >= 0 && !lower.endsWith(".json"))
+                path += ".json"
+            else if (selectedNameFilter.extensions.indexOf("osmx") >= 0 && !lower.endsWith(".osmx"))
+                path += ".osmx"
+            window.exporting = true
+            window.addEvent(qsTr("开始导出：%1").arg(window.sourceName(path)), "warning")
+            window.statusText = qsTr("正在导出…")
+            ctrl.exportTo(path)
+        }
+    }
+
+    MessageDialog {
+        id: exportConfirmDialog
+        title: qsTr("导出确认")
+        buttons: MessageDialog.Ok | MessageDialog.Cancel
+        onAccepted: exportDialog.open()
     }
 
     FileDialog {
@@ -331,6 +363,19 @@ ApplicationWindow {
                             text: qsTr("取消解析")
                             enabled: ctrl.busy
                             onClicked: ctrl.cancel()
+                        }
+                        RibbonButton {
+                            text: qsTr("导出…")
+                            enabled: !ctrl.busy && ctrl.filePath.length > 0 && window.statsValid
+                            onClicked: {
+                                // 大文件需全量解析，先确认再选保存路径
+                                if (ctrl.fileSizeBytes > 100 * 1024 * 1024) {
+                                    exportConfirmDialog.text = qsTr("源文件约 %1 MB，导出将重新全量解析数据，可能需要 GB 级内存与较长时间。确认导出？").arg(Math.round(ctrl.fileSizeBytes / 1048576))
+                                    exportConfirmDialog.open()
+                                } else {
+                                    exportDialog.open()
+                                }
+                            }
                         }
                         RibbonButton {
                             text: qsTr("清空本页状态")
@@ -954,7 +999,7 @@ ApplicationWindow {
             statusBusy = ctrl.busy
             if (ctrl.busy) {
                 statusError = false
-                statusText = qsTr("正在解析…")
+                statusText = window.exporting ? qsTr("正在导出…") : qsTr("正在解析…")
             }
         }
 
@@ -972,6 +1017,24 @@ ApplicationWindow {
             statusError = true
             statsValid = false
             statusText = qsTr("解析失败")
+            addEvent(message, "error")
+            messageDialog.text = message
+            messageDialog.open()
+        }
+
+        function onExportFinished(path, elapsedMs) {
+            window.exporting = false
+            statusBusy = false
+            statusError = false
+            statusText = qsTr("导出完成")
+            addEvent(qsTr("导出完成：%1（耗时 %2 s）").arg(window.sourceName(path)).arg((elapsedMs / 1000).toFixed(1)), "success")
+        }
+
+        function onExportFailed(message) {
+            window.exporting = false
+            statusBusy = false
+            statusError = true
+            statusText = qsTr("导出失败")
             addEvent(message, "error")
             messageDialog.text = message
             messageDialog.open()
