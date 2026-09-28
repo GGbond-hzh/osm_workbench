@@ -605,14 +605,15 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
         onAccepted: {
             let path = selectedFile.toString()
             const lower = path.toLowerCase()
-            // 按所选过滤器补默认扩展名（扩展名决定导出格式）
-            if (selectedNameFilter.indexOf("*.json") >= 0 && !lower.endsWith(".json"))
+            // 按所选过滤器补默认扩展名（扩展名决定导出格式）。
+            // Qt 6.10 中 selectedNameFilter 是 nameFilter 对象，用其 extensions 列表判断
+            if (selectedNameFilter.extensions.indexOf("json") >= 0 && !lower.endsWith(".json"))
                 path += ".json"
-            else if (selectedNameFilter.indexOf("*.osmx") >= 0 && !lower.endsWith(".osmx"))
+            else if (selectedNameFilter.extensions.indexOf("osmx") >= 0 && !lower.endsWith(".osmx"))
                 path += ".osmx"
             window.exporting = true
-            addEvent(qsTr("开始导出：%1").arg(window.sourceName(path)), "warning")
-            statusText = qsTr("正在导出…")
+            window.addEvent(qsTr("开始导出：%1").arg(window.sourceName(path)), "warning")
+            window.statusText = qsTr("正在导出…")
             ctrl.exportTo(path)
         }
     }
@@ -719,11 +720,26 @@ git commit -m "docs: document GUI export feature in readme"
 
 ---
 
+## 修订执行记录（2026-09-28，根因修复）
+
+GUI 实测发现：大文件 JSON 导出耗时约 5 分钟、峰值内存 8.4GB、无写入进度，疑似 OOM（详见规范第 8 节修订）。追加执行任务：
+
+### Task 5（已执行）: 流式 JSON 写入器（核心库根因修复）
+
+- tst_io 新增 `jsonReportsProgressToCompletion` / `jsonCancelStopsWriting`（先红后绿）
+- `OsmJsonExporter::write` 重写为流式：JsonStream 分块缓冲 256KB 直写，不构建 JSON DOM；签名扩展 progress/cancel 参数（默认值，CLI 调用不变）；输出改紧凑格式
+- 修复过程中发现并修复：writeTags 在 key("tags") 后错误输出逗号（tst_io jsonContainsAllElements 拦截）
+- ExportWorker JSON 分支透传 progress/cancel，取消统一归一化为"导出已取消"
+- tst_exportworker 新增 `jsonExportReportsWriteProgress`
+- 实测（Debug 构建，湖北 901 万节点）：写入 4.9min→2min，峰值内存 8438MB→1387MB（≈解析本身开销），产物 1.93GB→767MB；"id" 字段计数与结尾闭合校验通过
+- 提交：`2afe797 fix: stream JSON export to avoid DOM memory blowup and add write progress`
+
 ## 完成标准（Definition of Done）
 
-- `ctest` 全绿：现有 5 个测试 + tst_exportworker（6 项）
+- `ctest` 全绿：现有 5 个测试 + tst_exportworker（7 项）
 - GUI 完成 选择→解析→导出（.osmx/.json 双格式）全流程，busy 互斥生效
 - 导出产物可被 `osm_cli` 回读验证（.osmx）
 - 大文件（>100MB）导出前弹确认；导出可取消
+- JSON 导出内存常量级（流式），写入阶段有进度反馈
 - 每任务独立提交
 - 备注：GUI 发布包（`Desktop\publish\osm_workbench.exe`）如需要更新，需 Release 构建后 windeployqt 重新部署——本计划不包含发布步骤，完成后另行处理
