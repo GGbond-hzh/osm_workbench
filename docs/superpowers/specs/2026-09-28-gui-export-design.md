@@ -101,3 +101,15 @@ run() 流程（后台线程执行）：
 - 不做导出进度百分比之外的细节（如剩余时间估算）
 - 不做其他格式（GeoJSON/Shapefile 等——属于后续"标准化导出"子系统）
 - 不做 CLI 改动
+
+## 8. 修订（2026-09-28：流式 JSON 写入器）
+
+**问题（实测，湖北 PBF 901 万节点）**：原 OsmJsonExporter 全量构建 QJsonDocument DOM——峰值内存 8.4 GB、写入耗时约 5 分钟且无进度反馈，GUI 大文件 JSON 导出疑似 OOM。
+
+**修订内容**：
+1. `OsmJsonExporter::write` 重写为**流式写入**：边遍历三容器边写 JSON 文本（分块缓冲 256KB 刷盘），不再构建 JSON DOM；内存占用降至常量级。签名扩展为：
+   `bool write(QIODevice &out, const OsmData &data, QString *error = nullptr, std::function<void(double)> progress = {}, std::atomic_bool *cancel = nullptr);`
+   ——progress 覆盖写入阶段（0→1，按已写元素/总元素节流上报），cancel 每元素检查。输出 JSON 结构与原格式**完全一致**（tst_io 现有断言不变）。
+2. `ExportWorker::run()`：JSON 分支把 progress/cancel 透传给写入器（进度条在写入阶段继续走动）；.osmx 写入 <2 秒，保持现状。
+3. 字符串转义：按 JSON 规范处理 `"` `\` 与控制字符；数字用 `QByteArray::number(d,'g',15)` 保证双精度往返。
+

@@ -70,6 +70,7 @@ private slots:
     void missingSourceFails();
     void invalidOutputDirFails();
     void cancelFailsWithCancelMessage();
+    void jsonExportReportsWriteProgress();
 };
 
 void TstExportWorker::exportOsmToOsmx()
@@ -159,6 +160,23 @@ void TstExportWorker::cancelFailsWithCancelMessage()
     worker.run();
     QCOMPARE(failSpy.count(), 1);
     QCOMPARE(failSpy.at(0).at(0).toString(), QStringLiteral("导出已取消"));
+}
+
+void TstExportWorker::jsonExportReportsWriteProgress()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ExportWorker worker;
+    QSignalSpy progressSpy(&worker, &ExportWorker::progressChanged);
+    QSignalSpy okSpy(&worker, &ExportWorker::exportFinished);
+    worker.setSourceFile(QStringLiteral(SAMPLE_OSM_PATH));
+    worker.setOutputFile(dir.filePath(QStringLiteral("out.json")));
+    worker.run();
+    QCOMPARE(okSpy.count(), 1);
+    // 解析与写入阶段均上报进度，最终到 100
+    QVERIFY(progressSpy.count() > 0);
+    const int last = progressSpy.at(progressSpy.count() - 1).at(0).toInt();
+    QCOMPARE(last, 100);
 }
 
 QTEST_APPLESS_MAIN(TstExportWorker)

@@ -70,6 +70,8 @@ private slots:
     void rejectsBadMagic();
     void rejectsBadVersion();
     void jsonContainsAllElements();
+    void jsonReportsProgressToCompletion();
+    void jsonCancelStopsWriting();
 };
 
 void TstIo::binaryRoundtrip()
@@ -172,6 +174,36 @@ void TstIo::jsonContainsAllElements()
     QVERIFY(!node.isEmpty());
     QCOMPARE(node.value(QL1S("tags")).toArray().first().toObject().value(QL1S("k")).toString(),
              QStringLiteral("name"));
+}
+
+void TstIo::jsonReportsProgressToCompletion()
+{
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    QVERIFY(buffer.open(QIODevice::WriteOnly));
+    QVector<double> progress;
+    QString error;
+    osm::io::OsmJsonExporter exporter;
+    const bool ok = exporter.write(buffer, makeSampleData(), &error,
+                                   [&progress](double p) { progress.append(p); });
+    QVERIFY2(ok, qPrintable(error));
+    QVERIFY(!progress.isEmpty());
+    QCOMPARE(progress.last(), 1.0);
+    for (int i = 1; i < progress.size(); ++i)
+        QVERIFY(progress[i] >= progress[i - 1]);
+}
+
+void TstIo::jsonCancelStopsWriting()
+{
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    QVERIFY(buffer.open(QIODevice::WriteOnly));
+    QString error;
+    std::atomic_bool cancel{true};
+    osm::io::OsmJsonExporter exporter;
+    const bool ok = exporter.write(buffer, makeSampleData(), &error, {}, &cancel);
+    QVERIFY(!ok);
+    QVERIFY(error.contains(QStringLiteral("取消")));
 }
 
 QTEST_APPLESS_MAIN(TstIo)

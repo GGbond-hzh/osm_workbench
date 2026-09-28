@@ -94,12 +94,20 @@ void ExportWorker::run()
         written = writer.write(outFile, *data, &error);
     } else if (outSuffix == QL1S("json")) {
         osm::io::OsmJsonExporter exporter;
-        written = exporter.write(outFile, *data, &error);
+        // 流式写入：progress/cancel 透传（写入阶段进度条继续走动、可取消）
+        written = exporter.write(outFile, *data, &error,
+                                 [this](double p) { emit progressChanged(int(p * 100.0)); },
+                                 &m_cancel);
     } else {
         emit exportFailed(tr("不支持的导出格式: .%1（支持 .osmx 与 .json）").arg(outSuffix));
         return; // outFile 析构自动取消写入
     }
     if (!written) {
+        // 写入阶段的取消统一归一化为导出文案
+        if (m_cancel.load(std::memory_order_relaxed)) {
+            emit exportFailed(tr("导出已取消"));
+            return;
+        }
         emit exportFailed(tr("写入失败: %1").arg(error));
         return;
     }
