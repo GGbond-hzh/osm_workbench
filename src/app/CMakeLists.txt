@@ -2,6 +2,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     main.cpp
     appcontroller.cpp
     appcontroller.h
+    exportworker.cpp
+    exportworker.h
     tagcountmodel.cpp
     tagcountmodel.h
     parseworker.cpp
