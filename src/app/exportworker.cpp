@@ -63,13 +63,19 @@ void ExportWorker::run()
     timer.start();
 
     if (srcSuffix == QL1S("osmx")) {
-        // .osmx 无需重新解析，直接读取（无逐块进度，读完后补报 100）
+        // .osmx 无需重新解析，直接读取（进度/取消语义与解析阶段一致）
         osm::io::OsmBinaryReader reader;
-        if (!reader.read(file, *data, &error)) {
+        if (!reader.read(file, *data, &error,
+                         [this](double p) { emit progressChanged(int(p * 100.0)); },
+                         &m_cancel)) {
+            // 读取阶段的取消同样归一化为导出文案
+            if (m_cancel.load(std::memory_order_relaxed)) {
+                emit exportFailed(tr("导出已取消"));
+                return;
+            }
             emit exportFailed(tr("读取中间格式失败: %1").arg(error));
             return;
         }
-        emit progressChanged(100);
     } else {
         auto parser = osm::OsmParser::createForPath(m_sourcePath);
         if (!parser) {

@@ -150,7 +150,7 @@ ApplicationWindow {
         id: fileDialog
         title: qsTr("选择 OSM 文件")
         nameFilters: [
-            qsTr("OSM 文件 (*.osm *.pbf)"),
+            qsTr("OSM 文件 (*.osm *.pbf *.osmx)"),
             qsTr("XML 文件 (*.xml)"),
             qsTr("所有文件 (*)")
         ]
@@ -423,7 +423,7 @@ ApplicationWindow {
                         RibbonButton {
                             text: qsTr("功能说明")
                             onClicked: {
-                                messageDialog.text = qsTr("支持 XML/OSM/PBF 解析，界面展示节点、路径、关系、耗时、内存和标签 Top 20。")
+                                messageDialog.text = qsTr("支持 XML/OSM/PBF/OSMX 解析，界面展示节点、路径、关系、耗时、内存和标签 Top 20。")
                                 messageDialog.open()
                             }
                         }
@@ -666,7 +666,7 @@ ApplicationWindow {
                                 spacing: 14
 
                                 Label {
-                                    text: qsTr("OSM XML / PBF PARSER · PHASE 1")
+                                    text: qsTr("OSM XML / PBF / OSMX PARSER · PHASE 1")
                                     color: accent
                                     font.pixelSize: 11
                                     font.bold: true
@@ -746,7 +746,7 @@ ApplicationWindow {
                                             spacing: 2
 
                                             Label {
-                                                text: qsTr("也可以把 .osm / .pbf 文件拖到窗口内")
+                                                text: qsTr("也可以把 .osm / .pbf / .osmx 文件拖到窗口内")
                                                 color: text0
                                             }
 

@@ -291,7 +291,7 @@ type == "OSMHeader" → 跳过；type == "OSMData" → 解析为 PrimitiveBlock
 | 类/函数 | 作用 |
 |---------|------|
 | `OsmBinaryWriter::write(QIODevice&, const OsmData&, QString*)` | 顺序写出头段与三段元素列表，末尾校验 `QDataStream::status()`，失败返回 false + 原因 |
-| `OsmBinaryReader::read(QIODevice&, OsmData&, QString*)` | 先校验 magic 与版本；再读入头段；三段逐元素读取并**逐个检查流状态**，损坏时错误信息精确到“第 N 个元素”；入口先 `out.clear()`，失败不留脏数据 |
+| `OsmBinaryReader::read(QIODevice&, OsmData&, QString*, progress, cancel)` | 先校验 magic 与版本；再读入头段；三段逐元素读取并**逐个检查流状态**，损坏时错误信息精确到“第 N 个元素”；经 `add*` 入库，summaryOnly 模式下只统计不保留要素；进度按 pos/size 上报、每 1024 个元素检查取消 |
 
 读取器是导出路径的一部分：当导出源本身就是 `.osmx` 时，`ExportWorker` 直接读它而不重新解析原始 XML/PBF（读 407 MB 二进制约 2 秒级）。
 
@@ -359,7 +359,7 @@ type == "OSMHeader" → 跳过；type == "OSMData" → 解析为 PrimitiveBlock
 
 `run()` 流程：
 
-1. 打开源文件、按扩展名创建解析器；
+1. 打开源文件；`.osmx` 直接走 OsmBinaryReader（与导出侧一致），其余按扩展名经工厂创建解析器；
 2. **`data->summaryOnly = true`**（QML 只需要概览与标签分布）；
 3. 记录解析前基线工作集（`GetProcessMemoryInfo`，psapi），执行 `parse()`，进度回调转成 `progressChanged(int)` 信号；
 4. 结束后计算**净峰值内存**（峰值 − 基线，防负数），与数据、耗时一起 `finished(data, elapsedMs, netPeakBytes)` 发回主线程。
@@ -427,9 +427,9 @@ CLI 是回归测试的天然载体：`cli_stats_smoke` 用样例数据检查关�
 |------|--------|
 | `tst_model` | 默认空、插入/查找、`clear()` 复位、bounds 默认无效 |
 | `tst_xmlparser` | 正常文档、空文档、损坏 XML 报错、缺 lat/lon 报错、bounds 解析、取消生效、**进度必达 100%** |
-| `tst_io` | .osmx 往返无损、空数据往返、坏 magic/坏版本拒绝、JSON 含全部元素（按 id 查找，不依赖 QHash 迭代顺序）、JSON 进度必达 100%、JSON 取消生效 |
+| `tst_io` | .osmx 往返无损、空数据往返、坏 magic/坏版本拒绝、汇总模式读取（只计数与标签频次、不保留要素）、读取进度必达 100%、读取取消、JSON 含全部元素（按 id 查找，不依赖 QHash 迭代顺序）、JSON 进度必达 100%、JSON 取消生效 |
 | `tst_stats` | 计数、空数据零值、按 count 降序、同 count 按 key 升序、**summaryOnly 与全量模式统计结果等价** |
-| `tst_exportworker` | osm→osmx / osm→json / osmx→osmx 往返、源缺失报错、输出目录不存在报错、取消文案、导出进度必达 100（CMake 注入 `SAMPLE_OSM_PATH`） |
+| `tst_exportworker` | osm→osmx / osm→json / osmx→osmx / osmx→json 往返、源缺失报错、输出目录不存在报错、取消文案、导出进度必达 100（CMake 注入 `SAMPLE_OSM_PATH`） |
 | `cli_stats_smoke`（CTest） | 跑真实 CLI 并正则匹配 “节点数: 4;路径数: 1;关系数: 1;highway: 3” |
 
 流程上采用测试先行：每个功能先写失败测试，再实现到通过；测试同时充当接口契约的执行文档。测试环境注意点：本机 Qt Test 无控制台输出时可用 `-o 结果文件,txt` 查看结果。
@@ -510,7 +510,7 @@ CLI 是回归测试的天然载体：`cli_stats_smoke` 用样例数据检查关�
 
 - `ExportWorker`：后台线程全量解析 + 按后缀写 `.osmx`/`.json` + QSaveFile 原子写 + 统一取消文案；
 - `AppController::exportTo` + `fileSizeBytes`；QML 导出按钮、保存对话框（过滤器决定格式）、>100 MB 导出前确认弹窗、事件日志反馈；
-- 配套 7 个 `tst_exportworker` 用例。
+- 配套 8 个 `tst_exportworker` 用例。
 
 ### 11.9 Debug 与 Release 的量化对比（2026-10-10）
 
