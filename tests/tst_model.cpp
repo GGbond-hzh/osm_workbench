@@ -1,3 +1,14 @@
+// ============================================================================
+// tst_model.cpp —— 数据模型单元测试（Qt Test）
+// 所属：tests（经 ctest 运行，链接 osm_core）
+//
+// 作用：覆盖 OsmData 的默认状态、元素插入与按 id 查找、clear() 复位、
+//       Bounds 默认无效。
+// 思路：不依赖文件 IO，直接构造内存数据断言；用 QCOMPARE 校验字段。
+// 调用：由 tests/CMakeLists.txt 注册为 ctest 用例；`ctest` 或直接运行
+//       tst_model.exe 执行。
+// ============================================================================
+
 #include "model/element.h"
 #include "model/osmdata.h"
 

@@ -1,0 +1,638 @@
+# OSM 数据工作台 —— 架构、实现与优化说明
+
+- 文档日期：2026-10-10
+- 对应代码版本：`main` 分支 `8742361`
+- 适用范围：核心库 `osm_core`、GUI `osm_workbench`、命令行 `osm_cli`、测试工程
+- 相关文档：[OSM 解析器设计文档](osm-parser-design.md)｜[解析器测试报告](../reports/parser-test-report.md)｜[UI 验证报告](../reports/ui-validation-report.md)｜[GUI 导出功能规范](../superpowers/specs/2026-09-28-gui-export-design.md)
+
+---
+
+## 1. 项目概览
+
+### 1.1 目标与范围
+
+本阶段（第一阶段）实现 OSM 数据导入与处理工具中的**解析子系统**：
+
+- 解析 OSM XML（`.osm`）与 OSM PBF（`.pbf`）中的 node / way / relation 及标签；
+- 提供自定义二进制中间格式 `.osmx`（读写双向）与 JSON 调试导出；
+- 输出统计信息：元素计数、标签分布（Top 20）、解析耗时、峰值内存；
+- 交付 GUI（Qt Quick/QML）与命令行（CLI）两个可运行程序；
+- 配套 Qt Test 单元测试与 CTest 集成测试，以及设计文档与测试报告。
+
+数据清洗、质检、坐标转换、标准化导出、可视化仪表盘为后续子系统，目录占位与接口边界已预留。
+
+### 1.2 技术栈
+
+| 项目 | 选型 |
+|------|------|
+| 语言/标准 | C++17 |
+| 框架 | Qt 6.10.1（Core / Qml / Quick / QuickControls2 / Test / ZlibPrivate） |
+| 构建 | CMake（3.19+，`qt_standard_project_setup`）+ Ninja / MSVC 2022 |
+| 测试 | Qt Test + CTest |
+| 平台 | Windows 11 桌面 |
+
+### 1.3 关键指标（摘要）
+
+| 指标 | 要求 | 实测 |
+|------|------|------|
+| 10 万节点解析 | < 5 s | GUI 1.34 s ／ CLI 1.67 s（峰值内存 43.6 MB） |
+| 省级 PBF（901 万节点）解析 | 可完成、内存不失控 | Debug 14.3 s ／ Release 4.5 s；峰值约 1.3–1.4 GB |
+| 省级数据 JSON 导出 | 不 OOM | 流式写：峰值 1.39 GB（修复前 DOM 版 8.44 GB） |
+
+---
+
+## 2. 整体架构
+
+### 2.1 分层设计
+
+```
+┌──────────────────────────┐   ┌──────────────────────────┐
+│  osm_workbench (GUI)     │   │  osm_cli (命令行)         │
+│  QML 界面 + 控制器/工作线程 │   │  QCommandLineParser       │
+└───────────┬──────────────┘   └───────────┬──────────────┘
+            │            （薄前端，仅依赖 QtCore + QtQuick/ZlibPrivate）
+            ▼                              ▼
+┌──────────────────────────────────────────────────────────┐
+│                osm_core（静态库，仅依赖 QtCore）            │
+│  model/  数据模型（Node/Way/Relation/OsmData）             │
+│  parser/ 解析器：OsmParser 接口 + XML + PBF                │
+│  io/     中间格式 .osmx 读写 + 流式 JSON 导出               │
+│  stats/  统计：元素计数、标签分布                            │
+└──────────────────────────────────────────────────────────┘
+```
+
+核心原则：**全部业务逻辑沉淀在 `osm_core` 静态库中，GUI 与 CLI 只是薄前端。** 由此获得三个好处：
+
+1. GUI 与 CLI 行为天然一致（同一份解析/写出/统计代码），CLI 可以直接用于脚本化回归测试；
+2. `osm_core` 只依赖 QtCore，可被无界面环境（测试、批处理）复用；
+3. 后续子系统（清洗/质检/转换）按同样方式扩展进核心库，前端零改动。
+
+### 2.2 目录结构（逐目录说明）
+
+```
+osm_workbench/
+├── CMakeLists.txt                 顶层构建：C++17、Qt 组件查找、聚合三个子目录 + 测试
+├── docs/
+│   ├── design/                    设计文档（本文档、解析器设计）
+│   ├── reports/                   测试报告（解析器测试、UI 验证）
+│   └── superpowers/               开发流程文档（规范 specs/ 与实现计划 plans/）
+├── src/
+│   ├── core/                      核心静态库 osm_core（见 2.3 数据流）
+│   │   ├── model/                 数据模型：Tag/Node/Way/Relation/OsmData
+│   │   ├── parser/                解析器接口与实现
+│   │   │   └── pbf/               PBF 二进制解析（手写 protobuf + zlib）
+│   │   ├── io/                    中间格式：.osmx 读写 + JSON 流式导出
+│   │   └── stats/                 统计计算
+│   ├── app/                       GUI 程序 osm_workbench
+│   │   └── qml/                   界面文件（Main/OverviewPage/TagsPage）
+│   └── cli/                       命令行程序 osm_cli
+├── tests/                         Qt Test 单元测试 + CTest 集成测试
+├── data/sample/                   随仓库提交的小型样例（sample.osm，979 B）
+└── resources/                     翻译源文件（osm_workbench_zh_CN.ts）
+```
+
+各目录职责一句话总结：
+
+| 目录 | 职责 |
+|------|------|
+| `src/core/model/` | 纯数据定义（值类型结构体 + 容器类 OsmData），无 IO、无解析逻辑 |
+| `src/core/parser/` | 把 `.osm` / `.pbf` 字节流解析为 `OsmData`，统一接口 + 按扩展名的工厂 |
+| `src/core/parser/pbf/` | PBF 专用：protobuf wire 解码、zlib 解压、delta 解码 |
+| `src/core/io/` | `.osmx` 二进制格式读写（QDataStream）与 JSON 调试导出（流式） |
+| `src/core/stats/` | 从 `OsmData` 计算 `OsmStats`（计数 + 标签分布排序） |
+| `src/app/` | GUI：C++ 控制器/工作线程 + QML 界面 |
+| `src/cli/` | 命令行入口，参数解析与统计打印 |
+| `tests/` | 5 个 Qt Test 程序 + 1 个 CLI 冒烟测试 |
+| `data/sample/` | 覆盖 node/way/relation/标签/边界的迷你样例，供测试与演示 |
+| `resources/` | 国际化 `.ts` 源（当前为占位，界面文本已全部走 `qsTr`） |
+
+### 2.3 数据流
+
+```
+.osm(XML) ─┐
+           ├─ OsmParser（工厂按扩展名选择实现）──▶ OsmData（内存模型）
+.pbf(二进制)┘                                      │
+                                                   ├─ OsmBinaryWriter ──▶ .osmx（中间格式，二进制）
+                                                   ├─ OsmJsonExporter ──▶ .json（调试，流式文本）
+                                                   └─ computeStats() ───▶ OsmStats ──▶ GUI 展示 / CLI 打印
+.osmx ─── OsmBinaryReader ──▶ OsmData（不经过解析器）
+```
+
+`OsmData` 是唯一的中枢：解析器只“产出”它，写出器/统计只“消费”它。`summaryOnly` 模式（见 3.3）是它唯一的行为开关，供 GUI 概览场景控制内存。
+
+### 2.4 GUI 线程模型
+
+```
+主线程（GUI/事件循环）                     工作线程（QThread）
+┌────────────────────────┐               ┌───────────────────────────┐
+│ AppController          │◀──信号/槽────│ ParseWorker::run()        │
+│  - 属性 progress/busy  │  (Queued)     │  - 打开文件                │
+│  - 状态文本/标签模型     │               │  - OsmParser::parse(...)  │
+│  - QThread 生命周期管理  │───原子标志───▶│  - summaryOnly=true       │
+│                        │  cancel()     │  - 测峰值内存              │
+└────────────────────────┘               └───────────────────────────┘
+                                          导出同理：ExportWorker::run()
+                                          （全量解析 + QSaveFile 写出）
+```
+
+- 解析/导出全部在**后台线程**执行，GUI 不冻结，进度条实时更新，随时可取消；
+- 取消采用 `std::atomic_bool`（无锁、跨线程直接读写安全），而不是跨线程信号——工作线程运行期间其事件循环并未启动，QueuedConnection 无法及时投递（代码注释中有说明）；
+- worker 对象经 `moveToThread` 迁移，结束信号触发 `deleteLater()` 在**所属线程**销毁，避免跨线程销毁 QObject 的未定义行为（见第 12 章）。
+
+### 2.5 构建目标
+
+| 目标 | 类型 | 链接 | 说明 |
+|------|------|------|------|
+| `osm_core` | 静态库 | Qt6::Core、Qt6::ZlibPrivate | 全部核心逻辑 |
+| `osm_workbench` | 可执行（WIN32） | osm_core、Qt6::Qml、Qt6::Quick、psapi | QML 模块 `OSMWorkbench` 编译进资源 |
+| `osm_cli` | 可执行 | osm_core、psapi | 控制台程序 |
+| `tst_*` 5 个 | 可执行 | osm_core、Qt6::Test | 单元测试 |
+| `cli_stats_smoke` | CTest 用例 | — | 用样例数据跑 CLI 并匹配关键输出 |
+
+---
+
+## 3. 数据模型（`src/core/model/`）
+
+### 3.1 结构体（`element.h`）
+
+| 类型 | 字段 | 作用 |
+|------|------|------|
+| `Tag` | `key`、`value`（QString） | OSM 标签键值对；配套 `operator<<`/`operator>>` 供 QDataStream（.osmx）直接序列化 |
+| `Node` | `id`（qint64）、`lat`、`lon`（double）、`tags`（QVector\<Tag\>） | 点要素；ID 用 64 位与 OSM 标准一致 |
+| `Way` | `id`、`nodeIds`（QVector\<qint64\>）、`tags` | 路径；保存节点 ID 引用而非坐标副本，避免重复存储 |
+| `RelationMember` | `type`（枚举 Node/Way/Relation）、`ref`、`role` | 关系成员；枚举与 `role` 字符串完整保留 |
+| `Relation` | `id`、`members`（QVector\<RelationMember\>）、`tags` | 关系 |
+| `Bounds` | `valid` + `minLat/minLon/maxLat/maxLon` | 文件元信息（XML 的 `<bounds>`），`valid` 区分“无边界信息” |
+
+设计要点：全部为**值语义结构体**（可拷贝、无裸指针、无继承），容器统一使用 Qt 隐式共享容器，天然规避悬垂指针与所有权歧义。
+
+### 3.2 `OsmData`（`osmdata.h/.cpp`）—— 中枢容器
+
+| 成员/函数 | 作用 |
+|-----------|------|
+| `QHash<qint64, Node> nodes` | 按 ID 索引的节点表，插入/查找均摊 O(1)，为后续“way→node 坐标还原、关系解析”提供快速引用 |
+| `QHash<qint64, Way> ways` / `QHash<qint64, Relation> relations` | 同上 |
+| `void clear()` | 清空全部容器与汇总字段、bounds、来源信息；两个解析器入口都先调用，**防止重复解析时旧数据累积**（内存防线之一） |
+| `bool isEmpty()` | 两种模式各自的“空”判定（summaryOnly 看计数，否则看容器） |
+| `void addNode/addWay/addRelation(...)` | 统一入库入口，内部按 `summaryOnly` 分叉：普通模式插入 QHash；汇总模式仅累加计数并按标签键计数 |
+| `bool summaryOnly` | **内存模式开关**（见 3.3） |
+| `summaryNodeCount` 等 3 个计数 + `QHash<QString,qint64> summaryTagKeyCounts` | 汇总模式下的“替代存储”：只保留统计所需的最小状态 |
+| `Bounds bounds`、`QString sourceFile` | 元信息；`sourceFile` 在写出 .osmx / JSON 时回填 |
+
+### 3.3 `summaryOnly` 两态设计
+
+| 模式 | 保留内容 | 内存量级 | 使用者 |
+|------|----------|----------|--------|
+| 普通（默认） | 全部要素（9M 节点数据约 1.3–1.4 GB） | O(要素数) | CLI、`.osmx`/JSON 导出、后续清洗/质检 |
+| `summaryOnly` | 元素计数 + 标签键频次表 | O(不同标签键数)，与要素总量无关 | **GUI 概览导入**（只需计数与标签 Top 20） |
+
+这是 GUI 能导入省级数据的关键：QML 概览页只显示计数、耗时、内存和标签分布，不需要几何要素；把“是否需要全量模型”变成一个显式开关，比事后裁剪更简单可靠。
+
+---
+
+## 4. 解析层（`src/core/parser/`）
+
+### 4.1 `OsmParser` 抽象接口（`osmparser.h`）
+
+```cpp
+virtual bool parse(QIODevice &in, OsmData &out, QString *error,
+                   std::function<void(double)> progress = {},
+                   std::atomic_bool *cancel = nullptr) = 0;
+```
+
+接口契约（GUI/CLI/导出三处调用方共同依赖）：
+
+| 契约 | 约定 |
+|------|------|
+| 返回值 | `true` 成功；`false` 表示失败或取消，原因写入 `*error`（可空指针） |
+| 输入 | 任意已打开的 `QIODevice`（文件、内存缓冲皆可），解析前内部先 `out.clear()` |
+| 进度 | 回调参数 [0,1]，**成功结束时必定补报 1.0**；调用方无需处理“差一点到 100%” |
+| 取消 | 每轮循环检查原子标志；置位后尽快返回 `false` 并置 `error` 为“解析已取消” |
+| 错误 | 尽量携带定位信息（XML 为行/列号，PBF 为具体消息名） |
+
+### 4.2 工厂 `OsmParser::createForPath`（`osmparser.cpp`）
+
+按扩展名创建实现：`.osm` → `XmlOsmParser`，`.pbf` → `PbfOsmParser`（`.osm.pbf` 的 `suffix()` 同样是 `pbf`），其余返回 `nullptr` 由调用方提示“不支持”。新增格式（如 `.o5m`）只需在此加一个分支，所有调用方零改动。
+
+> 注意：当前工厂未映射 `.xml` 扩展名（文件对话框列出了 `.xml`，选择后会得到“不支持”提示）。如需支持只需在工厂增加一条 `xml → XmlOsmParser` 分支。
+
+### 4.3 `XmlOsmParser`（`xmlparser.cpp`）
+
+**实现方式**：`QXmlStreamReader` 单遍流式扫描，**不构建文档树（无 DOM）**。
+
+`parse()` 内部状态机：
+
+1. 循环 `readNext()`，用 `Context { None, Node, Way, Relation }` 记录当前所处的元素上下文；
+2. `StartElement` 分发：
+   - `<bounds>` → 填充 `OsmData::bounds`；
+   - `<node>` / `<way>` / `<relation>` → 切换上下文并解析 id（node 另有 lat/lon），缺失或非法立即报错（附行/列号）；
+   - `<tag>` → 追加到当前上下文元素的 `tags`；
+   - `<nd>` → way 的节点引用；`<member>` → relation 成员（type 字符串映射为枚举，非法值报错）；
+   - 其余元素（`<osm>`、`<meta>`、`<note>` 等）忽略；
+3. `EndElement` 时元素入库（`addNode/addWay/addRelation`）并复位上下文；
+4. **进度**：以 `characterOffset()/is.size()` 计算，增量 ≥ 0.1% 才上报（节流），循环结束后显式补报 `1.0`——因为 `characterOffset` 按解码后字符计数，含多字节 UTF-8 时永远到不了字节总数（这是一处真实修复，见 11.2）；
+5. **取消**：每轮循环开头检查原子标志；
+6. **错误**：`QXmlStreamReader::hasError()` 触发时返回带行列号的错误信息。
+
+### 4.4 `PbfOsmParser`（`parser/pbf/osmpbfparser.cpp`）
+
+**实现方式**：不引入 protobuf 库，**手写 protobuf wire 格式解析**，解压复用 Qt 自带 zlib（`Qt6::ZlibPrivate`）。仅解析需要的字段，未知字段按 wire type 跳过——对格式演进天然兼容。
+
+文件物理结构：
+
+```
+[4 字节大端 headerLen][BlobHeader][Blob]（重复）
+BlobHeader{ type(1):string, datasize(3):int32 }
+Blob      { raw(1) | zlib_data(3) + raw_size(2) | lzma/bzip2/lz4/zstd → 明确报错不支持 }
+type == "OSMHeader" → 跳过；type == "OSMData" → 解析为 PrimitiveBlock
+```
+
+内部函数一览：
+
+| 函数 | 作用 |
+|------|------|
+| `Cursor`（结构体） | 轻量游标：`readVarint`（base-128 变长整数）、`readTag`（拆 field number 与 wire type）、`readBytes`（length-delimited 字段）、`skip`（按 wire type 0/1/2/5 跳过） |
+| `zigzagDecode` | sint64 解码：`(n >> 1) ^ -(n & 1)` |
+| `parsePackedVarints` / `parsePackedSint64` | 解析 packed 重复字段（varint 序列 / zigzag 序列） |
+| `zlibInflate` | 64 KB 分块 `inflate`，按 `raw_size` 预留容量，输出到 `QByteArray` |
+| `parseBlobHeader` / `parseBlob` | 解析头部与数据块；识别 raw/zlib，其他压缩算法给出明确错误 |
+| `parseStringTable` | 字符串表（块内所有 key/value/role 的字面量池） |
+| `parseNode` | 普通节点：sint64 id、packed keys/vals 索引、lat/lon（`(offset + granularity × 值) / 1e9` 还原为度） |
+| `parseDenseNodes` | 稠密节点（Geofabrik 数据主体）：id/lat/lon 均为 **delta 编码** 需前缀和还原；`keys_vals` 以 **0 分隔** 每个节点的标签序列 |
+| `parseWay` | 路径：refs 为 packed sint64 delta，前缀和还原节点引用 |
+| `parseRelation` | 关系：`roles_sid`（字符串表索引）、`memids`（delta）、`types`（0/1/2→node/way/relation） |
+| `parsePrimitiveGroup` | 分组分发到 Node/DenseNodes/Way/Relation 四类字段（1–4） |
+| `parsePrimitiveBlock` | 块级：字符串表、可重复的 group、`granularity`(17)、`lat_offset`(19)/`lon_offset`(20)，默认 granularity=100 |
+| `PbfOsmParser::parse`（主循环） | 循环读取块头（长度上限 64 MB 防御性校验）→ 解压 → 按类型分发；进度用 `in.pos()/文件大小`；结束补报 1.0 |
+
+正确性验证：湖北 PBF（55.7 MB）解析出 9,016,634 节点 / 588,281 路径 / 5,182 关系，与官方工具口径一致；导出 JSON 后按 `"id"` 字段计数 9,610,097 = 三元素总数，交叉验证通过。
+
+---
+
+## 5. IO 层（`src/core/io/`）
+
+### 5.1 中间格式 `.osmx`
+
+自定义二进制格式（`osmformat.h` 定义 `kMagic = 0x4F534D58`（"OSMX"）、`kVersion = 1`）：
+
+| 偏移 | 内容 |
+|------|------|
+| 0 | magic 4 字节 `OSMX` |
+| 4 | version（quint32，LittleEndian） |
+| 8 | 头段：`sourceFile`、`bounds.valid`、[bounds 4×double] |
+| … | `quint64` 节点数 + 逐节点 `id/lat/lon/tags` |
+| … | `quint64` 路径数 + 逐路径 `id/nodeIds/tags` |
+| … | `quint64` 关系数 + 逐关系 `id/members/tags` |
+
+序列化基于 `QDataStream`（`Qt_6_5` 版本号 + LittleEndian），保证跨平台字节序与 Qt 版本行为稳定。
+
+### 5.2 `OsmBinaryWriter` / `OsmBinaryReader`
+
+| 类/函数 | 作用 |
+|---------|------|
+| `OsmBinaryWriter::write(QIODevice&, const OsmData&, QString*)` | 顺序写出头段与三段元素列表，末尾校验 `QDataStream::status()`，失败返回 false + 原因 |
+| `OsmBinaryReader::read(QIODevice&, OsmData&, QString*)` | 先校验 magic 与版本；再读入头段；三段逐元素读取并**逐个检查流状态**，损坏时错误信息精确到“第 N 个元素”；入口先 `out.clear()`，失败不留脏数据 |
+
+读取器是导出路径的一部分：当导出源本身就是 `.osmx` 时，`ExportWorker` 直接读它而不重新解析原始 XML/PBF（读 407 MB 二进制约 2 秒级）。
+
+### 5.3 `OsmJsonExporter`（流式 JSON，`osmjsonexporter.cpp`）—— 一次关键性能重构的产物
+
+**输出结构**（紧凑、无缩进）：
+
+```json
+{"source_file":"…","nodes":[{"id":…,"lat":…,"lon":…,"tags":[{"k":"…","v":"…"}]}],
+ "ways":[{"id":…,"nds":[…],"tags":[…]}],
+ "relations":[{"id":…,"members":[{"type":"way","ref":…,"role":"…"}],"tags":[…]}]}
+```
+
+内部实现要点：
+
+| 组件 | 作用 |
+|------|------|
+| `JsonStream`（内部类） | 最小流式写出器：`put()` 累积到 256 KB 缓冲后刷盘；`beginObject/endObject/beginArray/endArray` 维护 **`QVector<bool> m_firstStack` 逗号状态机**（每层容器记录“是否还没写过元素”，`nextElement()` 决定是否输出逗号）；`key()` / `value(QString/qint64/double)` 三个重载 |
+| `appendJsonString` | 字符串转义：QString 先转 UTF-8 再逐字节扫描——`"`、`\`、控制字符按 JSON 规则转义（`<0x20` 用 `\uXXXX`），**多字节 UTF-8 序列（≥0x80）与 ASCII 转义集不相交，可整字节透传**，无需按码点解析 |
+| 数字格式化 | 整数 `QByteArray::number(qint64)`；double 用 `'g'` 15 位有效数字（双精度无损往返且自动去尾零） |
+| `write()` 主函数 | 按 nodes → ways → relations 三段顺序写出；`writeTags` 辅助 lambda 复用标签数组序列化；**进度**：每 10000 个元素回调一次（节流），结束必达 1.0；**取消**：每 1000 个元素检查原子标志 |
+
+两个关键决策：
+
+1. **不用 QJsonDocument（DOM）**：DOM 会把全部字符串复制进 `QJsonObject/QJsonArray` 树，湖北数据实测峰值内存 8.44 GB、耗时 5 分钟；流式版本峰值 1.39 GB（≈解析本身的开销）、135 秒（Debug）。
+2. **紧凑输出（无缩进）**：旧实现 `QJsonDocument::Indented` 的换行和缩进占掉 1.16 GB（1.93 GB → 767 MB，数据内容完全一致，已用 `"id"` 计数与首尾闭合校验确认）。
+
+---
+
+## 6. 统计层（`src/core/stats/`）
+
+| 类型/函数 | 作用 |
+|-----------|------|
+| `TagCount` | 单行标签分布：`key` + `count` |
+| `OsmStats` | 统计结果：节点/路径/关系计数 + `tagKeyCounts` 列表 |
+| `computeStats(const OsmData&)` | 普通模式：遍历三个容器统计元素数与标签键频次；`summaryOnly` 模式：直接读取解析期累计的汇总字段。最后按 **count 降序、同 count 按 key 升序** 排序——固定次序保证 CLI 输出、单测断言、界面展示三者一致且可复现 |
+
+复杂度：O(n) 遍历 + O(k log k) 排序（k 为不同标签键数，远小于 n）。
+
+---
+
+## 7. 应用层：GUI（`src/app/`）
+
+### 7.1 `main.cpp`
+
+- 创建 `QGuiApplication`，`qRegisterMetaType<std::shared_ptr<osm::OsmData>>`——**跨线程信号传递共享指针必须注册元类型**；
+- 加载 `:/i18n/` 翻译（按系统语言择优）；
+- `QQmlApplicationEngine` + `setContextProperty("ctrl", &controller)`：QML 只通过属性/可调用方法访问 C++；
+- `engine.loadFromModule("OSMWorkbench", "Main")`，对象创建失败时退出码 -1。
+
+### 7.2 `AppController` —— QML 与 C++ 的唯一桥
+
+| 分类 | 成员 | 作用 |
+|------|------|------|
+| 属性 | `progress` / `busy` / `filePath` / `statsText` / `tagModel` / `fileSizeBytes` | QML 绑定的状态；`fileSizeBytes` 供大文件导出确认 |
+| 可调用 | `setFileUrl(QUrl)` | 文件对话框/拖放回传，本地路径转换后记录大小 |
+| | `parse()` | 创建 `ParseWorker` + `QThread`，接线信号后启动线程 |
+| | `cancel()` | 对两个 worker 置原子取消标志（跨线程直调安全） |
+| | `exportTo(QUrl)` | 创建 `ExportWorker` + 线程，启动全量导出 |
+| 槽 | `onProgress/onParseFinished/onParseFailed` | 解析收尾：拼装概览文本（5 项含内存）、填充标签 Top 20 模型、复位忙碌态 |
+| | `onExportProgress/onExportFinished/onExportFailed` | 导出收尾与线程回收 |
+| 线程 | `finishThread()` / `finishExportThread()` | `quit()+wait()` 回收线程；worker 交由 `finished/failed → deleteLater()` **在其所属线程销毁**（修复过一版跨线程 delete 引发的隐患，见 11.3） |
+
+### 7.3 `ParseWorker`（`parseworker.h/.cpp`）
+
+`run()` 流程：
+
+1. 打开源文件、按扩展名创建解析器；
+2. **`data->summaryOnly = true`**（QML 只需要概览与标签分布）；
+3. 记录解析前基线工作集（`GetProcessMemoryInfo`，psapi），执行 `parse()`，进度回调转成 `progressChanged(int)` 信号；
+4. 结束后计算**净峰值内存**（峰值 − 基线，防负数），与数据、耗时一起 `finished(data, elapsedMs, netPeakBytes)` 发回主线程。
+
+### 7.4 `ExportWorker`（`exportworker.h/.cpp`）
+
+`run()` 流程（导出 = 一次完整的“读取源 → 写出目标”）：
+
+1. 启动前检查取消标志；
+2. 读源：后缀 `.osmx` 走 `OsmBinaryReader`（不重解析）；否则 `createForPath` **全量解析**（`summaryOnly` 默认 false），进度/取消透传；
+3. 解析成功后设置 `data->sourceFile`（必须先于写出、后于解析——解析入口会 `clear()`）；
+4. 按**输出后缀**选择写出器（`.osmx` / `.json`），统一用 `QSaveFile` **原子写**：先写临时文件，成功才 `commit()` 重命名，失败不留半截文件；
+5. 取消统一归一化为“导出已取消”；成功发 `exportFinished(path, elapsedMs)`，`data` 随 `run()` 返回释放（GB 级内存归还系统）。
+
+**为什么导出要重新解析？** GUI 导入用 `summaryOnly`，内存恒定但模型不含几何要素；若让 GUI 常驻全量模型（省级约 1.4 GB），普通查看场景代价过高。因此采用“导出时重新全量解析”的方案（GUI 导出规范中的方案 A）：用一次可等待的计算时间换取常驻内存恒定，Release 版这次解析约 4.5 秒。
+
+### 7.5 `TagCountModel`
+
+`QAbstractListModel` 子类：`KeyRole`/`CountRole` 两个角色，`roleNames()` 暴露给 QML 作为 `model.key` / `model.count`；`setRows()` 以 `beginResetModel/endResetModel` 原子替换全部行（Top 20 小列表，无需增量更新）。
+
+### 7.6 QML 界面
+
+| 文件 | 内容 |
+|------|------|
+| `Main.qml` | 主窗口：深浅色主题色板、顶部标题栏（状态指示灯 + 状态文本）、Ribbon 选项卡（文件/数据/帮助）、左侧栏（项目/内容）、主视图选项卡（文件解析/统计图表/标签分布）、右侧栏（解析信息/事件日志）、底部状态栏（状态 + 进度条 + 文件名）；`FileDialog`（选择源文件 / 导出保存，导出格式由所选过滤器补扩展名）、`MessageDialog`（错误/说明）、`exportConfirmDialog`（源文件 > 100 MB 时提示导出将全量解析）、`DropArea`（拖放导入）；`Connections` 监听 `ctrl` 的解析/导出信号更新状态与事件日志 |
+| `OverviewPage.qml` | 统计卡片（节点/路径/关系/耗时+内存 4 张）、解析流程步骤条、性能要求提示；数据从 `ctrl.statsText` 按前缀解析 |
+| `TagsPage.qml` | 标签分布 Top 20：`ListView` + `ctrl.tagModel`，每行 = 标签键 + 横向条形图（宽度按最大 count 归一）+ 千分位计数 |
+
+界面语言全部走 `qsTr()`，为后续国际化预留。
+
+### 7.7 一次典型交互（导入 → 解析 → 导出）
+
+```
+用户选择文件 ─▶ ctrl.setFileUrl ─▶ filePath/fileSizeBytes 更新（QML 显示名称与格式）
+点击"开始解析" ─▶ ctrl.parse ─▶ ParseWorker(后台) ──progress──▶ 进度条
+                                     │
+                         finished(data) ─▶ 概览文本 + 标签模型 + 状态"解析完成"
+点击"导出…" ─▶ (>100MB 先确认) ─▶ 保存对话框 ─▶ ctrl.exportTo
+                                     │
+                         ExportWorker(后台，重新全量解析 + 原子写出)
+                                     │
+                        exportFinished(path, 耗时) ─▶ 事件日志"导出完成（耗时 x.x s）"
+```
+
+---
+
+## 8. 应用层：CLI（`src/cli/main.cpp`）
+
+| 项 | 说明 |
+|----|------|
+| 用法 | `osm_cli <input.osm|input.pbf|input.osmx> [-o out.osmx] [--json out.json] [--stats]` |
+| 参数 | `QCommandLineParser`；`-o/--output` 写 .osmx；`--json` 写 JSON；`--stats` 打印统计 |
+| 控制台 | Windows 下先 `SetConsoleOutputCP(CP_UTF8)`，避免中文乱码 |
+| 统计输出 | 节点数/路径数/关系数、标签分布 Top 20、`处理耗时`（**仅解析段**，写文件不计入）、`峰值内存`（`PROCESS_MEMORY_COUNTERS::PeakWorkingSetSize`） |
+| 退出码 | 0 成功 / 1 处理错误 / 2 参数错误 |
+| 写出 | 与 GUI 相同：`QSaveFile` 原子写，`.osmx` 用 `OsmBinaryWriter`、`.json` 用流式 `OsmJsonExporter` |
+
+CLI 是回归测试的天然载体：`cli_stats_smoke` 用样例数据检查关键统计输出；性能压测也直接跑 CLI（见第 11、13 章）。
+
+---
+
+## 9. 测试体系（`tests/`）
+
+| 测试 | 覆盖点 |
+|------|--------|
+| `tst_model` | 默认空、插入/查找、`clear()` 复位、bounds 默认无效 |
+| `tst_xmlparser` | 正常文档、空文档、损坏 XML 报错、缺 lat/lon 报错、bounds 解析、取消生效、**进度必达 100%** |
+| `tst_io` | .osmx 往返无损、空数据往返、坏 magic/坏版本拒绝、JSON 含全部元素（按 id 查找，不依赖 QHash 迭代顺序）、JSON 进度必达 100%、JSON 取消生效 |
+| `tst_stats` | 计数、空数据零值、按 count 降序、同 count 按 key 升序、**summaryOnly 与全量模式统计结果等价** |
+| `tst_exportworker` | osm→osmx / osm→json / osmx→osmx 往返、源缺失报错、输出目录不存在报错、取消文案、导出进度必达 100（CMake 注入 `SAMPLE_OSM_PATH`） |
+| `cli_stats_smoke`（CTest） | 跑真实 CLI 并正则匹配 “节点数: 4;路径数: 1;关系数: 1;highway: 3” |
+
+流程上采用测试先行：每个功能先写失败测试，再实现到通过；测试同时充当接口契约的执行文档。测试环境注意点：本机 Qt Test 无控制台输出时可用 `-o 结果文件,txt` 查看结果。
+
+---
+
+## 10. 关键设计决策与理由（汇总）
+
+| 决策 | 理由 | 收益 |
+|------|------|------|
+| 单遍流式解析（XML 用 QXmlStreamReader，PBF 逐块） | DOM 把整个文件展开进内存，城市级即不可用 | 解析内存 ≈ 模型本身，无额外峰值 |
+| 核心库与前端分离（`osm_core`） | 逻辑只写一遍 | GUI/CLI/测试行为一致，可脚本化回归 |
+| 统一解析器接口（进度/取消/错误三件套） | 三种调用场景（GUI 线程、CLI、导出线程）需求相同 | 前端无需理解格式差异 |
+| 自定义 `.osmx` 二进制格式 | 后续子系统之间的稳定交换格式 | 比 XML 小一个量级、读取快；比 PBF 简单可控 |
+| `summaryOnly` 内存模式 | GUI 概览不需要几何要素 | 省级数据 GUI 导入内存与要素量解耦 |
+| 导出“重新解析”而非 GUI 常驻全量 | 常驻 1.4 GB 对查看场景不可接受 | GUI 常驻内存恒定；代价仅为可等待的一次解析 |
+| `QSaveFile` 原子写 | 大文件写出时间长、可能取消/失败 | 失败/取消绝不留半截文件 |
+| 原子取消标志（非跨线程信号） | 工作线程运行期事件循环未启动 | 取消即时、无死锁、无生命周期依赖 |
+| 流式 JSON（无 DOM、紧凑） | 8.4 GB 峰值会拖垮机器 | 峰值 1.39 GB、文件缩小 60% |
+
+---
+
+## 11. 实际优化与改进步骤（时间线）
+
+> 每一节：**问题 → 根因 → 措施 → 实测**。
+
+### 11.1 阶段一：从零到可用（2026-09-15）
+
+按测试先行的顺序落地：数据模型 → XML 流式解析器 → `.osmx`/JSON → 统计 → CLI → GUI 后台解析 → 文档。
+实测（10 万节点、8.3 MB）：GUI 1.34 s、CLI 1.67 s、峰值 43.6 MB——第一阶段“10 万节点 < 5 秒”指标一次达标（详见 UI 验证报告）。
+
+### 11.2 修复：进度条永远差一点到 100%
+
+- **问题**：XML 解析进度条永远不会到达 100%。
+- **根因**：进度按 `QXmlStreamReader::characterOffset()` 计算，它统计的是**解码后的字符数**；文件含多字节 UTF-8 时字符数小于字节数。
+- **措施**：解析成功结束时显式补报 `progress(1.0)`，并把这条约定写进接口契约（两个解析器、JSON 导出器一致执行）。
+- **验证**：`tst_xmlparser::reportsProgressToCompletion`、`tst_io::jsonReportsProgressToCompletion` 断言末次回调等于 1.0。
+
+### 11.3 修复：跨线程销毁 QObject
+
+- **问题/根因**：`finishThread()` 在 GUI 线程直接 `delete` 属于工作线程的 worker 对象——跨线程销毁 QObject 属未定义行为，可能在后续操作或退出时崩溃。
+- **措施**：worker 一律经 `finished/failed → deleteLater()` 在**所属线程**销毁；`QThread` 由 `quit()+wait()` 回收。代码注释中保留了对该问题的说明。
+
+### 11.4 `summaryOnly`：让 GUI 能导入大文件（`e11c64b`，09-21）
+
+- **问题**：GUI 导入城市级文件时内存随要素数线性增长，多次导入后居高不下。
+- **措施**：引入 `summaryOnly` 模式——解析期只累计计数与标签键频次，不保留要素容器；GUI 的 `ParseWorker` 固定开启。统计函数同步支持两种模式且结果等价（`tst_stats::summaryOnlyKeepsEquivalentStats` 验证）。
+
+### 11.5 支持 PBF（`12d4a8a`，09-21）
+
+- **问题**：Geofabrik 分发的城市/省级数据几乎都是 `.pbf`，仅支持 XML 无法处理真实数据。
+- **措施**：手写 protobuf wire 解码 + 复用 Qt 自带 zlib（不引入第三方库），实现 Blob 解压、字符串表、普通节点与**稠密节点（delta 编码）**、路径、关系全链路；未知字段按 wire type 跳过。
+- **验证**：湖北 PBF（55.7 MB）解析出 9,016,634 / 588,281 / 5,182，与官方口径一致。
+
+### 11.6 部署问题：CLI“不支持 PBF”的真实原因
+
+- **现象**：CLI 报“不支持 .pbf”，但代码已支持。
+- **根因**：桌面发布目录中是**旧版本 exe**（PBF 支持之前构建），且 Debug/Release 运行库混用（Debug exe 需要 `Qt6Cored.dll`）。
+- **措施**：统一用 Release 配置重新构建并 `windeployqt` 部署，清理旧文件。
+- **教训**：程序行为异常时先确认“跑的是哪个构建”；发布流程必须固定为 Release。
+
+### 11.7 JSON 导出流式化（`2afe797`，09-28）——最大的一次性能修复
+
+- **问题**：GUI 导出省级 JSON“耗时很久没有结果”（约 5 分钟，无写入进度，疑似卡死）。
+- **根因**：① 旧实现用 `QJsonDocument` 构建整棵 DOM，再 `Indented` 输出——湖北数据 DOM 峰值 **8.44 GB**，系统换页导致雪崩式变慢；② 写出阶段没有进度回调，界面“看起来死了”。
+- **措施**（见 5.3）：重写为 `JsonStream` 流式写出器（256 KB 缓冲、逗号状态机）；紧凑输出；解析与写入两阶段都上报进度、都可取消。修复过程中还发现并修正了标签数组前多写逗号导致 JSON 非法（`"tags":,[`）的缺陷。
+- **实测（Debug，湖北 901 万节点）**：
+
+| 指标 | 修复前（DOM） | 修复后（流式） |
+|------|---------------|----------------|
+| 导出总耗时 | 305 s | 135 s |
+| 峰值内存 | 8438 MB | 1386 MB |
+| 产物大小 | 1.93 GB（含缩进） | 767 MB（紧凑） |
+
+- **正确性**：产物 `"id"` 字段计数 9,610,097 = 901万+58.8万+5182，首尾闭合校验通过。
+
+### 11.8 GUI 导出功能完整化（`ed054e8`…`90012b7`，09-28）
+
+- `ExportWorker`：后台线程全量解析 + 按后缀写 `.osmx`/`.json` + QSaveFile 原子写 + 统一取消文案；
+- `AppController::exportTo` + `fileSizeBytes`；QML 导出按钮、保存对话框（过滤器决定格式）、>100 MB 导出前确认弹窗、事件日志反馈；
+- 配套 7 个 `tst_exportworker` 用例。
+
+### 11.9 Debug 与 Release 的量化对比（2026-10-10）
+
+此前所有压测都在 **Debug 构建** 上进行（这是“慢”的一个重要来源）。本次补充 Release 构建（`build-release/`）后同机同数据对比：
+
+| 操作（湖北 PBF，901 万节点） | Debug | Release | 倍率 |
+|------------------------------|-------|---------|------|
+| 纯解析 | 14.3 s | 4.5 s | 3.2× |
+| 解析 + 写 `.osmx`（407 MB） | 28 s（wall） | 8 s（wall） | 3.5× |
+| 解析 + 写 JSON（767 MB） | 135 s（wall） | 16 s（wall） | 8.4× |
+
+结论：**发布/日常使用应使用 Release 构建**；解析 CPU 密集部分约 3 倍差距，文本序列化（逐字节转义拼接）在无优化下差距更大。同一份导出的产物字节完全一致（767,421,295 B / 407,085,841 B），排除功能差异。
+
+---
+
+## 12. 内存管理与防泄漏
+
+### 12.1 所有权规则（贯穿全项目的约定）
+
+1. **值语义优先**：模型/中间结构全部为可拷贝值类型，容器使用 Qt 隐式共享容器，无 `new` 出来的裸指针在业务层流转；
+2. **跨线程共享数据用 `std::shared_ptr<OsmData>`**（已注册元类型），引用计数归零自动释放，不存在“谁负责 delete”的歧义；
+3. **QObject 的销毁遵循线程归属**：worker 经 `moveToThread` 迁移后，只通过 `deleteLater()` 在所属线程销毁；`QThread` 由 `quit()+wait()` 回收后 `deleteLater()`；
+4. **底层资源用栈对象 RAII**：`QFile`/`QSaveFile`/`QBuffer` 全部为栈局部变量，析构即释放；`QSaveFile` 未 `commit()` 析构时自动丢弃临时文件。
+
+### 12.2 逐项机制与针对性问题
+
+| 机制 | 解决的泄漏/生命周期问题 |
+|------|--------------------------|
+| `OsmData::clear()`（解析/读取入口统一调用） | 重复解析同一进程时旧数据累积不释放 |
+| `std::shared_ptr<OsmData>` + worker 在 `run()` 返回时释放 data | 导出路径的 GB 级模型在任务结束后归还系统，不被 worker 长期持有 |
+| `finished/failed → deleteLater()`（在所属线程） | 跨线程 delete 的未定义行为；worker 泄漏 |
+| `finishThread()/finishExportThread()` + 析构函数调用 | 应用退出时线程与对象的兜底回收 |
+| `QSaveFile` 原子写 | 失败/取消时半截文件；同时其析构会清理未提交的临时文件 |
+| `JsonStream` 256 KB 缓冲 + `flush()` 后 `clear()` | 流式写出期间缓冲不无界增长（常量内存） |
+| `summaryOnly` | GUI 常驻内存与要素总量解耦，避免“看完不关窗口就占着 1.4 GB” |
+| `std::atomic_bool` 取消标志 | 取消路径不引入额外对象/连接，无生命周期依赖，无信号队列积压 |
+| 错误一律“返回 false + error 字符串”（不抛异常） | 不存在异常导致的资源未释放路径；错误可预期、可测试 |
+| `out.clear()` 后才开始写入 | 解析失败时不会把半截数据留在模型里被下游误用 |
+
+### 12.3 大文件内存策略（三档）
+
+| 场景 | 策略 | 量级 |
+|------|------|------|
+| GUI 导入（概览） | `summaryOnly`：只留计数与标签键表 | MB 级，与要素量无关 |
+| 全量解析（CLI/导出/后续子系统） | 全量 QiHash 模型 | 湖北 901 万节点 ≈ 1.33–1.39 GB（设计估算 1.5–3 GB 内） |
+| JSON 写出 | 流式 + 紧凑 | 常量缓冲 + 复用模型，导出峰值≈解析峰值 |
+
+### 12.4 验证手段
+
+- **峰值内存内置到产品输出**：CLI 的 `--stats` 与 GUI 概览都打印“峰值内存/解析内存占用”（基于 psapi 的 `PeakWorkingSetSize`，GUI 显示净增量=峰值−基线），每次性能测试天然带内存断言；
+- 单元测试覆盖：`clear()` 复位、坏 magic/坏版本拒绝、取消路径、`summaryOnly` 与全量统计等价；
+- 大规模实测前后对比（11.7 表格）确认无内存回涨。
+
+### 12.5 已知边界
+
+- 全量模式（CLI/导出）本身需要容纳全部要素，这是设计取舍（见 10 章）；超大区域建议先 `.osmx` 落盘再处理；
+- `QSaveFile` 在进程被强杀时会遗留 `目标名.XXXXXX` 临时文件（例如曾出现的 `D:\test.json.vZmLQd`，0 字节）——属预期行为，手动删除即可；正常失败/取消路径不会残留。
+
+---
+
+## 13. 性能达标情况
+
+### 13.1 指标与实测
+
+**第一阶段指标：解析 10 万节点 < 5 秒。**
+
+| 数据 | 规模 | 构建 | 解析耗时 | 峰值内存 |
+|------|------|------|----------|----------|
+| 样例 | 4 节点 | Debug | < 1 ms | 14.5 MB（进程基线） |
+| 合成数据 | 10 万节点 / 0.5 万路径 / 8.3 MB | Debug | GUI 1.34 s ／ CLI 1.67 s | 43.6 MB |
+| 湖北 PBF | 901 万节点 / 58.8 万路径 / 55.7 MB | Debug | 14.3 s | ≈1.39 GB |
+| 湖北 PBF | 同上 | Release | **4.5 s** | ≈1.33 GB |
+
+按节点量线性外推，Release 版 10 万节点约 0.05 s 量级；指标有充足余量。
+
+### 13.2 复杂度分析（为什么能做到）
+
+- **解析 O(n)**：XML 为单遍字符流扫描；PBF 为按块解压 + packed/delta 解码，每元素常数次操作；入库 QHash 均摊 O(1)；
+- **统计 O(n)**：三容器各遍历一次；排序 O(k log k)，k 为标签键数（≪ n）；
+- **写出 O(n)**：`.osmx` 顺序流式；JSON 为常量缓冲流式，单遍完成；
+- **内存 O(模型)**：无 DOM、无中间副本；JSON 路径不复制字符串树；GUI 路径进一步降为 O(标签键数)。
+
+### 13.3 优化手段与收益汇总
+
+| 手段 | 收益（实测） |
+|------|--------------|
+| 流式解析替代 DOM | 解析期无额外峰值；城市级即可用 |
+| `summaryOnly` | GUI 常驻内存与要素量解耦（省级从 GB 级降到 MB 级） |
+| 流式 JSON 替代 QJsonDocument | 峰值 8438 MB → 1386 MB；耗时 305 s → 135 s（Debug） |
+| 紧凑 JSON 替代缩进输出 | 产物 1.93 GB → 767 MB（-60%） |
+| 进度节流（0.1%/万元素） | 回调次数下降数个量级，GUI 事件循环不被淹没 |
+| 取消原子标志 | 取消即时生效，解析/写出两条路径一致 |
+| Release 构建 | 解析 3.2×、JSON 导出 8.4× 提速（10-10 量化） |
+| `QSaveFile` 原子写 | 大文件失败/取消不留半截产物 |
+
+---
+
+## 14. 后续演进方向
+
+| 方向 | 说明 |
+|------|------|
+| 清洗 / 质检 / 坐标转换 / 标准化导出 | 按约定目录（`core/cleaner`、`core/qa`、`core/geo`、`core/exporter`）扩展，复用 `OsmData` 与解析接口 |
+| 紧凑存储（SoA） | 坐标/ID 分离数组，进一步降低全量模式内存；适用于 1 亿节点级 |
+| 索引延迟构建 | 解析先落 `.osmx`，按需加载/索引 |
+| 数据质量仪表盘 | GUI 增加独立 view 与图表（当前 Top 20 条形图为轻量实现） |
+| `.xml` 扩展名映射 | 工厂加一条分支即可（见 4.2 注） |
+| 发布流程固化 | 脚本化 Release 构建 + `windeployqt` 部署，避免再次出现 11.6 类问题 |
+
+---
+
+## 附：维护者速查
+
+```bash
+# 构建（需 VS 环境 + Qt bin 在 PATH）
+cmake -S . -B build && cmake --build build        # Debug（开发用）
+cmake --build build-release --config Release      # Release（发布/性能测试用）
+
+# 测试
+ctest --test-dir build --output-on-failure
+
+# CLI 自检（样例）
+build/osm_cli data/sample/sample.osm --stats
+# 性能压测（省级 PBF）
+build-release/Release/osm_cli <file.pbf> -o out.osmx --stats
+```

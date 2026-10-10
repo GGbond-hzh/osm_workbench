@@ -1,3 +1,14 @@
+// ============================================================================
+// exportworker.h —— GUI 后台导出任务 ExportWorker
+// 所属：src/app（osm_workbench 可执行目标）
+//
+// 作用：声明 run()（读取源数据并按输出后缀写出 .osmx/.json）与 cancel()；
+//       exportFinished/exportFailed 信号回报结果、耗时与失败原因。
+// 思路：与 ParseWorker 同样的工作对象模式；导出在后台全量解析 + 原子写，
+//       GUI 不冻结、可取消。
+// 调用：AppController::exportTo() 创建并管理生命周期。
+// ============================================================================
+
 #pragma once
 
 #include <QObject>

@@ -1,3 +1,17 @@
+// ============================================================================
+// osmpbfparser.cpp —— PBF 解析实现：protobuf wire 解码 + zlib 解压 + delta 还原
+// 所属：src/core/parser/pbf（osm_core 静态库）
+//
+// 作用：解析 PBF 物理结构（4 字节大端长度 + BlobHeader + Blob）与
+//       PrimitiveBlock（字符串表 / PrimitiveGroup / Node / DenseNodes /
+//       Way / Relation），产出 OsmData。
+// 思路：匿名命名空间内自底向上实现：Cursor（varint/tag/bytes/skip）→
+//       zigzag / packed 解码 → 各 message 解析函数 → 主循环按块分发；
+//       DenseNodes 的 id/lat/lon 与 way 的 refs 为 delta 编码需前缀和还原；
+//       仅识别 raw 与 zlib 两种压缩，lzma/bzip2/lz4/zstd 明确报"不支持"。
+// 调用：经工厂创建后被三处调用方使用；进度按 in.pos()/文件大小上报。
+// ============================================================================
+
 #include "parser/pbf/osmpbfparser.h"
 #include "model/osmdata.h"
 

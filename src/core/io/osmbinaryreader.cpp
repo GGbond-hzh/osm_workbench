@@ -1,3 +1,14 @@
+// ============================================================================
+// osmbinaryreader.cpp —— .osmx 读取实现（含损坏检测与精确定位）
+// 所属：src/core/io（osm_core 静态库）
+//
+// 作用：read() 校验 magic/版本后逐段还原数据；每个元素读取后检查流状态，
+//       损坏时报"第 N 个节点/路径/关系"级别的错误；入口先 out.clear()。
+// 思路：与 writer 的顺序完全对称；失败时不把半截数据留给调用方
+//       （clear + 返回 false + 错误信息）。
+// 调用：CLI（.osmx 输入）与 ExportWorker（.osmx 源）调用。
+// ============================================================================
+
 #include "io/osmbinaryreader.h"
 #include "io/osmformat.h"
 #include "model/osmdata.h"

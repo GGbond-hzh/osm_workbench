@@ -1,3 +1,14 @@
+// ============================================================================
+// osmparser.cpp —— 工厂实现：按扩展名分发到具体解析器
+// 所属：src/core/parser（osm_core 静态库）
+//
+// 作用：createForPath()：.osm → XmlOsmParser，.pbf → PbfOsmParser，
+//       其余返回 nullptr（调用方提示"不支持的文件格式"）。
+// 思路：扩展名取 QFileInfo::suffix()（.osm.pbf 的 suffix 也是 "pbf"）；
+//       新增格式只需在这里加一个分支，调用方零改动。
+// 调用：被 CLI / ParseWorker / ExportWorker 经 osmparser.h 间接调用。
+// ============================================================================
+
 #include "parser/osmparser.h"
 #include "parser/xmlparser.h"
 #include "parser/pbf/osmpbfparser.h"

@@ -1,3 +1,14 @@
+// ============================================================================
+// parseworker.cpp —— ParseWorker 实现：后台解析 + 峰值内存测量
+// 所属：src/app（osm_workbench 可执行目标）
+//
+// 作用：run() 打开文件 → 经工厂创建解析器 → summaryOnly 解析（进度转信号）
+//       → 用 psapi 计算"净峰值内存"（峰值 − 解析前基线）→ 发 finished。
+// 思路：内存测量限定 Windows（Q_OS_WIN），其他平台返回 -1 不影响功能；
+//       失败与取消路径都发 failed 信号，由控制器统一展示。
+// 调用：由 QThread::started 触发 run()；结果经信号回 AppController。
+// ============================================================================
+
 #include "parseworker.h"
 #include "model/osmdata.h"
 #include "parser/osmparser.h"

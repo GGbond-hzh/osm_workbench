@@ -1,3 +1,16 @@
+// ============================================================================
+// Main.qml —— 应用主窗口（GUI 根界面）
+// 所属：src/app/qml（QML 模块 OSMWorkbench）
+//
+// 作用：组装整个界面：深浅色主题色板、Ribbon 功能区（文件/数据/帮助）、
+//       左右侧栏、主视图选项卡（StackLayout 承载概览/图表/标签页）、
+//       文件与导出对话框、大文件导出确认、拖放导入、事件日志与状态栏。
+// 思路：全部数据与操作都经 C++ 控制器 ctrl（AppController）——控件绑定其
+//       属性、按钮调用其方法、Connections 监听其信号刷新状态与日志。
+// 调用：由 src/app/main.cpp 经 loadFromModule("OSMWorkbench", "Main") 加载；
+//       内部实例化 OverviewPage / TagsPage 两个子页面。
+// ============================================================================
+
 pragma ComponentBehavior: Bound
 
 import QtQuick

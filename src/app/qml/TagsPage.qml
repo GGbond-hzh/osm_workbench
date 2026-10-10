@@ -1,3 +1,13 @@
+// ============================================================================
+// TagsPage.qml —— 标签分布页：Top20 横向条形图
+// 所属：src/app/qml（QML 模块 OSMWorkbench）
+//
+// 作用：以 ListView + 每行"标签键 + 比例条 + 计数"展示标签分布 Top20。
+// 思路：直接使用 ctrl.tagModel（TagCountModel），条宽按当前最大计数归一；
+//       计数用本地化千分位格式显示。
+// 调用：由 Main.qml 的主视图 StackLayout 实例化；模型随每次解析结果更新。
+// ============================================================================
+
 pragma ComponentBehavior: Bound
 
 import QtQuick

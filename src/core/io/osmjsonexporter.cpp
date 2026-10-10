@@ -1,3 +1,15 @@
+// ============================================================================
+// osmjsonexporter.cpp —— JSON 流式写出实现（JsonStream + 手写转义）
+// 所属：src/core/io（osm_core 静态库）
+//
+// 作用：按 nodes → ways → relations 顺序输出紧凑 JSON；负责字符串转义、
+//       数字格式化（qint64 / double 'g' 15 位）、标签数组序列化。
+// 思路：JsonStream 以 256 KB 缓冲分块直写，用 QVector<bool> 栈管理各层
+//       容器的逗号状态（nextElement() 决定是否补逗号）；每 1000 个元素检查
+//       取消、每 10000 个元素回调进度，结束补报 1.0。
+// 调用：CLI（--json）与 ExportWorker（.json 输出）调用 write()。
+// ============================================================================
+
 #include "io/osmjsonexporter.h"
 #include "model/osmdata.h"
 

@@ -1,8 +1,15 @@
 #pragma once
 
-// JSON 调试导出器：把 OsmData 流式导出为人类可读的 JSON。
-// 仅用于人工检查与二次处理；写入过程不构建 JSON DOM（分块缓冲直写），
-// 内存占用为常量级，可安全导出城市级数据（实测湖北 901 万节点峰值内存 < 100 MB）。
+// ============================================================================
+// osmjsonexporter.h —— JSON 调试导出器（流式写出）
+// 所属：src/core/io（osm_core 静态库）
+//
+// 作用：声明 OsmJsonExporter::write()：把 OsmData 导出为人类可读的紧凑 JSON
+//       （nodes/ways/relations 三段，含 tags），供人工检查与二次处理。
+// 思路：流式实现——分块缓冲直写，不构建 JSON DOM，写出器自身附加内存为
+//       常量级（256 KB 缓冲）；带进度回调与取消标志，与解析器契约一致。
+// 调用：CLI 的 --json 与 GUI 的 ExportWorker（按输出后缀 .json）使用。
+// ============================================================================
 //
 // 输出为紧凑 JSON（无缩进），结构：
 //   {source_file, nodes:[{id,lat,lon,tags:[{k,v}]}], ways:[{id,nds,tags}], relations:[{id,members,tags}]}

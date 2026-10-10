@@ -1,3 +1,15 @@
+// ============================================================================
+// main.cpp（CLI）—— 命令行程序 osm_cli 的入口
+// 所属：src/cli（osm_cli 可执行目标）
+//
+// 作用：解析命令行参数（-o 写 .osmx、--json 写 JSON、--stats 打印统计）；
+//       读取 .osm/.pbf（经解析器）或 .osmx（经读取器）；QSaveFile 原子写产物；
+//       打印元素计数、标签分布 Top20、处理耗时与峰值内存；退出码 0/1/2。
+// 思路：Windows 下先 SetConsoleOutputCP(CP_UTF8) 防中文乱码；计时在解析/
+//       读取结束后立即取样（写文件不计入"处理耗时"）；统计复用 osm_core。
+// 调用：程序启动入口；与 GUI 共用 osm_core，也是回归测试与性能压测载体。
+// ============================================================================
+
 #include "io/osmbinaryreader.h"
 #include "io/osmbinarywriter.h"
 #include "io/osmjsonexporter.h"

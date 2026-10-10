@@ -1,3 +1,14 @@
+// ============================================================================
+// tst_exportworker.cpp —— 导出工作流测试（Qt Test）
+// 所属：tests（经 ctest 运行；直接编译 src/app/exportworker.cpp）
+//
+// 作用：覆盖 osm→osmx、osm→json、osmx→osmx 三条往返、源文件缺失报错、
+//       输出目录不存在报错、取消返回"导出已取消"、JSON 导出进度必达 100。
+// 思路：对真实文件做往返验证；样例输入路径由 CMake 以 SAMPLE_OSM_PATH
+//       宏注入（指向 data/sample/sample.osm）。
+// 调用：由 tests/CMakeLists.txt 注册为 ctest 用例。
+// ============================================================================
+
 #include "exportworker.h"
 
 #include "io/osmbinaryreader.h"

@@ -1,3 +1,13 @@
+// ============================================================================
+// tagcountmodel.cpp —— TagCountModel 实现（角色定义与整表替换）
+// 所属：src/app（osm_workbench 可执行目标）
+//
+// 作用：实现 rowCount/data/roleNames/setRows。
+// 思路：data() 只在两个自定义角色上返回有效值；setRows() 一次性替换内部
+//       QList<QPair<QString,qint64>> 并发出 reset 通知。
+// 调用：由 AppController::onParseFinished 调用 setRows；QML 经角色名取值。
+// ============================================================================
+
 #include "tagcountmodel.h"
 
 TagCountModel::TagCountModel(QObject *parent)

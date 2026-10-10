@@ -1,3 +1,13 @@
+# ============================================================================
+# CMakeLists.txt（src/core）—— 核心静态库 osm_core
+#
+# 作用：把 model/parser/io/stats 的源码编译为静态库 osm_core，
+#       链接 Qt6::Core 与 Qt6::ZlibPrivate（PBF 解压）。
+# 思路：核心库不依赖 GUI（Qml/Quick），保证可被 CLI、测试与后续批处理工具
+#       复用；以 src/core 为头文件根目录（#include "model/..." 风格）。
+# 调用：被 src/app、src/cli、tests 以 target_link_libraries 链接。
+# ============================================================================
+
 add_library(osm_core STATIC
     model/osmdata.cpp
     parser/osmparser.cpp

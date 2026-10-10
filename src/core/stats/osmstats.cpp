@@ -1,3 +1,14 @@
+// ============================================================================
+// osmstats.cpp —— computeStats() 实现（两种存储模式统一出口）
+// 所属：src/core/stats（osm_core 静态库）
+//
+// 作用：普通模式遍历三个容器统计元素数与标签键频次；summaryOnly 模式直接
+//       读取解析期累计的汇总字段（tst_stats 验证两者结果等价）。
+// 思路：单遍 O(n) 遍历 + O(k log k) 排序（k = 不同标签键数）；
+//       排序固定为 count 降序、同 count 按 key 升序。
+// 调用：CLI --stats 与 AppController::onParseFinished 调用。
+// ============================================================================
+
 #include "stats/osmstats.h"
 #include "model/osmdata.h"
 

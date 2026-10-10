@@ -1,3 +1,14 @@
+// ============================================================================
+// tst_io.cpp —— IO 层单元测试（Qt Test）：.osmx 往返 + JSON 导出
+// 所属：tests（经 ctest 运行，链接 osm_core）
+//
+// 作用：覆盖 .osmx 二进制往返无损、空数据往返、坏 magic / 坏版本拒绝；
+//       JSON 含全部元素（按 id 查找，不依赖 QHash 迭代顺序）、
+//       JSON 进度必达 100%、JSON 取消停止写出。
+// 思路：写入 QBuffer 内存缓冲后读回比对，零文件依赖。
+// 调用：由 tests/CMakeLists.txt 注册为 ctest 用例。
+// ============================================================================
+
 #include "io/osmbinaryreader.h"
 #include "io/osmbinarywriter.h"
 #include "io/osmjsonexporter.h"

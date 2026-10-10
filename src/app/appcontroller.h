@@ -1,3 +1,16 @@
+// ============================================================================
+// appcontroller.h —— QML 与 C++ 的唯一桥梁 AppController
+// 所属：src/app（osm_workbench 可执行目标）
+//
+// 作用：对外暴露 QML 需要的全部状态与操作：属性 progress/busy/filePath/
+//       statsText/tagModel/fileSizeBytes，可调用方法 setFileUrl/parse/
+//       cancel/exportTo，以及解析/导出的完成与失败信号。
+// 思路：控制器自身只做调度——解析与导出各交给 QThread 中的 worker 执行，
+//       经信号回主线程更新界面状态；Q_PROPERTY 供 QML 绑定，
+//       Q_INVOKABLE 供 QML 按钮调用。
+// 调用：main.cpp 创建并 setContextProperty("ctrl")；Main.qml 直接使用。
+// ============================================================================
+
 #pragma once
 
 #include "model/osmdata.h"

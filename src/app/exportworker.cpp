@@ -1,3 +1,15 @@
+// ============================================================================
+// exportworker.cpp —— ExportWorker 实现：全量解析 + 原子写出
+// 所属：src/app（osm_workbench 可执行目标）
+//
+// 作用：run() 先判断导出源——.osmx 走 OsmBinaryReader（不重解析），其他格式
+//       经工厂全量解析；再按输出后缀选择 OsmBinaryWriter / OsmJsonExporter，
+//       经 QSaveFile 原子写并 commit()；取消统一归一化为"导出已取消"。
+// 思路：解析与写出都透传进度/取消；sourceFile 在解析之后回填（解析入口会
+//       clear()）；QSaveFile 保证失败/取消绝不留下半截目标文件。
+// 调用：由 QThread::started 触发 run()；结果经信号回 AppController。
+// ============================================================================
+
 #include "exportworker.h"
 
 #include "io/osmbinaryreader.h"
