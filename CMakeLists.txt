@@ -1,3 +1,14 @@
+# ============================================================================
+# CMakeLists.txt（顶层）—— 工程总入口
+#
+# 作用：定义工程（C++17）、查找 Qt6 组件（Core/Qml/Quick/QuickControls2/
+#       LinguistTools/Test/ZlibPrivate），聚合 src/core、src/app、src/cli、
+#       tests 四个子目录，并配置安装与 windeployqt 部署脚本。
+# 思路：qt_standard_project_setup + QTP0001/QTP0004 策略；前端（GUI/CLI）
+#       只依赖 osm_core，构建顺序与依赖由 CMake 自动推导。
+# 调用：cmake -S . -B build 的入口；用 Qt Creator 直接打开亦是此文件。
+# ============================================================================
+
 cmake_minimum_required(VERSION 3.19)
 project(osm_workbench VERSION 0.1 LANGUAGES CXX)
 

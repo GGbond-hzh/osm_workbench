@@ -1,3 +1,14 @@
+// ============================================================================
+// tagcountmodel.h —— 标签分布 Top20 的列表模型 TagCountModel
+// 所属：src/app（osm_workbench 可执行目标）
+//
+// 作用：QAbstractListModel 子类，向 QML 暴露 key/count 两个角色。
+// 思路：数据量固定为 Top20 的小列表，setRows() 用 begin/endResetModel
+//       整体替换即可，无需增量插入/删除的复杂通知。
+// 调用：AppController 持有并通过 tagModel 属性暴露；TagsPage.qml 作为
+//       ListView 的数据源。
+// ============================================================================
+
 #pragma once
 
 #include <QAbstractListModel>

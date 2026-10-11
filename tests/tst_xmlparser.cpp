@@ -1,3 +1,14 @@
+// ============================================================================
+// tst_xmlparser.cpp —— XML 解析器单元测试（Qt Test）
+// 所属：tests（经 ctest 运行，链接 osm_core）
+//
+// 作用：覆盖正常文档解析、空文档、损坏 XML 报错、node 缺 lat/lon 报错、
+//       bounds 解析、取消生效、进度必达 100%。
+// 思路：用 QBuffer + 内嵌 XML 字符串喂给 XmlOsmParser，不依赖磁盘文件；
+//       取消与进度通过回调参数断言。
+// 调用：由 tests/CMakeLists.txt 注册为 ctest 用例。
+// ============================================================================
+
 #include "model/osmdata.h"
 #include "parser/xmlparser.h"
 

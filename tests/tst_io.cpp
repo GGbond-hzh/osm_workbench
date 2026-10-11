@@ -1,3 +1,15 @@
+// ============================================================================
+// tst_io.cpp —— IO 层单元测试（Qt Test）：.osmx 往返 + JSON 导出
+// 所属：tests（经 ctest 运行，链接 osm_core）
+//
+// 作用：覆盖 .osmx 二进制往返无损、空数据往返、坏 magic / 坏版本拒绝；
+//       .osmx 汇总模式读取（只计数与标签频次、不保留要素）、读取进度必达
+//       100%、读取取消；JSON 含全部元素（按 id 查找，不依赖 QHash 迭代顺序）、
+//       JSON 进度必达 100%、JSON 取消停止写出。
+// 思路：写入 QBuffer 内存缓冲后读回比对，零文件依赖。
+// 调用：由 tests/CMakeLists.txt 注册为 ctest 用例。
+// ============================================================================
+
 #include "io/osmbinaryreader.h"
 #include "io/osmbinarywriter.h"
 #include "io/osmjsonexporter.h"
@@ -70,6 +82,11 @@ private slots:
     void rejectsBadMagic();
     void rejectsBadVersion();
     void jsonContainsAllElements();
+    void jsonReportsProgressToCompletion();
+    void jsonCancelStopsWriting();
+    void binarySummaryReadCountsOnly();
+    void binaryReadReportsProgressToCompletion();
+    void binaryReadCancelStops();
 };
 
 void TstIo::binaryRoundtrip()
@@ -172,6 +189,99 @@ void TstIo::jsonContainsAllElements()
     QVERIFY(!node.isEmpty());
     QCOMPARE(node.value(QL1S("tags")).toArray().first().toObject().value(QL1S("k")).toString(),
              QStringLiteral("name"));
+}
+
+void TstIo::jsonReportsProgressToCompletion()
+{
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    QVERIFY(buffer.open(QIODevice::WriteOnly));
+    QVector<double> progress;
+    QString error;
+    osm::io::OsmJsonExporter exporter;
+    const bool ok = exporter.write(buffer, makeSampleData(), &error,
+                                   [&progress](double p) { progress.append(p); });
+    QVERIFY2(ok, qPrintable(error));
+    QVERIFY(!progress.isEmpty());
+    QCOMPARE(progress.last(), 1.0);
+    for (int i = 1; i < progress.size(); ++i)
+        QVERIFY(progress[i] >= progress[i - 1]);
+}
+
+void TstIo::jsonCancelStopsWriting()
+{
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    QVERIFY(buffer.open(QIODevice::WriteOnly));
+    QString error;
+    std::atomic_bool cancel{true};
+    osm::io::OsmJsonExporter exporter;
+    const bool ok = exporter.write(buffer, makeSampleData(), &error, {}, &cancel);
+    QVERIFY(!ok);
+    QVERIFY(error.contains(QStringLiteral("取消")));
+}
+
+void TstIo::binarySummaryReadCountsOnly()
+{
+    QByteArray bytes;
+    QString err;
+    QVERIFY2(writeBinary(makeSampleData(), &bytes, &err), qPrintable(err));
+
+    QBuffer buffer;
+    buffer.setData(bytes);
+    QVERIFY(buffer.open(QIODevice::ReadOnly));
+    osm::OsmData out;
+    out.summaryOnly = true; // GUI 导入模式：只保留计数与标签频次
+    QVERIFY2(osm::io::OsmBinaryReader().read(buffer, out, &err), qPrintable(err));
+
+    // 要素容器为空（内存与数据量解耦），但计数与标签频次完整
+    QVERIFY(out.nodes.isEmpty());
+    QCOMPARE(out.summaryNodeCount, qint64(2));
+    QCOMPARE(out.summaryWayCount, qint64(1));
+    QCOMPARE(out.summaryRelationCount, qint64(1));
+    QCOMPARE(out.summaryTagKeyCounts.value(QL1S("highway")), qint64(2));
+    QCOMPARE(out.summaryTagKeyCounts.value(QL1S("name")), qint64(1));
+    QCOMPARE(out.summaryTagKeyCounts.value(QL1S("type")), qint64(1));
+
+    // 头段元信息仍然保留
+    QCOMPARE(out.sourceFile, QStringLiteral("test.osm"));
+    QVERIFY(out.bounds.valid);
+}
+
+void TstIo::binaryReadReportsProgressToCompletion()
+{
+    QByteArray bytes;
+    QString err;
+    QVERIFY2(writeBinary(makeSampleData(), &bytes, &err), qPrintable(err));
+
+    QBuffer buffer;
+    buffer.setData(bytes);
+    QVERIFY(buffer.open(QIODevice::ReadOnly));
+    osm::OsmData out;
+    QVector<double> progress;
+    const bool ok = osm::io::OsmBinaryReader().read(
+        buffer, out, &err, [&progress](double p) { progress.append(p); });
+    QVERIFY2(ok, qPrintable(err));
+    QVERIFY(!progress.isEmpty());
+    QCOMPARE(progress.last(), 1.0);
+    for (int i = 1; i < progress.size(); ++i)
+        QVERIFY(progress[i] >= progress[i - 1]);
+}
+
+void TstIo::binaryReadCancelStops()
+{
+    QByteArray bytes;
+    QString err;
+    QVERIFY2(writeBinary(makeSampleData(), &bytes, &err), qPrintable(err));
+
+    QBuffer buffer;
+    buffer.setData(bytes);
+    QVERIFY(buffer.open(QIODevice::ReadOnly));
+    osm::OsmData out;
+    std::atomic_bool cancel{true};
+    const bool ok = osm::io::OsmBinaryReader().read(buffer, out, &err, {}, &cancel);
+    QVERIFY(!ok);
+    QVERIFY(err.contains(QStringLiteral("取消")));
 }
 
 QTEST_APPLESS_MAIN(TstIo)

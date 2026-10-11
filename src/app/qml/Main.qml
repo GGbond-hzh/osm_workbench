@@ -1,3 +1,16 @@
+// ============================================================================
+// Main.qml —— 应用主窗口（GUI 根界面）
+// 所属：src/app/qml（QML 模块 OSMWorkbench）
+//
+// 作用：组装整个界面：深浅色主题色板、Ribbon 功能区（文件/数据/帮助）、
+//       左右侧栏、主视图选项卡（StackLayout 承载概览/图表/标签页）、
+//       文件与导出对话框、大文件导出确认、拖放导入、事件日志与状态栏。
+// 思路：全部数据与操作都经 C++ 控制器 ctrl（AppController）——控件绑定其
+//       属性、按钮调用其方法、Connections 监听其信号刷新状态与日志。
+// 调用：由 src/app/main.cpp 经 loadFromModule("OSMWorkbench", "Main") 加载；
+//       内部实例化 OverviewPage / TagsPage 两个子页面。
+// ============================================================================
+
 pragma ComponentBehavior: Bound
 
 import QtQuick
@@ -23,6 +36,7 @@ ApplicationWindow {
     property bool statusBusy: false
     property bool statusError: false
     property bool statsValid: false
+    property bool exporting: false
     property var events: []
 
     readonly property color bg0: darkMode ? "#1e1e1e" : "#f1f2f4"
@@ -103,10 +117,41 @@ ApplicationWindow {
     }
 
     FileDialog {
+        id: exportDialog
+        title: qsTr("导出数据")
+        fileMode: FileDialog.SaveFile
+        nameFilters: [
+            qsTr("OSMX 中间格式 (*.osmx)"),
+            qsTr("JSON 调试文件 (*.json)")
+        ]
+        onAccepted: {
+            let path = selectedFile.toString()
+            const lower = path.toLowerCase()
+            // 按所选过滤器补默认扩展名（扩展名决定导出格式）。
+            // Qt 6.10 中 selectedNameFilter 是 nameFilter 对象，用其 extensions 列表判断
+            if (selectedNameFilter.extensions.indexOf("json") >= 0 && !lower.endsWith(".json"))
+                path += ".json"
+            else if (selectedNameFilter.extensions.indexOf("osmx") >= 0 && !lower.endsWith(".osmx"))
+                path += ".osmx"
+            window.exporting = true
+            window.addEvent(qsTr("开始导出：%1").arg(window.sourceName(path)), "warning")
+            window.statusText = qsTr("正在导出…")
+            ctrl.exportTo(path)
+        }
+    }
+
+    MessageDialog {
+        id: exportConfirmDialog
+        title: qsTr("导出确认")
+        buttons: MessageDialog.Ok | MessageDialog.Cancel
+        onAccepted: exportDialog.open()
+    }
+
+    FileDialog {
         id: fileDialog
         title: qsTr("选择 OSM 文件")
         nameFilters: [
-            qsTr("OSM 文件 (*.osm *.pbf)"),
+            qsTr("OSM 文件 (*.osm *.pbf *.osmx)"),
             qsTr("XML 文件 (*.xml)"),
             qsTr("所有文件 (*)")
         ]
@@ -336,6 +381,19 @@ ApplicationWindow {
                             onClicked: ctrl.cancel()
                         }
                         RibbonButton {
+                            text: qsTr("导出…")
+                            enabled: !ctrl.busy && ctrl.filePath.length > 0 && window.statsValid
+                            onClicked: {
+                                // 大文件需全量解析，先确认再选保存路径
+                                if (ctrl.fileSizeBytes > 100 * 1024 * 1024) {
+                                    exportConfirmDialog.text = qsTr("源文件约 %1 MB，导出将重新全量解析数据，可能需要 GB 级内存与较长时间。确认导出？").arg(Math.round(ctrl.fileSizeBytes / 1048576))
+                                    exportConfirmDialog.open()
+                                } else {
+                                    exportDialog.open()
+                                }
+                            }
+                        }
+                        RibbonButton {
                             text: qsTr("清空本页状态")
                             onClicked: clearLocalState()
                         }
@@ -368,7 +426,7 @@ ApplicationWindow {
                         RibbonButton {
                             text: qsTr("功能说明")
                             onClicked: {
-                                messageDialog.text = qsTr("支持 XML/OSM/PBF 解析，界面展示节点、路径、关系、耗时、内存和标签 Top 20。")
+                                messageDialog.text = qsTr("支持 XML/OSM/PBF/OSMX 解析，界面展示节点、路径、关系、耗时、内存和标签 Top 20。")
                                 messageDialog.open()
                             }
                         }
@@ -611,7 +669,7 @@ ApplicationWindow {
                                 spacing: 14
 
                                 Label {
-                                    text: qsTr("OSM XML / PBF PARSER · PHASE 1")
+                                    text: qsTr("OSM XML / PBF / OSMX PARSER · PHASE 1")
                                     color: accent
                                     font.pixelSize: 11
                                     font.bold: true
@@ -691,7 +749,7 @@ ApplicationWindow {
                                             spacing: 2
 
                                             Label {
-                                                text: qsTr("也可以把 .osm / .pbf 文件拖到窗口内")
+                                                text: qsTr("也可以把 .osm / .pbf / .osmx 文件拖到窗口内")
                                                 color: text0
                                             }
 
@@ -957,7 +1015,7 @@ ApplicationWindow {
             statusBusy = ctrl.busy
             if (ctrl.busy) {
                 statusError = false
-                statusText = qsTr("正在解析…")
+                statusText = window.exporting ? qsTr("正在导出…") : qsTr("正在解析…")
             }
         }
 
@@ -975,6 +1033,24 @@ ApplicationWindow {
             statusError = true
             statsValid = false
             statusText = qsTr("解析失败")
+            addEvent(message, "error")
+            messageDialog.text = message
+            messageDialog.open()
+        }
+
+        function onExportFinished(path, elapsedMs) {
+            window.exporting = false
+            statusBusy = false
+            statusError = false
+            statusText = qsTr("导出完成")
+            addEvent(qsTr("导出完成：%1（耗时 %2 s）").arg(window.sourceName(path)).arg((elapsedMs / 1000).toFixed(1)), "success")
+        }
+
+        function onExportFailed(message) {
+            window.exporting = false
+            statusBusy = false
+            statusError = true
+            statusText = qsTr("导出失败")
             addEvent(message, "error")
             messageDialog.text = message
             messageDialog.open()

@@ -1,3 +1,14 @@
+// ============================================================================
+// osmbinarywriter.cpp —— .osmx 写出实现（顺序流式序列化）
+// 所属：src/core/io（osm_core 静态库）
+//
+// 作用：write() 按"magic → 版本 → 头段（来源/范围）→ 三段元素列表"顺序
+//       写出，每段先写计数再写逐元素数据；末尾校验 QDataStream::status()。
+// 思路：直接顺序写、无中间缓冲，写失败时返回 false 并输出错误原因；
+//       元素结构体的 << 运算符定义在 model/element.h，读写格式天然一致。
+// 调用：CLI（-o）与 ExportWorker 调用；调用方负责先在 OsmData 中填好数据。
+// ============================================================================
+
 #include "io/osmbinarywriter.h"
 #include "io/osmformat.h"
 #include "model/osmdata.h"

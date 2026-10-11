@@ -1,7 +1,21 @@
+# ============================================================================
+# CMakeLists.txt（src/app）—— GUI 可执行目标 osm_workbench
+#
+# 作用：编译 GUI 程序（main/appcontroller/parseworker/exportworker/
+#       tagcountmodel + qml/ 资源），链接 osm_core 与 Qml/Quick；
+#       Windows 下链接 psapi（峰值内存查询）；注册 QML 模块 OSMWorkbench
+#       与中文翻译；由顶层配置 windeployqt 部署。
+# 思路：QML 文件经 qt_add_qml_module 编进资源（URI = OSMWorkbench），
+#       运行时不依赖外部 .qml 文件。
+# 调用：顶层 CMakeLists 以 add_subdirectory 引入。
+# ============================================================================
+
 qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     main.cpp
     appcontroller.cpp
     appcontroller.h
+    exportworker.cpp
+    exportworker.h
     tagcountmodel.cpp
     tagcountmodel.h
     parseworker.cpp

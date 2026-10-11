@@ -51,10 +51,10 @@ ctest --test-dir build --output-on-failure
 ## 命令行工具
 
 ```
-osm_cli <input.osm|input.osmx> [-o out.osmx] [--json out.json] [--stats]
+osm_cli <input.osm|input.pbf|input.osmx> [-o out.osmx] [--json out.json] [--stats]
 ```
 
-- `<input>`：输入文件（.osm XML 或 .osmx 中间格式）
+- `<input>`：输入文件（.osm XML、.pbf 二进制或 .osmx 中间格式）
 - `-o/--output <file>`：输出 .osmx 中间格式
 - `--json <file>`：导出 JSON 调试文件
 - `--stats`：打印统计（节点/路径/关系数、标签分布 Top20、耗时、峰值内存）
@@ -68,7 +68,7 @@ osm_cli data/sample/sample.osm -o out.osmx --json out.json --stats
 
 ## GUI
 
-启动 `osm_workbench.exe`：浏览选择 .osm 文件 → 解析（后台线程，可取消）→ 概览统计 + 标签分布表。界面由 QML 实现（`src/app/qml/`），C++ 侧通过 `AppController` 暴露状态与操作。
+启动 `osm_workbench.exe`：浏览选择 .osm/.pbf/.osmx 文件 → 解析（后台线程，可取消）→ 概览统计 + 标签分布表。解析完成后可在「文件」功能区点击"导出…"，经保存对话框选择格式（OSMX 中间格式 / JSON 调试文件），导出在后台线程重新全量解析数据并写出（大文件会先弹确认提示；JSON 导出为流式写入，内存占用常量级）。界面由 QML 实现（`src/app/qml/`），C++ 侧通过 `AppController` 暴露状态与操作。
 
 ## 中间格式 .osmx
 

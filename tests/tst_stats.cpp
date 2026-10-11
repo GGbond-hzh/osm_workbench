@@ -1,3 +1,13 @@
+// ============================================================================
+// tst_stats.cpp —— 统计层单元测试（Qt Test）
+// 所属：tests（经 ctest 运行，链接 osm_core）
+//
+// 作用：覆盖元素计数、空数据零值、标签分布按 count 降序、同 count 按 key
+//       升序、以及 summaryOnly 与全量模式统计结果等价。
+// 思路：构造小规模内存数据，直接断言 computeStats() 的输出。
+// 调用：由 tests/CMakeLists.txt 注册为 ctest 用例。
+// ============================================================================
+
 #include "model/osmdata.h"
 #include "stats/osmstats.h"
 

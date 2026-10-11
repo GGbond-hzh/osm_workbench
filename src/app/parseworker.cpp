@@ -1,9 +1,23 @@
+// ============================================================================
+// parseworker.cpp —— ParseWorker 实现：后台解析 + 峰值内存测量
+// 所属：src/app（osm_workbench 可执行目标）
+//
+// 作用：run() 打开文件 → .osmx 走 OsmBinaryReader、其余经工厂创建解析器 →
+//       summaryOnly 读取/解析（进度转信号）→ 用 psapi 计算"净峰值内存"
+//       （峰值 − 解析前基线）→ 发 finished。
+// 思路：内存测量限定 Windows（Q_OS_WIN），其他平台返回 -1 不影响功能；
+//       失败与取消路径都发 failed 信号，由控制器统一展示。
+// 调用：由 QThread::started 触发 run()；结果经信号回 AppController。
+// ============================================================================
+
 #include "parseworker.h"
+#include "io/osmbinaryreader.h"
 #include "model/osmdata.h"
 #include "parser/osmparser.h"
 
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 
 // ============ [改动] 新增：解析内存占用测量（Windows 用 psapi，其他平台返回 -1） ============
 #ifdef Q_OS_WIN
@@ -51,11 +65,17 @@ void ParseWorker::run()
         emit failed(tr("无法打开文件: %1").arg(file.errorString()));
         return;
     }
-    auto parser = osm::OsmParser::createForPath(m_path);
-    if (!parser) {
-        // [改动] 修改：提示文案支持 .pbf 二进制格式
-        emit failed(tr("不支持的文件格式（支持 .osm XML 与 .pbf 二进制文件）"));
-        return;
+    // [改动] 新增：.osmx 是本项目的中间格式，直接走二进制读取器（与导出侧一致）
+    const QString suffix = QFileInfo(m_path).suffix().toLower();
+    const bool isOsmx = (suffix == QLatin1String("osmx"));
+    std::unique_ptr<osm::OsmParser> parser;
+    if (!isOsmx) {
+        parser = osm::OsmParser::createForPath(m_path);
+        if (!parser) {
+            // [改动] 修改：提示文案支持 .osmx 中间格式
+            emit failed(tr("不支持的文件格式（支持 .osm、.pbf 与 .osmx）"));
+            return;
+        }
     }
     auto data = std::make_shared<osm::OsmData>();
     // 当前 QML 界面仅显示概览和标签分布，不需要持久化所有几何要素。
@@ -67,9 +87,15 @@ void ParseWorker::run()
     // [改动] 新增：解析前记录基线内存，用于计算本次解析的净增量（排除程序自身基线）
     const qint64 baselineBytes = currentWorkingSetBytes();
 
-    const bool ok = parser->parse(file, *data, &error,
-                                  [this](double p) { emit progressChanged(int(p * 100.0)); },
-                                  &m_cancel);
+    const auto onProgress = [this](double p) { emit progressChanged(int(p * 100.0)); };
+    bool ok = false;
+    if (isOsmx) {
+        // .osmx 无需"解析"，直接读取；进度/取消语义与解析器一致
+        osm::io::OsmBinaryReader reader;
+        ok = reader.read(file, *data, &error, onProgress, &m_cancel);
+    } else {
+        ok = parser->parse(file, *data, &error, onProgress, &m_cancel);
+    }
     if (!ok) {
         emit failed(error.isEmpty() ? tr("解析失败") : error);
         return;

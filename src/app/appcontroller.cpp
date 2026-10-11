@@ -1,5 +1,20 @@
+// ============================================================================
+// appcontroller.cpp —— 控制器实现：线程调度、状态拼装与线程回收
+// 所属：src/app（osm_workbench 可执行目标）
+//
+// 作用：parse()/exportTo() 创建 worker + QThread 并接线信号；onParseFinished
+//       把统计拼装成概览文本与标签 Top20 模型；onParseFailed/onExportFailed
+//       转成界面提示；finishThread()/finishExportThread() 回收线程。
+// 思路：worker 一律经 finished/failed → deleteLater() 在所属线程销毁，
+//       QThread 用 quit()+wait() 回收，避免跨线程销毁 QObject；
+//       cancel() 直接置 worker 的原子标志（工作线程运行期事件循环未启动，
+//       不能依赖跨线程队列信号）。
+// 调用：QML 经 ctrl 属性调用；信号驱动 Main.qml 的界面更新。
+// ============================================================================
+
 #include "appcontroller.h"
 
+#include "exportworker.h"
 #include "model/osmdata.h"
 #include "parseworker.h"
 #include "stats/osmstats.h"
@@ -18,6 +33,7 @@ AppController::AppController(QObject *parent)
 AppController::~AppController()
 {
     finishThread();
+    finishExportThread();
 }
 
 void AppController::setFilePath(const QString &path)
@@ -25,6 +41,8 @@ void AppController::setFilePath(const QString &path)
     if (m_filePath == path)
         return;
     m_filePath = path;
+    // 供 QML 大文件导出确认使用
+    m_fileSizeBytes = QFileInfo(path).size();
     emit filePathChanged();
 }
 
@@ -72,10 +90,82 @@ void AppController::parse()
 
 void AppController::cancel()
 {
+    // run() 执行期间工作线程的事件循环尚未运行，QueuedConnection 永远
+    // 无法及时执行。cancel() 只写原子标志，跨线程直接调用是安全的。
     if (m_worker)
-        // run() 执行期间工作线程的事件循环尚未运行，QueuedConnection 永远
-        // 无法及时执行。cancel() 只写原子标志，跨线程直接调用是安全的。
         m_worker->cancel();
+    if (m_exportWorker)
+        m_exportWorker->cancel();
+}
+
+void AppController::exportTo(const QUrl &saveUrl)
+{
+    if (m_busy)
+        return;
+    const QString outputPath = saveUrl.isLocalFile() ? saveUrl.toLocalFile() : saveUrl.toString();
+    if (outputPath.isEmpty()) {
+        emit exportFailed(tr("未选择导出文件"));
+        return;
+    }
+
+    m_busy = true;
+    emit busyChanged();
+    m_progress = 0;
+    emit progressChanged();
+
+    m_exportWorker = new ExportWorker;
+    m_exportWorker->setSourceFile(m_filePath);
+    m_exportWorker->setOutputFile(outputPath);
+    m_exportThread = new QThread(this);
+    m_exportWorker->moveToThread(m_exportThread);
+    connect(m_exportThread, &QThread::started, m_exportWorker, &ExportWorker::run);
+    connect(m_exportWorker, &ExportWorker::progressChanged, this, &AppController::onExportProgress);
+    connect(m_exportWorker, &ExportWorker::exportFinished, this, &AppController::onExportFinished);
+    connect(m_exportWorker, &ExportWorker::exportFailed, this, &AppController::onExportFailed);
+    // 生命周期与 parse() 中 ParseWorker 相同：worker 在其所属线程释放
+    connect(m_exportWorker, &ExportWorker::exportFinished, m_exportWorker, &QObject::deleteLater);
+    connect(m_exportWorker, &ExportWorker::exportFailed, m_exportWorker, &QObject::deleteLater);
+    connect(m_exportWorker, &ExportWorker::exportFinished, m_exportThread, &QThread::quit);
+    connect(m_exportWorker, &ExportWorker::exportFailed, m_exportThread, &QThread::quit);
+    m_exportThread->start();
+}
+
+void AppController::onExportProgress(int percent)
+{
+    m_progress = percent;
+    emit progressChanged();
+}
+
+void AppController::onExportFinished(const QString &path, double elapsedMs)
+{
+    finishExportThread();
+    m_busy = false;
+    emit busyChanged();
+    m_progress = 100;
+    emit progressChanged();
+    emit exportFinished(path, elapsedMs);
+}
+
+void AppController::onExportFailed(const QString &message)
+{
+    finishExportThread();
+    m_busy = false;
+    emit busyChanged();
+    emit exportFailed(message);
+}
+
+void AppController::finishExportThread()
+{
+    if (m_exportThread && m_exportThread->isRunning()) {
+        m_exportThread->quit();
+        m_exportThread->wait();
+    }
+    // worker 已通过 finished/failed -> deleteLater() 在工作线程中释放
+    m_exportWorker = nullptr;
+    if (m_exportThread) {
+        m_exportThread->deleteLater();
+        m_exportThread = nullptr;
+    }
 }
 
 void AppController::clearStatistics()

@@ -1,3 +1,16 @@
+// ============================================================================
+// osmdata.h —— 全项目的中枢数据容器 OsmData
+// 所属：src/core/model（osm_core 静态库）
+//
+// 作用：以 id → 元素 的哈希表持有解析结果（nodes/ways/relations），并携带
+//       bounds（文件范围）与 sourceFile 元信息；clear()/isEmpty() 管理状态。
+// 思路：QHash 插入/查找均摊 O(1)，满足后续按 id 还原几何/关系的需求；
+//       内置 summaryOnly 汇总模式——只累计计数与标签键频次、不保留要素，
+//       是 GUI 能以内存量级导入省级大数据的关键（见 add* 的分叉实现）。
+// 调用：OsmParser::parse() 逐元素写入；OsmBinary{Reader,Writer} 与
+//       OsmJsonExporter 读写；computeStats 统计；App/CLI 以 shared_ptr 持有。
+// ============================================================================
+
 #pragma once
 
 #include "model/element.h"
