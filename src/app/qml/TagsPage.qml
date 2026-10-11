@@ -73,7 +73,7 @@ Item {
 
                 Label {
                     anchors.centerIn: parent
-                    visible: !root.statsValid || ctrl.tagModel.count === 0
+                    visible: !root.statsValid || tagList.count === 0
                     text: root.statsValid ? qsTr("当前文件没有标签数据。") : qsTr("解析完成后显示标签键和出现次数。")
                     color: root.text3
                 }
@@ -82,7 +82,7 @@ Item {
                     id: tagList
                     anchors.fill: parent
                     anchors.margins: 10
-                    visible: root.statsValid && ctrl.tagModel.count > 0
+                    visible: root.statsValid && tagList.count > 0
                     clip: true
                     model: ctrl.tagModel
                     spacing: 8
@@ -150,3 +150,4 @@ Item {
         }
     }
 }
+
