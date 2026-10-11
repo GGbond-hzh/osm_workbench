@@ -1,157 +1,410 @@
-#include "appcontroller.h"
+pragma ComponentBehavior: Bound
 
-#include "model/osmdata.h"
-#include "parseworker.h"
-#include "stats/osmstats.h"
-#include "tagcountmodel.h"
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
 
-#include <QFileInfo>
-#include <QThread>
+Item {
+    id: root
 
-AppController::AppController(QObject *parent)
-    : QObject(parent)
-    , m_statsText(tr("尚未解析数据"))
-    , m_tagModel(new TagCountModel(this))
-{
-}
+    property var theme: null
+    property bool statsValid: false
+    readonly property color bg1: theme ? theme.bg1 : "#252526"
+    readonly property color bg3: theme ? theme.bg3 : "#333337"
+    readonly property color lineSoft: theme ? theme.lineSoft : "#333338"
+    readonly property color text0: theme ? theme.text0 : "#ededed"
+    readonly property color text1: theme ? theme.text1 : "#c9c9c9"
+    readonly property color text2: theme ? theme.text2 : "#999999"
+    readonly property color text3: theme ? theme.text3 : "#777777"
+    readonly property color accent: theme ? theme.accent : "#ff7c34"
+    readonly property color accentSoft: theme ? theme.accentSoft : "#3b2a21"
+    readonly property color blue: theme ? theme.blue : "#4aa8ff"
+    readonly property color blueSoft: theme ? theme.blueSoft : "#213244"
+    readonly property color green: theme ? theme.green : "#67cf7a"
+    readonly property color yellow: theme ? theme.yellow : "#f2c94c"
+    readonly property real nodeValue: statNumber(qsTr("节点数: "))
+    readonly property real wayValue: statNumber(qsTr("路径数: "))
+    readonly property real relationValue: statNumber(qsTr("关系数: "))
+    readonly property real totalValue: nodeValue + wayValue + relationValue
+    property real maxTagCount: 1
 
-AppController::~AppController()
-{
-    finishThread();
-}
+    readonly property string nodeCount: statValue(qsTr("节点数: "))
+    readonly property string wayCount: statValue(qsTr("路径数: "))
+    readonly property string relationCount: statValue(qsTr("关系数: "))
+    readonly property string elapsedText: statValue(qsTr("解析耗时: "))
+    readonly property string memoryText: statValue(qsTr("解析内存占用: "))
 
-void AppController::setFilePath(const QString &path)
-{
-    if (m_filePath == path)
-        return;
-    m_filePath = path;
-    emit filePathChanged();
-}
-
-void AppController::setFileUrl(const QUrl &url)
-{
-    const QString localPath = url.isLocalFile() ? url.toLocalFile() : url.toString();
-    setFilePath(localPath);
-}
-
-QAbstractListModel *AppController::tagModel() const
-{
-    return m_tagModel;
-}
-
-void AppController::parse()
-{
-    if (m_busy)
-        return;
-    if (m_filePath.isEmpty() || !QFileInfo::exists(m_filePath)) {
-        emit parseFailed(tr("请先选择有效的 OSM 文件"));
-        return;
+    function statValue(prefix) {
+        if (!root.statsValid || ctrl.statsText === qsTr("尚未解析数据"))
+            return "—"
+        const lines = ctrl.statsText.split("\n")
+        for (let i = 0; i < lines.length; ++i) {
+            if (lines[i].indexOf(prefix) === 0)
+                return lines[i].substring(prefix.length).trim()
+        }
+        return "—"
     }
 
-    m_busy = true;
-    emit busyChanged();
-    m_progress = 0;
-    emit progressChanged();
-
-    m_worker = new ParseWorker;
-    m_worker->setSourceFile(m_filePath);
-    m_thread = new QThread(this);
-    m_worker->moveToThread(m_thread);
-    connect(m_thread, &QThread::started, m_worker, &ParseWorker::run);
-    connect(m_worker, &ParseWorker::progressChanged, this, &AppController::onProgress);
-    connect(m_worker, &ParseWorker::finished, this, &AppController::onParseFinished);
-    connect(m_worker, &ParseWorker::failed, this, &AppController::onParseFailed);
-    // 工作对象必须在其所属线程中销毁。原来的 finishThread() 从 GUI 线程
-    // delete m_worker，会导致跨线程 QObject 销毁，下一次解析可能失效。
-    connect(m_worker, &ParseWorker::finished, m_worker, &QObject::deleteLater);
-    connect(m_worker, &ParseWorker::failed, m_worker, &QObject::deleteLater);
-    connect(m_worker, &ParseWorker::finished, m_thread, &QThread::quit);
-    connect(m_worker, &ParseWorker::failed, m_thread, &QThread::quit);
-    m_thread->start();
-}
-
-void AppController::cancel()
-{
-    if (m_worker)
-        // run() 执行期间工作线程的事件循环尚未运行，QueuedConnection 永远
-        // 无法及时执行。cancel() 只写原子标志，跨线程直接调用是安全的。
-        m_worker->cancel();
-}
-
-void AppController::clearStatistics()
-{
-    if (m_busy)
-        return;
-
-    m_data.reset();
-    m_tagModel->setRows({});
-    m_statsText = tr("尚未解析数据");
-    m_progress = 0;
-    emit progressChanged();
-    emit statsChanged();
-}
-
-void AppController::onProgress(int percent)
-{
-    m_progress = percent;
-    emit progressChanged();
-}
-
-void AppController::onParseFinished(std::shared_ptr<osm::OsmData> data, double elapsedMs, qint64 peakMemoryBytes)
-{
-    finishThread();
-
-    m_data = std::move(data);
-    m_busy = false;
-    emit busyChanged();
-    m_progress = 100;
-    emit progressChanged();
-
-    const osm::OsmStats stats = osm::computeStats(*m_data);
-    // 概览文本与原 UI 保持一致（5 项，含解析内存占用）
-    QString statsText = tr("节点数: %1\n路径数: %2\n关系数: %3\n解析耗时: %4 ms")
-                            .arg(stats.nodeCount)
-                            .arg(stats.wayCount)
-                            .arg(stats.relationCount)
-                            .arg(elapsedMs, 0, 'f', 0);
-    if (peakMemoryBytes >= 0)
-        statsText += tr("\n解析内存占用: %1 MB").arg(peakMemoryBytes / 1048576.0, 0, 'f', 2);
-    else
-        statsText += tr("\n解析内存占用: 不可用");
-    m_statsText = statsText;
-    emit statsChanged();
-
-    // 标签 Top 20（与原 UI 一致：count 降序，最多 20 行）
-    const int top = qMin(20, stats.tagKeyCounts.size());
-    QList<QPair<QString, qint64>> rows;
-    rows.reserve(top);
-    for (int i = 0; i < top; ++i)
-        rows.append({ stats.tagKeyCounts[i].key, stats.tagKeyCounts[i].count });
-    m_tagModel->setRows(rows);
-
-    emit parseFinished();
-}
-
-void AppController::onParseFailed(const QString &message)
-{
-    finishThread();
-
-    m_busy = false;
-    emit busyChanged();
-    emit parseFailed(message);
-}
-
-void AppController::finishThread()
-{
-    if (m_thread && m_thread->isRunning()) {
-        m_thread->quit();
-        m_thread->wait();
+    function statNumber(prefix) {
+        const value = statValue(prefix)
+        if (!value || value === "—")
+            return 0
+        const parsed = Number(String(value).replace(/,/g, ""))
+        return isNaN(parsed) ? 0 : parsed
     }
-    // worker 已通过 finished/failed -> deleteLater() 在工作线程中释放。
-    m_worker = nullptr;
-    if (m_thread) {
-        m_thread->deleteLater();
-        m_thread = nullptr;
+
+    function percent(value) {
+        return totalValue > 0 ? (value / totalValue * 100) : 0
     }
-}
+
+    function formatCount(value) {
+        return Number(value).toLocaleString(Qt.locale("zh_CN"), 'f', 0)
+    }
+
+    onStatsValidChanged: {
+        if (!statsValid)
+            maxTagCount = 1
+    }
+
+    component StatCard: Rectangle {
+        id: card
+        property string label: ""
+        property string value: "—"
+        property string note: ""
+        property color valueColor: root.accent
+
+        Layout.fillWidth: true
+        Layout.minimumWidth: 150
+        Layout.preferredHeight: 108
+        color: root.bg1
+        border.color: root.lineSoft
+        radius: 5
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 14
+            spacing: 4
+
+            Label {
+                text: card.label
+                color: root.text2
+                font.pixelSize: 11
+            }
+
+            Label {
+                Layout.fillWidth: true
+                text: card.value
+                color: card.valueColor
+                font.family: "Cascadia Mono"
+                font.pixelSize: 22
+                font.bold: true
+                elide: Text.ElideRight
+            }
+
+            Item { Layout.fillHeight: true }
+
+            Label {
+                Layout.fillWidth: true
+                text: card.note
+                color: root.text3
+                font.pixelSize: 10
+                elide: Text.ElideRight
+            }
+        }
+    }
+
+    ScrollView {
+        id: overviewScroll
+        anchors.fill: parent
+        clip: true
+
+        ColumnLayout {
+            width: Math.max(0, overviewScroll.width - 12)
+            spacing: 0
+
+            GridLayout {
+                Layout.fillWidth: true
+                Layout.margins: 14
+                columns: width >= 760 ? 4 : (width >= 390 ? 2 : 1)
+                columnSpacing: 10
+                rowSpacing: 10
+
+                StatCard {
+                    label: qsTr("节点数 node")
+                    value: root.nodeCount
+                    note: qsTr("OSM 节点元素")
+                    valueColor: root.accent
+                }
+
+                StatCard {
+                    label: qsTr("路径数 way")
+                    value: root.wayCount
+                    note: qsTr("由节点引用组成")
+                    valueColor: root.blue
+                }
+
+                StatCard {
+                    label: qsTr("关系数 relation")
+                    value: root.relationCount
+                    note: qsTr("包含成员和角色")
+                    valueColor: root.green
+                }
+
+                StatCard {
+                    label: qsTr("解析耗时")
+                    value: root.elapsedText
+                    note: root.memoryText !== "—" ? qsTr("内存占用 %1").arg(root.memoryText) : qsTr("等待解析结果")
+                    valueColor: root.yellow
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: 14
+                Layout.rightMargin: 14
+                Layout.preferredHeight: 360
+                color: root.bg1
+                border.color: root.lineSoft
+                radius: 5
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 14
+                    spacing: 10
+
+                    Label {
+                        text: qsTr("元素类型与标签分布")
+                        color: root.text0
+                        font.bold: true
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        Repeater {
+                            model: [
+                                { label: qsTr("节点 node"), value: root.nodeValue, color: root.accent },
+                                { label: qsTr("路径 way"), value: root.wayValue, color: root.blue },
+                                { label: qsTr("关系 relation"), value: root.relationValue, color: root.green }
+                            ]
+
+                            delegate: ColumnLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                spacing: 4
+
+                                Label {
+                                    text: modelData.label
+                                    color: root.text1
+                                    font.pixelSize: 10
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 9
+                                    color: root.bg3
+                                    radius: 2
+
+                                    Rectangle {
+                                        width: parent.width * Math.min(1, modelData.value / Math.max(1, root.totalValue))
+                                        height: parent.height
+                                        color: modelData.color
+                                        radius: 2
+                                    }
+                                }
+
+                                Label {
+                                    text: root.totalValue > 0 ? root.percent(modelData.value).toFixed(1) + "%" : "—"
+                                    color: root.text2
+                                    font.pixelSize: 10
+                                }
+                            }
+                        }
+                    }
+
+                    Label {
+                        Layout.topMargin: 6
+                        text: qsTr("标签分布 Top 10")
+                        color: root.text0
+                        font.bold: true
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+
+                        Label {
+                            anchors.centerIn: parent
+                            visible: !root.statsValid || tagPreview.count === 0
+                            text: root.statsValid ? qsTr("当前文件没有标签数据。") : qsTr("解析完成后显示标签键和出现次数。")
+                            color: root.text3
+                        }
+
+                        ListView {
+                            id: tagPreview
+                            anchors.fill: parent
+                            visible: root.statsValid && tagPreview.count > 0
+                            interactive: false
+                            clip: true
+                            spacing: 5
+                            model: ctrl.tagModel
+
+                            delegate: RowLayout {
+                                id: tagRow
+                                required property string key
+                                required property var count
+                                width: tagPreview.width
+                                height: index < 10 ? 22 : 0
+                                visible: index < 10
+                                spacing: 8
+
+                                Component.onCompleted: {
+                                    if (tagRow.count > root.maxTagCount)
+                                        root.maxTagCount = tagRow.count
+                                }
+
+                                Label {
+                                    Layout.preferredWidth: 92
+                                    text: tagRow.key
+                                    color: root.text1
+                                    elide: Text.ElideRight
+                                    horizontalAlignment: Text.AlignRight
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 10
+                                    color: root.bg3
+                                    radius: 2
+
+                                    Rectangle {
+                                        width: parent.width * Math.min(1, tagRow.count / Math.max(1, root.maxTagCount))
+                                        height: parent.height
+                                        radius: 2
+                                        color: index % 3 === 1 ? root.blue : (index % 3 === 2 ? root.green : root.accent)
+                                    }
+                                }
+
+                                Label {
+                                    Layout.preferredWidth: 68
+                                    text: root.formatCount(tagRow.count)
+                                    color: root.text1
+                                    font.family: "Cascadia Mono"
+                                    font.pixelSize: 11
+                                    horizontalAlignment: Text.AlignRight
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: 14
+                Layout.rightMargin: 14
+                Layout.preferredHeight: 154
+                color: root.bg1
+                border.color: root.lineSoft
+                radius: 5
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 14
+                    spacing: 8
+
+                    Label {
+                        text: qsTr("解析流程")
+                        color: root.text0
+                        font.bold: true
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+
+                        Repeater {
+                            model: [
+                                { step: "1", title: qsTr("选择文件"), text: qsTr("OSM XML、PBF 或 XML") },
+                                { step: "2", title: qsTr("后台解析"), text: qsTr("解析期间可查看进度或取消") },
+                                { step: "3", title: qsTr("查看统计"), text: qsTr("节点、路径、关系与标签分布") }
+                            ]
+
+                            delegate: ColumnLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                spacing: 4
+
+                                Rectangle {
+                                    Layout.preferredWidth: 26
+                                    Layout.preferredHeight: 26
+                                    radius: 13
+                                    color: root.accentSoft
+
+                                    Label {
+                                        anchors.centerIn: parent
+                                        text: modelData.step
+                                        color: root.accent
+                                        font.bold: true
+                                    }
+                                }
+
+                                Label {
+                                    text: modelData.title
+                                    color: root.text0
+                                    font.bold: true
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: modelData.text
+                                    color: root.text3
+                                    font.pixelSize: 10
+                                    wrapMode: Text.WordWrap
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.margins: 14
+                Layout.topMargin: 0
+                Layout.preferredHeight: 72
+                color: root.blueSoft
+                radius: 5
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: 14
+                    spacing: 10
+
+                    Label {
+                        text: qsTr("性能要求")
+                        color: root.blue
+                        font.bold: true
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("第一阶段目标为解析 10 万节点小于 5 秒。正式测试数据请以报告中的实测环境、耗时和峰值内存为准。")
+                        color: root.text1
+                        wrapMode: Text.WordWrap
+                    }
+                }
+            }
+        }
+    }
+
+    Connections {
+        target: ctrl
+
+        function onStatsChanged() {
+            root.maxTagCount = 1
+        }
+    }}
+
 
