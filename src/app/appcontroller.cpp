@@ -78,6 +78,19 @@ void AppController::cancel()
         m_worker->cancel();
 }
 
+void AppController::clearStatistics()
+{
+    if (m_busy)
+        return;
+
+    m_data.reset();
+    m_tagModel->setRows({});
+    m_statsText = tr("尚未解析数据");
+    m_progress = 0;
+    emit progressChanged();
+    emit statsChanged();
+}
+
 void AppController::onProgress(int percent)
 {
     m_progress = percent;
@@ -141,3 +154,4 @@ void AppController::finishThread()
         m_thread = nullptr;
     }
 }
+
