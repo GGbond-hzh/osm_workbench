@@ -89,19 +89,21 @@ Item {
 
                     delegate: Item {
                         id: row
+                        required property string key
+                        required property var count
                         width: tagList.width
                         height: 30
 
                         Component.onCompleted: {
-                            if (model.count > root.maxCount)
-                                root.maxCount = model.count
+                            if (row.count > root.maxCount)
+                                root.maxCount = row.count
                         }
 
                         Label {
                             id: keyLabel
                             width: Math.min(150, Math.max(74, row.width * 0.2))
                             anchors.verticalCenter: parent.verticalCenter
-                            text: model.key
+                            text: row.key
                             color: root.text1
                             elide: Text.ElideRight
                             horizontalAlignment: Text.AlignRight
@@ -119,7 +121,7 @@ Item {
                             radius: 2
 
                             Rectangle {
-                                width: parent.width * Math.min(1, model.count / Math.max(1, root.maxCount))
+                                width: parent.width * Math.min(1, row.count / Math.max(1, root.maxCount))
                                 height: parent.height
                                 color: index % 3 === 1 ? root.blue : (index % 3 === 2 ? root.green : root.accent)
                                 radius: 2
@@ -131,7 +133,7 @@ Item {
                             width: 72
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
-                            text: Number(model.count).toLocaleString(Qt.locale("zh_CN"))
+                            text: Number(row.count).toLocaleString(Qt.locale("zh_CN"), 'f', 0)
                             color: root.text1
                             font.family: "Cascadia Mono"
                             font.pixelSize: 11
@@ -150,4 +152,7 @@ Item {
         }
     }
 }
+
+
+
 
