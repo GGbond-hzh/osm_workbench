@@ -42,6 +42,7 @@ public:
     Q_INVOKABLE void setFileUrl(const QUrl &url);
     Q_INVOKABLE void parse();
     Q_INVOKABLE void cancel();
+    Q_INVOKABLE void clearStatistics();
 
 signals:
     void progressChanged();
@@ -69,3 +70,5 @@ private:
     QThread *m_thread = nullptr;
     ParseWorker *m_worker = nullptr;
 };
+
+
