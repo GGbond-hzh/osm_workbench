@@ -162,7 +162,7 @@ Item {
                 Layout.fillWidth: true
                 Layout.leftMargin: 14
                 Layout.rightMargin: 14
-                Layout.preferredHeight: 360
+                Layout.preferredHeight: 380
                 color: root.bg1
                 border.color: root.lineSoft
                 radius: 5
@@ -225,7 +225,7 @@ Item {
 
                     Label {
                         Layout.topMargin: 6
-                        text: qsTr("标签分布 Top 10")
+                        text: qsTr("标签分布 Top 6")
                         color: root.text0
                         font.bold: true
                     }
@@ -236,63 +236,64 @@ Item {
 
                         Label {
                             anchors.centerIn: parent
-                            visible: !root.statsValid || tagPreview.count === 0
+                            visible: !root.statsValid || tagPreviewRepeater.count === 0
                             text: root.statsValid ? qsTr("当前文件没有标签数据。") : qsTr("解析完成后显示标签键和出现次数。")
                             color: root.text3
                         }
 
-                        ListView {
-                            id: tagPreview
+                        ColumnLayout {
                             anchors.fill: parent
-                            visible: root.statsValid && tagPreview.count > 0
-                            interactive: false
-                            clip: true
-                            spacing: 5
-                            model: ctrl.tagModel
+                            visible: root.statsValid && tagPreviewRepeater.count > 0
+                            spacing: 6
 
-                            delegate: RowLayout {
-                                id: tagRow
-                                required property string key
-                                required property var count
-                                width: tagPreview.width
-                                height: index < 10 ? 22 : 0
-                                visible: index < 10
-                                spacing: 8
+                            Repeater {
+                                id: tagPreviewRepeater
+                                model: ctrl.tagModel
 
-                                Component.onCompleted: {
-                                    if (tagRow.count > root.maxTagCount)
-                                        root.maxTagCount = tagRow.count
-                                }
-
-                                Label {
-                                    Layout.preferredWidth: 92
-                                    text: tagRow.key
-                                    color: root.text1
-                                    elide: Text.ElideRight
-                                    horizontalAlignment: Text.AlignRight
-                                }
-
-                                Rectangle {
+                                delegate: RowLayout {
+                                    id: tagRow
+                                    required property string key
+                                    required property var count
                                     Layout.fillWidth: true
-                                    Layout.preferredHeight: 10
-                                    color: root.bg3
-                                    radius: 2
+                                    Layout.preferredHeight: index < 6 ? 30 : 0
+                                    visible: index < 6
+                                    spacing: 8
+
+                                    Component.onCompleted: {
+                                        if (tagRow.count > root.maxTagCount)
+                                            root.maxTagCount = tagRow.count
+                                    }
+
+                                    Label {
+                                        Layout.preferredWidth: 92
+                                        text: tagRow.key
+                                        color: root.text1
+                                        elide: Text.ElideRight
+                                        horizontalAlignment: Text.AlignRight
+                                    }
 
                                     Rectangle {
-                                        width: parent.width * Math.min(1, tagRow.count / Math.max(1, root.maxTagCount))
-                                        height: parent.height
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 10
+                                        color: root.bg3
                                         radius: 2
-                                        color: index % 3 === 1 ? root.blue : (index % 3 === 2 ? root.green : root.accent)
-                                    }
-                                }
 
-                                Label {
-                                    Layout.preferredWidth: 68
-                                    text: root.formatCount(tagRow.count)
-                                    color: root.text1
-                                    font.family: "Cascadia Mono"
-                                    font.pixelSize: 11
-                                    horizontalAlignment: Text.AlignRight
+                                        Rectangle {
+                                            width: parent.width * Math.min(1, tagRow.count / Math.max(1, root.maxTagCount))
+                                            height: parent.height
+                                            radius: 2
+                                            color: index % 3 === 1 ? root.blue : (index % 3 === 2 ? root.green : root.accent)
+                                        }
+                                    }
+
+                                    Label {
+                                        Layout.preferredWidth: 68
+                                        text: root.formatCount(tagRow.count)
+                                        color: root.text1
+                                        font.family: "Cascadia Mono"
+                                        font.pixelSize: 11
+                                        horizontalAlignment: Text.AlignRight
+                                    }
                                 }
                             }
                         }
@@ -406,5 +407,6 @@ Item {
             root.maxTagCount = 1
         }
     }}
+
 
 
