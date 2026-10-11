@@ -107,6 +107,7 @@ ApplicationWindow {
     }
 
     function clearLocalState() {
+        ctrl.clearStatistics()
         events = []
         statsValid = false
         statusText = qsTr("就绪")
@@ -155,6 +156,7 @@ ApplicationWindow {
             qsTr("所有文件 (*)")
         ]
         onAccepted: {
+            ctrl.clearStatistics()
             ctrl.setFileUrl(selectedFile)
             statsValid = false
             addEvent(qsTr("已选择文件：%1").arg(window.sourceName(ctrl.filePath)), "warning")
@@ -175,6 +177,7 @@ ApplicationWindow {
         anchors.fill: parent
         onDropped: function(drop) {
             if (drop.hasUrls && drop.urls.length > 0) {
+                ctrl.clearStatistics()
                 ctrl.setFileUrl(drop.urls[0])
                 statsValid = false
                 addEvent(qsTr("已通过拖放选择文件：%1").arg(window.sourceName(ctrl.filePath)), "warning")
@@ -1067,6 +1070,9 @@ ApplicationWindow {
         statsValid = false
         statusError = false
         activeView = 0
+        ctrl.clearStatistics()
         ctrl.parse()
     }
 }
+
+

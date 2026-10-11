@@ -33,6 +33,11 @@ Item {
     readonly property color blueSoft: theme ? theme.blueSoft : "#213244"
     readonly property color green: theme ? theme.green : "#67cf7a"
     readonly property color yellow: theme ? theme.yellow : "#f2c94c"
+    readonly property real nodeValue: statNumber(qsTr("节点数: "))
+    readonly property real wayValue: statNumber(qsTr("路径数: "))
+    readonly property real relationValue: statNumber(qsTr("关系数: "))
+    readonly property real totalValue: nodeValue + wayValue + relationValue
+    property real maxTagCount: 1
 
     readonly property string nodeCount: statValue(qsTr("节点数: "))
     readonly property string wayCount: statValue(qsTr("路径数: "))
@@ -49,6 +54,27 @@ Item {
                 return lines[i].substring(prefix.length).trim()
         }
         return "—"
+    }
+
+    function statNumber(prefix) {
+        const value = statValue(prefix)
+        if (!value || value === "—")
+            return 0
+        const parsed = Number(String(value).replace(/,/g, ""))
+        return isNaN(parsed) ? 0 : parsed
+    }
+
+    function percent(value) {
+        return totalValue > 0 ? (value / totalValue * 100) : 0
+    }
+
+    function formatCount(value) {
+        return Number(value).toLocaleString(Qt.locale("zh_CN"), 'f', 0)
+    }
+
+    onStatsValidChanged: {
+        if (!statsValid)
+            maxTagCount = 1
     }
 
     component StatCard: Rectangle {
@@ -140,6 +166,149 @@ Item {
                     value: root.elapsedText
                     note: root.memoryText !== "—" ? qsTr("内存占用 %1").arg(root.memoryText) : qsTr("等待解析结果")
                     valueColor: root.yellow
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: 14
+                Layout.rightMargin: 14
+                Layout.preferredHeight: 380
+                color: root.bg1
+                border.color: root.lineSoft
+                radius: 5
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 14
+                    spacing: 10
+
+                    Label {
+                        text: qsTr("元素类型与标签分布")
+                        color: root.text0
+                        font.bold: true
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        Repeater {
+                            model: [
+                                { label: qsTr("节点 node"), value: root.nodeValue, color: root.accent },
+                                { label: qsTr("路径 way"), value: root.wayValue, color: root.blue },
+                                { label: qsTr("关系 relation"), value: root.relationValue, color: root.green }
+                            ]
+
+                            delegate: ColumnLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                spacing: 4
+
+                                Label {
+                                    text: modelData.label
+                                    color: root.text1
+                                    font.pixelSize: 10
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 9
+                                    color: root.bg3
+                                    radius: 2
+
+                                    Rectangle {
+                                        width: parent.width * Math.min(1, modelData.value / Math.max(1, root.totalValue))
+                                        height: parent.height
+                                        color: modelData.color
+                                        radius: 2
+                                    }
+                                }
+
+                                Label {
+                                    text: root.totalValue > 0 ? root.percent(modelData.value).toFixed(1) + "%" : "—"
+                                    color: root.text2
+                                    font.pixelSize: 10
+                                }
+                            }
+                        }
+                    }
+
+                    Label {
+                        Layout.topMargin: 6
+                        text: qsTr("标签分布 Top 6")
+                        color: root.text0
+                        font.bold: true
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+
+                        Label {
+                            anchors.centerIn: parent
+                            visible: !root.statsValid || tagPreviewRepeater.count === 0
+                            text: root.statsValid ? qsTr("当前文件没有标签数据。") : qsTr("解析完成后显示标签键和出现次数。")
+                            color: root.text3
+                        }
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            visible: root.statsValid && tagPreviewRepeater.count > 0
+                            spacing: 6
+
+                            Repeater {
+                                id: tagPreviewRepeater
+                                model: ctrl.tagModel
+
+                                delegate: RowLayout {
+                                    id: tagRow
+                                    required property string key
+                                    required property var count
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: index < 6 ? 30 : 0
+                                    visible: index < 6
+                                    spacing: 8
+
+                                    Component.onCompleted: {
+                                        if (tagRow.count > root.maxTagCount)
+                                            root.maxTagCount = tagRow.count
+                                    }
+
+                                    Label {
+                                        Layout.preferredWidth: 92
+                                        text: tagRow.key
+                                        color: root.text1
+                                        elide: Text.ElideRight
+                                        horizontalAlignment: Text.AlignRight
+                                    }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 10
+                                        color: root.bg3
+                                        radius: 2
+
+                                        Rectangle {
+                                            width: parent.width * Math.min(1, tagRow.count / Math.max(1, root.maxTagCount))
+                                            height: parent.height
+                                            radius: 2
+                                            color: index % 3 === 1 ? root.blue : (index % 3 === 2 ? root.green : root.accent)
+                                        }
+                                    }
+
+                                    Label {
+                                        Layout.preferredWidth: 68
+                                        text: root.formatCount(tagRow.count)
+                                        color: root.text1
+                                        font.family: "Cascadia Mono"
+                                        font.pixelSize: 11
+                                        horizontalAlignment: Text.AlignRight
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -241,4 +410,14 @@ Item {
             }
         }
     }
-}
+
+    Connections {
+        target: ctrl
+
+        function onStatsChanged() {
+            root.maxTagCount = 1
+        }
+    }}
+
+
+

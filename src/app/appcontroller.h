@@ -58,6 +58,7 @@ public:
     Q_INVOKABLE void setFileUrl(const QUrl &url);
     Q_INVOKABLE void parse();
     Q_INVOKABLE void cancel();
+    Q_INVOKABLE void clearStatistics();
     // 导出当前文件到目标路径（格式由目标扩展名决定：.osmx / .json）
     Q_INVOKABLE void exportTo(const QUrl &saveUrl);
 
@@ -97,3 +98,5 @@ private:
     QThread *m_exportThread = nullptr;
     ExportWorker *m_exportWorker = nullptr;
 };
+
+
