@@ -220,6 +220,21 @@ void AppController::finishExportThread()
     }
 }
 
+void AppController::clearStatistics()
+{
+    // main 分支为 QML 加的接口，随界面重做保留下来（QML 已删除，暂无调用方）。
+    // 实现改为复用 resetStats()：原实现只重置了 statsText 与标签模型，而新界面
+    // 的概览/图层/画布读的是 m_hasStats 与结构化计数，照原样会留下旧数值。
+    if (m_busy)
+        return;
+
+    resetStats();
+    m_progress = 0;
+    emit progressChanged();
+    emit statsChanged();
+    emit boundsChanged();
+}
+
 void AppController::onProgress(int percent)
 {
     m_progress = percent;
@@ -295,3 +310,4 @@ void AppController::finishThread()
         m_thread = nullptr;
     }
 }
+
