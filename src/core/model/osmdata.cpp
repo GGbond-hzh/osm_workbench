@@ -31,6 +31,7 @@ void OsmData::clear()
     summaryRelationCount = 0;
     summaryTagKeyCounts.clear();
     bounds = Bounds{};
+    nodeExtent = Bounds{};
     sourceFile.clear();
 }
 
@@ -43,12 +44,33 @@ bool OsmData::isEmpty() const
 
 void OsmData::addNode(const Node &node)
 {
+    // 范围累计放在模式分叉之前：两种模式都要，且 summaryOnly 下节点不入库，
+    // 这是唯一还能拿到经纬度的时机。
+    if (!nodeExtent.valid) {
+        nodeExtent.valid = true;
+        nodeExtent.minLat = nodeExtent.maxLat = node.lat;
+        nodeExtent.minLon = nodeExtent.maxLon = node.lon;
+    } else {
+        nodeExtent.minLat = qMin(nodeExtent.minLat, node.lat);
+        nodeExtent.maxLat = qMax(nodeExtent.maxLat, node.lat);
+        nodeExtent.minLon = qMin(nodeExtent.minLon, node.lon);
+        nodeExtent.maxLon = qMax(nodeExtent.maxLon, node.lon);
+    }
+
     if (!summaryOnly) {
         nodes.insert(node.id, node);
         return;
     }
     ++summaryNodeCount;
     countTags(node.tags, summaryTagKeyCounts);
+}
+
+void OsmData::finalizeBounds()
+{
+    // 文件自己声明了范围就以它为准——那是数据生产方给的权威值，可能比要素
+    // 实际占据的范围大（保留边距）。只有没声明时（PBF、部分 XML）才用推导值兜底。
+    if (!bounds.valid)
+        bounds = nodeExtent;
 }
 
 void OsmData::addWay(const Way &way)

@@ -16,7 +16,7 @@
 - 解析 OSM XML（`.osm`）与 OSM PBF（`.pbf`）中的 node / way / relation 及标签；
 - 提供自定义二进制中间格式 `.osmx`（读写双向）与 JSON 调试导出；
 - 输出统计信息：元素计数、标签分布（Top 20）、解析耗时、峰值内存；
-- 交付 GUI（Qt Quick/QML）与命令行（CLI）两个可运行程序；
+- 交付 GUI（QtWidgets）与命令行（CLI）两个可运行程序；
 - 配套 Qt Test 单元测试与 CTest 集成测试，以及设计文档与测试报告。
 
 数据清洗、质检、坐标转换、标准化导出、可视化仪表盘为后续子系统，目录占位与接口边界已预留。
@@ -26,7 +26,7 @@
 | 项目 | 选型 |
 |------|------|
 | 语言/标准 | C++17 |
-| 框架 | Qt 6.10.1（Core / Qml / Quick / QuickControls2 / Test / ZlibPrivate） |
+| 框架 | Qt 6.10.1（Core / Widgets / LinguistTools / Test / ZlibPrivate） |
 | 构建 | CMake（3.19+，`qt_standard_project_setup`）+ Ninja / MSVC 2022 |
 | 测试 | Qt Test + CTest |
 | 平台 | Windows 11 桌面 |
@@ -48,9 +48,9 @@
 ```
 ┌──────────────────────────┐   ┌──────────────────────────┐
 │  osm_workbench (GUI)     │   │  osm_cli (命令行)         │
-│  QML 界面 + 控制器/工作线程 │   │  QCommandLineParser       │
+│  QtWidgets 界面 + 控制器/工作线程 │   │  QCommandLineParser       │
 └───────────┬──────────────┘   └───────────┬──────────────┘
-            │            （薄前端，仅依赖 QtCore + QtQuick/ZlibPrivate）
+            │            （薄前端，仅依赖 QtCore + QtWidgets/ZlibPrivate）
             ▼                              ▼
 ┌──────────────────────────────────────────────────────────┐
 │                osm_core（静态库，仅依赖 QtCore）            │
@@ -84,7 +84,8 @@ osm_workbench/
 │   │   ├── io/                    中间格式：.osmx 读写 + JSON 流式导出
 │   │   └── stats/                 统计计算
 │   ├── app/                       GUI 程序 osm_workbench
-│   │   └── qml/                   界面文件（Main/OverviewPage/TagsPage）
+│   │   ├── ui/                    Widgets 界面：主窗口/主题/功能目录/停靠面板/自绘控件
+│   │   └── parseworker · exportworker · tagcountmodel    控制器与后台工作线程
 │   └── cli/                       命令行程序 osm_cli
 ├── tests/                         Qt Test 单元测试 + CTest 集成测试
 ├── data/sample/                   随仓库提交的小型样例（sample.osm，979 B）
@@ -100,11 +101,11 @@ osm_workbench/
 | `src/core/parser/pbf/` | PBF 专用：protobuf wire 解码、zlib 解压、delta 解码 |
 | `src/core/io/` | `.osmx` 二进制格式读写（QDataStream）与 JSON 调试导出（流式） |
 | `src/core/stats/` | 从 `OsmData` 计算 `OsmStats`（计数 + 标签分布排序） |
-| `src/app/` | GUI：C++ 控制器/工作线程 + QML 界面 |
+| `src/app/` | GUI：C++ 控制器/工作线程 + QtWidgets 界面（`ui/` 子目录） |
 | `src/cli/` | 命令行入口，参数解析与统计打印 |
 | `tests/` | 5 个 Qt Test 程序 + 1 个 CLI 冒烟测试 |
 | `data/sample/` | 覆盖 node/way/relation/标签/边界的迷你样例，供测试与演示 |
-| `resources/` | 国际化 `.ts` 源（当前为占位，界面文本已全部走 `qsTr`） |
+| `resources/` | 国际化 `.ts` 源（界面文本全部走 `tr()`；因源字符串本身即中文，364 条均标记为未翻译，运行时回退到源串） |
 
 ### 2.3 数据流
 
@@ -144,7 +145,7 @@ osm_workbench/
 | 目标 | 类型 | 链接 | 说明 |
 |------|------|------|------|
 | `osm_core` | 静态库 | Qt6::Core、Qt6::ZlibPrivate | 全部核心逻辑 |
-| `osm_workbench` | 可执行（WIN32） | osm_core、Qt6::Qml、Qt6::Quick、psapi | QML 模块 `OSMWorkbench` 编译进资源 |
+| `osm_workbench` | 可执行（WIN32） | osm_core、Qt6::Widgets、psapi、dwmapi | 中文翻译 `osm_workbench_zh_CN.qm` 编译进资源（前缀 `/i18n`）；`dwmapi` 用于深色标题栏 |
 | `osm_cli` | 可执行 | osm_core、psapi | 控制台程序 |
 | `tst_*` 5 个 | 可执行 | osm_core、Qt6::Test | 单元测试 |
 | `cli_stats_smoke` | CTest 用例 | — | 用样例数据跑 CLI 并匹配关键输出 |
@@ -162,7 +163,7 @@ osm_workbench/
 | `Way` | `id`、`nodeIds`（QVector\<qint64\>）、`tags` | 路径；保存节点 ID 引用而非坐标副本，避免重复存储 |
 | `RelationMember` | `type`（枚举 Node/Way/Relation）、`ref`、`role` | 关系成员；枚举与 `role` 字符串完整保留 |
 | `Relation` | `id`、`members`（QVector\<RelationMember\>）、`tags` | 关系 |
-| `Bounds` | `valid` + `minLat/minLon/maxLat/maxLon` | 文件元信息（XML 的 `<bounds>`），`valid` 区分“无边界信息” |
+| `Bounds` | `valid` + `minLat/minLon/maxLat/maxLon` | 数据地理范围。两个来源：文件自己声明的（XML 的 `<bounds>`、`.osmx` 头段）优先，没声明时由解析过程中累计的节点经纬度极值推出（见 3.2）；`valid` 区分“无范围信息”，只有整个文件一个节点都没有时才为 false |
 
 设计要点：全部为**值语义结构体**（可拷贝、无裸指针、无继承），容器统一使用 Qt 隐式共享容器，天然规避悬垂指针与所有权歧义。
 
@@ -177,7 +178,8 @@ osm_workbench/
 | `void addNode/addWay/addRelation(...)` | 统一入库入口，内部按 `summaryOnly` 分叉：普通模式插入 QHash；汇总模式仅累加计数并按标签键计数 |
 | `bool summaryOnly` | **内存模式开关**（见 3.3） |
 | `summaryNodeCount` 等 3 个计数 + `QHash<QString,qint64> summaryTagKeyCounts` | 汇总模式下的“替代存储”：只保留统计所需的最小状态 |
-| `Bounds bounds`、`QString sourceFile` | 元信息；`sourceFile` 在写出 .osmx / JSON 时回填 |
+| `Bounds bounds`、`Bounds nodeExtent` | 文件范围与“解析中累计的节点极值”。`addNode()` 在 `summaryOnly` 分叉**之前**顺手更新 `nodeExtent`——汇总模式下节点根本不入库，这是唯一还能取到经纬度的时机；解析末尾由 `finalizeBounds()` 合并：文件声明过 `bounds` 就用声明值（那是数据生产方的权威值，可能含边距），否则用 `nodeExtent` 兜底。PBF 就属于后者（HeaderBlock 被跳过），没有这一步，PBF 解析完的 `bounds` 恒为无效，画布上就没网格可画 |
+| `QString sourceFile` | 元信息；解析器只拿到 `QIODevice`、不知道路径，因此由**调用方**回填：`ExportWorker` 与 `osm_cli` 各一处 |
 
 ### 3.3 `summaryOnly` 两态设计
 
@@ -186,7 +188,7 @@ osm_workbench/
 | 普通（默认） | 全部要素（9M 节点数据约 1.3–1.4 GB） | O(要素数) | CLI、`.osmx`/JSON 导出、后续清洗/质检 |
 | `summaryOnly` | 元素计数 + 标签键频次表 | O(不同标签键数)，与要素总量无关 | **GUI 概览导入**（只需计数与标签 Top 20） |
 
-这是 GUI 能导入省级数据的关键：QML 概览页只显示计数、耗时、内存和标签分布，不需要几何要素；把“是否需要全量模型”变成一个显式开关，比事后裁剪更简单可靠。
+这是 GUI 能导入省级数据的关键：界面的概览面板只显示计数、耗时、内存和标签分布，不需要几何要素；把“是否需要全量模型”变成一个显式开关，比事后裁剪更简单可靠。
 
 ---
 
@@ -224,7 +226,7 @@ virtual bool parse(QIODevice &in, OsmData &out, QString *error,
 
 1. 循环 `readNext()`，用 `Context { None, Node, Way, Relation }` 记录当前所处的元素上下文；
 2. `StartElement` 分发：
-   - `<bounds>` → 填充 `OsmData::bounds`；
+   - `<bounds>` → 填充 `OsmData::bounds`（声明值，优先于推导值）；
    - `<node>` / `<way>` / `<relation>` → 切换上下文并解析 id（node 另有 lat/lon），缺失或非法立即报错（附行/列号）；
    - `<tag>` → 追加到当前上下文元素的 `tags`；
    - `<nd>` → way 的节点引用；`<member>` → relation 成员（type 字符串映射为枚举，非法值报错）；
@@ -335,18 +337,28 @@ type == "OSMHeader" → 跳过；type == "OSMData" → 解析为 PrimitiveBlock
 
 ## 7. 应用层：GUI（`src/app/`）
 
+界面为 **QtWidgets 原生实现**（曾有一版 Qt Quick/QML 实现，已整体废弃并删除 `src/app/qml/`）。选型理由是布局与主题的直接可控：`QMainWindow` + `QDockWidget` 天然给出仿 merkaartor 的桌面 GIS 布局，且 `QPalette` 能一次传播到包括原生对话框在内的所有顶层窗口，深色主题不必逐个控件补救。
+
+界面代码全部在 `src/app/ui/`，非 GUI 的控制器与工作线程留在 `src/app/` 根目录（`tests/CMakeLists.txt` 直接编译 `exportworker.cpp`，路径不能动）。
+
 ### 7.1 `main.cpp`
 
-- 创建 `QGuiApplication`，`qRegisterMetaType<std::shared_ptr<osm::OsmData>>`——**跨线程信号传递共享指针必须注册元类型**；
+- 创建 `QApplication`（不再是 `QGuiApplication`），`qRegisterMetaType<std::shared_ptr<osm::OsmData>>`——**跨线程信号传递共享指针必须注册元类型**；
+- **`app.setStyle(QStyleFactory::create("Fusion"))` 必须早于任何控件创建**：Windows 默认的 `windowsvista` 样式把控件颜色写死在样式里，`QPalette` 不生效，深色主题会退化成「深色背景 + 系统浅色控件」；
+- `setOrganizationName` / `setApplicationName` 必须早于任何 `QSettings` 使用，否则设置会落到错误的注册表位置；
 - 加载 `:/i18n/` 翻译（按系统语言择优）；
-- `QQmlApplicationEngine` + `setContextProperty("ctrl", &controller)`：QML 只通过属性/可调用方法访问 C++；
-- `engine.loadFromModule("OSMWorkbench", "Main")`，对象创建失败时退出码 -1。
+- 应用持久化主题：`ThemeManager::instance().applyCurrent()`——先把默认主题铺到 `QApplication`，主窗口读到持久化模式后如有不同会再应用一次；
+- 构造 `AppController` 与 `MainWindow`，`window.show()`；
+- `QCommandLineParser` 接受一个可选的位置参数（文件路径），转给 `MainWindow::openFileFromCommandLine()`——支持文件关联与脚本化冒烟测试。**只设当前文件、不自动解析**，避免双击大文件时程序一启动就卡住。
 
-### 7.2 `AppController` —— QML 与 C++ 的唯一桥
+### 7.2 `AppController` —— 界面与 C++ 的唯一桥
 
 | 分类 | 成员 | 作用 |
 |------|------|------|
-| 属性 | `progress` / `busy` / `filePath` / `statsText` / `tagModel` / `fileSizeBytes` | QML 绑定的状态；`fileSizeBytes` 供大文件导出确认 |
+| 属性 | `progress` / `busy` / `filePath` / `statsText` / `tagModel` / `fileSizeBytes` | 界面绑定的状态；`fileSizeBytes` 供大文件导出确认 |
+| | `nodeCount` / `wayCount` / `relationCount` / `lastElapsedMs` / `lastPeakMemoryBytes` / `hasStats` | **结构化 getter**，供概览、解析信息、图层、地图画布直接取值 |
+| | `boundsValid` / `bounds()` | 数据地理范围；只要解析到过节点就有效（PBF 靠节点极值推导），仅空数据时为 false |
+| 信号 | `statsChanged` / `boundsChanged` | 与 `statsText` 并存：一处改动、多视图各自刷新 |
 | 可调用 | `setFileUrl(QUrl)` | 文件对话框/拖放回传，本地路径转换后记录大小 |
 | | `parse()` | 创建 `ParseWorker` + `QThread`，接线信号后启动线程 |
 | | `cancel()` | 对两个 worker 置原子取消标志（跨线程直调安全） |
@@ -360,7 +372,7 @@ type == "OSMHeader" → 跳过；type == "OSMData" → 解析为 PrimitiveBlock
 `run()` 流程：
 
 1. 打开源文件；`.osmx` 直接走 OsmBinaryReader（与导出侧一致），其余按扩展名经工厂创建解析器；
-2. **`data->summaryOnly = true`**（QML 只需要概览与标签分布）；
+2. **`data->summaryOnly = true`**（界面只需要概览与标签分布）；
 3. 记录解析前基线工作集（`GetProcessMemoryInfo`，psapi），执行 `parse()`，进度回调转成 `progressChanged(int)` 信号；
 4. 结束后计算**净峰值内存**（峰值 − 基线，防负数），与数据、耗时一起 `finished(data, elapsedMs, netPeakBytes)` 发回主线程。
 
@@ -378,31 +390,127 @@ type == "OSMHeader" → 跳过；type == "OSMData" → 解析为 PrimitiveBlock
 
 ### 7.5 `TagCountModel`
 
-`QAbstractListModel` 子类：`KeyRole`/`CountRole` 两个角色，`roleNames()` 暴露给 QML 作为 `model.key` / `model.count`；`setRows()` 以 `beginResetModel/endResetModel` 原子替换全部行（Top 20 小列表，无需增量更新）。
+`QAbstractTableModel` 子类（界面从 QML 的 `ListView` 换成 `QTableView` 后由 list 改为 table）：`columnCount()` 返回 2，`headerData()` 给「标签键 / 出现次数」两列表头，`data()` 处理 `DisplayRole`（绘制与排序都要用），另外保留 `KeyRole`/`CountRole` 两个自定义角色；`setRows()` 以 `beginResetModel/endResetModel` 原子替换全部行（Top 20 小列表，无需增量更新）。
 
-### 7.6 QML 界面
+> 列数、表头与 `DisplayRole` 必须显式实现：`QAbstractTableModel` 基类默认只有 1 列且不处理 `DisplayRole`，直接挂 `QTableView` 会得到一列空白，看起来像「模型没数据」。
 
-| 文件 | 内容 |
-|------|------|
-| `Main.qml` | 主窗口：深浅色主题色板、顶部标题栏（状态指示灯 + 状态文本）、Ribbon 选项卡（文件/数据/帮助）、左侧栏（项目/内容）、主视图选项卡（文件解析/统计图表/标签分布）、右侧栏（解析信息/事件日志）、底部状态栏（状态 + 进度条 + 文件名）；`FileDialog`（选择源文件 / 导出保存，导出格式由所选过滤器补扩展名）、`MessageDialog`（错误/说明）、`exportConfirmDialog`（源文件 > 100 MB 时提示导出将全量解析）、`DropArea`（拖放导入）；`Connections` 监听 `ctrl` 的解析/导出信号更新状态与事件日志 |
-| `OverviewPage.qml` | 统计卡片（节点/路径/关系/耗时+内存 4 张）、解析流程步骤条、性能要求提示；数据从 `ctrl.statsText` 按前缀解析 |
-| `TagsPage.qml` | 标签分布 Top 20：`ListView` + `ctrl.tagModel`，每行 = 标签键 + 横向条形图（宽度按最大 count 归一）+ 千分位计数 |
+`TagBarDelegate : QStyledItemDelegate` 只挂在第 1 列，按 `count / maxCount` 画比例条（`maxCount` 取第 0 行——模型已按 count 降序），颜色按 `row % 3` 轮换强调色/蓝/绿，右侧叠千分位计数。
 
-界面语言全部走 `qsTr()`，为后续国际化预留。
-
-### 7.7 一次典型交互（导入 → 解析 → 导出）
+### 7.6 QtWidgets 界面组成
 
 ```
-用户选择文件 ─▶ ctrl.setFileUrl ─▶ filePath/fileSizeBytes 更新（QML 显示名称与格式）
-点击"开始解析" ─▶ ctrl.parse ─▶ ParseWorker(后台) ──progress──▶ 进度条
+src/app/ui/
+├── mainwindow.{h,cpp}          菜单栏/工具栏/停靠面板/中央画布/状态栏/拖放/QSettings
+├── featurecatalog.{h,cpp}      ★ 功能目录（唯一数据源，见 7.7）
+├── plannedfeaturedialog.{h,cpp} 规划说明对话框（未实现功能的落点）
+├── theme.{h,cpp}               Theme 结构体：语义色 + 明暗两套
+├── thememanager.{h,cpp}        单例：buildPalette / buildStyleSheet / apply + themeChanged
+├── formatutils.h               字节/计数/耗时/经纬度格式化（各面板共用同一口径）
+├── icons.{h,cpp}               内置矢量图标（QPainter 画，不依赖外部资源）
+├── widgets/
+│   ├── mapcanvaswidget.{h,cpp}   中央画布：经纬度网格 + 范围矩形 + 三种状态
+│   ├── statcardwidget.{h,cpp}    统计卡片（标题小字 → 数值大字着色 → 注释行）
+│   └── tagbardelegate.{h,cpp}    标签比例条委托
+└── docks/
+    ├── overviewdock.{h,cpp}        概览（数据源 + 2×2 统计卡片 + 解析结果）
+    ├── tagdistributiondock.{h,cpp} 标签分布 Top 20
+    ├── propertiesdock.{h,cpp}      解析信息（文件名/路径/格式/大小/计数/耗时/内存/范围）
+    ├── eventlogdock.{h,cpp}        事件日志（+ eventlogmodel）
+    ├── layersdock.{h,cpp}          图层（可勾选，左停靠）
+    └── roadmapdock.{h,cpp}         功能路线图（三列表格，默认隐藏）
+```
+
+**布局**：左停靠 = 图层；右停靠 = 概览/标签分布/解析信息/事件日志/功能路线图（`tabifyDockWidget` 堆叠，首项置顶）；中央 = 地图画布；另有文件、视图、绘制三条工具栏。仿 merkaartor：绘制工具栏竖排在左侧，用 `ToolButtonTextUnderIcon`。
+
+**状态栏**：自绘状态圆点（绿/黄/红，忙碌时带光晕）+ 状态文本 + 进度条 + 右端当前文件名（等宽、中间省略）。
+
+**地图画布的三态**（`mapcanvaswidget`）：`m_hasData` 与 `m_hasBounds` 是两个独立标志，因此有三种状态——未加载数据 / 已加载但无范围 / 已加载且有范围。前两者不能合并：范围仍然可能取不到（文件里一个节点都没有、或后续只加载了不含节点的数据），若把「已加载无范围」也画成「尚未加载数据」，用户会以为解析失败。无范围态会列出已解析的要素计数，证明数据确实读进来了。
+
+**持久化**：`QSettings` 存 `saveGeometry`/`saveState`（带版本号）、主题模式、最近文件列表。**每个停靠面板与工具栏都必须有唯一 `objectName`**，否则 `saveState`/`restoreState` 静默失效。「视图 → 重置布局」清空布局项并还原默认停靠宽度。
+
+> 默认停靠宽度必须在 `showEvent` 里延到事件循环下一轮（`QTimer::singleShot(0, …)`）再 `resizeDocks()`：构造函数里窗口尚未完成首次布局，此时设置的宽度会被随后的尺寸分配冲掉。恢复过布局（`restoreState` 成功）时则跳过，以免覆盖用户保存的布局。
+
+### 7.6.1 主题系统：QPalette 为主 + 定向 QSS 为辅
+
+`ThemeManager` 单例把 17 个语义色映射到 `QPalette` 角色（`Window→bg1, Base→bg2, AlternateBase→bg3, Text→text0, Highlight→accent, PlaceholderText→text3, ToolTipBase→bg3 …`），`qApp->setPalette()` **自动传播**到所有已存在与新建的顶层窗口，原生对话框也一并受控。QSS 只补 `QPalette` 表达不了的扁平外观：停靠面板标题栏、`QTabBar::tab`、工具栏 hover、菜单栏/菜单、状态栏顶边、表头，以及**深色模式下的 `QToolTip`**（不样式化会是白底黑字反色）。
+
+**硬规则**：禁止在控件里写死颜色或调用局部 `setStyleSheet()`——局部样式表不会被全局主题切换覆盖，切到浅色后那段文字仍是深色主题的颜色。需要单独上色时改 `QPalette` 并连 `themeChanged` 重新应用。
+
+**自绘控件不会随 `setPalette` 重绘**，`MapCanvasWidget`、两个 delegate、状态圆点、`StatCardWidget` 都必须显式 `connect(themeChanged, this, qOverload<>(&QWidget::update))`。
+
+**Windows 标题栏**：`DWMWA_USE_IMMERSIVE_DARK_MODE`(20，回退 19) 只设深色标志还不够——系统开启「标题栏显示主题色」时标题栏会顶着一条亮蓝，与深色界面割裂。需再用 `DWMWA_CAPTION_COLOR`(35) / `DWMWA_TEXT_COLOR`(36) 指定底色与文字色，颜色是 COLORREF `0x00BBGGRR`。
+
+### 7.6.2 中文字面量的现实约束
+
+Qt 官方翻译包（`qtbase_zh_CN.qm`）并非每个 Qt 安装都附带（本机 `C:\Qt\6.10.1\msvc2022_64` 就没有 `translations/` 目录），因此 `QDialogButtonBox::Close`、`QMessageBox::Ok` 这类标准按钮会显示成英文。项目因此**统一自建按钮并写死中文文案**（`mainwindow.cpp` 的 `uiText()`/`showNotice()`/`askConfirm()`，`plannedfeaturedialog.cpp` 的「关闭」按钮），行为与主题都不依赖 Qt 翻译是否安装。
+
+也正因如此，本项目把中文直接写在 `tr()` 里：`resources/osm_workbench_zh_CN.ts` 会收集到全部 364 条但全部标记为未翻译，运行时回退到源字符串（即中文）。这条管线是为将来增加第二语言预留的，当前语言下不产生任何可见差异。
+
+### 7.7 ★ 功能目录：单一数据源驱动全部界面
+
+第 2～4 次作业的功能尚未实现，但要求「按钮先摆出来」。做法是把功能清单抽成一份静态数据：
+
+```cpp
+struct FeatureSpec {
+    QString       id;              // 稳定标识，如 "file.open" / "job2.topology.dangling"
+    QString       title;           // 显示名
+    QString       toolbarText;     // 工具栏短标签（留空则沿用 title）
+    QString       menuPath;        // "工具/数据清洗与质检"；"" = 仅工具栏
+    QKeySequence  shortcut;
+    FeatureStatus status;          // Implemented / Planned
+    FeatureJob    job;             // None / Job2CleanQa / Job3GeoExport / Job4Toolkit
+    QString       summary;         // 一句话说明
+    QString       algorithm;       // 计划算法描述（规划对话框正文）
+    QString       expectedOutput;  // 预期输出
+    QStringList   dependencies;    // ["src/core/qa", "osm::qa"]
+    QString       toolbarGroup;    // "file" | "draw" | "view"
+    int           order;           // 同一父路径下排序
+};
+```
+
+`FeatureCatalog::all()` 返回的 `QVector<FeatureSpec>` 是**唯一真相**：菜单树、工具栏、路线图面板、规划对话框全部从它渲染，不存在第二份清单。
+
+**每个功能只建一个 `QAction`**（存进 `m_actions[id]`），菜单与工具栏 `addAction` 同一对象，启用/勾选状态天然同步；全部连到同一个槽，用 `action->setData(id)` 带出标识：
+
+```cpp
+void MainWindow::triggerFeature(const QString &id) {
+    const FeatureSpec *s = FeatureCatalog::find(id);
+    if (!s) return;
+    if (s->status == FeatureStatus::Implemented) {
+        auto it = m_handlers.find(id);
+        if (it != m_handlers.end()) (*it)();
+        else qWarning() << "已标记实现但未注册处理器:" << id;   // 运行时防御
+    } else {
+        PlannedFeatureDialog dlg(*s, this);
+        dlg.exec();
+    }
+}
+```
+
+- `status` 是权威判定；已实现项在 `registerHandlers()` 里一次性登记 `std::function`，避免巨型 `switch`；
+- **计划项永远可点**（需求要求），工具提示前缀 `[计划 · 作业N]`，`enabled` 不受 `ctrl->busy` 影响；
+- **导出的两条入口共用一个槽**：工具栏的「导出…」是 `file.export.choose`（`menuPath` 为空 = 只进工具栏），点击时以空 format 调 `actExport()`——保存对话框里同时列出 OSMX 与 JSON，格式由用户在对话框里挑；菜单里的「导出为 OSMX…」「导出为 JSON…」则带上 format 直接指定，少一次选择。不论哪条路，最终写哪种格式都以**输出文件后缀**为准（用户敲的后缀 > 对话框选中的过滤器 > 默认后缀），与 `ExportWorker` 按后缀分派的口径一致；
+- **扩展方式**：新增功能 = 往表里加一条 + 改 `status` + 在 `registerHandlers()` 加一行，菜单/工具栏/路线图/对话框自动跟上，界面代码不用动。
+
+`RoadmapDock` 用三列表格（功能/状态/依赖模块）按作业分组列出全部条目，双击弹同一个 `PlannedFeatureDialog`——证明单一数据源可多视图复用。
+
+### 7.8 一次典型交互（导入 → 解析 → 导出）
+
+```
+用户选择文件 ─▶ loadFile ─▶ filePath/fileSizeBytes 更新（数据源面板显示名称与格式）
+按 F5 ─▶ ctrl.parse ─▶ ParseWorker(后台) ──progressChanged──▶ 进度条
                                      │
-                         finished(data) ─▶ 概览文本 + 标签模型 + 状态"解析完成"
-点击"导出…" ─▶ (>100MB 先确认) ─▶ 保存对话框 ─▶ ctrl.exportTo
+                    statsChanged ─▶ 概览数值 + 标签模型 + 图层计数 + 画布计数
+                    boundsChanged ─▶ 画布（有范围画网格，无范围走「已加载无范围」态）
+                    parseFinished ─▶ 状态"解析完成" + 事件日志 + 概览面板置顶
+点「导出…」 ─▶ (>10MB 先确认) ─▶ 保存对话框（OSMX / JSON 二选一） ─▶ ctrl.exportTo
                                      │
-                         ExportWorker(后台，重新全量解析 + 原子写出)
+                         ExportWorker(后台，重新全量解析 + QSaveFile 原子写出)
                                      │
                         exportFinished(path, 耗时) ─▶ 事件日志"导出完成（耗时 x.x s）"
 ```
+
+**关于内存数字的口径**：界面「概览/解析信息」显示的**解析内存**是 `ParseWorker` 算出的净增量（解析后进程峰值工作集 − 解析前基线），而 CLI `--stats` 的**峰值内存**是进程整体的 `PeakWorkingSetSize`（含 Qt/GUI 启动开销，通常数 MB 起）。两者本就不同量级，对照数据时不要当成同一个指标。
 
 ---
 
@@ -425,8 +533,8 @@ CLI 是回归测试的天然载体：`cli_stats_smoke` 用样例数据检查关�
 
 | 测试 | 覆盖点 |
 |------|--------|
-| `tst_model` | 默认空、插入/查找、`clear()` 复位、bounds 默认无效 |
-| `tst_xmlparser` | 正常文档、空文档、损坏 XML 报错、缺 lat/lon 报错、bounds 解析、取消生效、**进度必达 100%** |
+| `tst_model` | 默认空、插入/查找、`clear()` 复位、bounds 默认无效、**范围推导四态**（节点极值推出 / 声明值优先 / `summaryOnly` 下也累计 / `clear()` 一并复位） |
+| `tst_xmlparser` | 正常文档、空文档、损坏 XML 报错、缺 lat/lon 报错、bounds 解析、**无 `<bounds>` 时按节点极值推导范围**、取消生效、**进度必达 100%** |
 | `tst_io` | .osmx 往返无损、空数据往返、坏 magic/坏版本拒绝、汇总模式读取（只计数与标签频次、不保留要素）、读取进度必达 100%、读取取消、JSON 含全部元素（按 id 查找，不依赖 QHash 迭代顺序）、JSON 进度必达 100%、JSON 取消生效 |
 | `tst_stats` | 计数、空数据零值、按 count 降序、同 count 按 key 升序、**summaryOnly 与全量模式统计结果等价** |
 | `tst_exportworker` | osm→osmx / osm→json / osmx→osmx / osmx→json 往返、源缺失报错、输出目录不存在报错、取消文案、导出进度必达 100（CMake 注入 `SAMPLE_OSM_PATH`） |

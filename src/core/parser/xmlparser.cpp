@@ -166,6 +166,8 @@ bool XmlOsmParser::parse(QIODevice &in, OsmData &out, QString *error,
             }
         }
     }
+    // <bounds> 是权威范围，没有它（不少导出工具不写）就用解析中累计的节点范围兜底
+    out.finalizeBounds();
     // characterOffset 按解码后的字符计数，含多字节字符时不会达到字节总数，
     // 因此解析成功结束时显式补报 1.0，保证进度条到达 100%
     if (progress && total > 0)

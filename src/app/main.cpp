@@ -2,49 +2,85 @@
 // main.cpp —— GUI 程序 osm_workbench 的入口
 // 所属：src/app（osm_workbench 可执行目标）
 //
-// 作用：创建 QGuiApplication 与 QQmlApplicationEngine；注册跨线程元类型
-//       shared_ptr<osm::OsmData>；加载中文翻译；把 AppController 以
-//       contextProperty "ctrl" 暴露给 QML；从模块 OSMWorkbench 加载 Main.qml。
-// 思路：C++ 只负责环境准备与一个控制器对象的生命周期，界面逻辑全部在 QML；
-//       加载失败（根对象未创建）时返回退出码 -1。
-// 调用：程序启动入口；QML 侧所有 ctrl.xxx 调用都指向这里创建的控制器。
+// 作用：创建 QApplication；把样式固定为 Fusion；注册跨线程元类型
+//       shared_ptr<osm::OsmData>；加载中文翻译；应用持久化的主题；创建
+//       AppController 与 MainWindow 并显示。
+// 思路：界面已全面改为 QtWidgets（原 QML 实现作废），因此这里不再有
+//       QQmlApplicationEngine 与 contextProperty。启动顺序有两点讲究：
+//         · organizationName/applicationName 必须先于任何 QSettings 使用，
+//           否则设置会落到错误的注册表位置，下次启动读不到。
+//         · Fusion 样式必须在创建任何控件之前设置。Windows 默认的
+//           windowsvista 样式把大量控件颜色写死在样式里，QPalette 不生效，
+//           深色主题会变成「深色背景 + 系统浅色控件」的混乱观感。
+// 调用：程序启动入口。
 // ============================================================================
 
 #include "appcontroller.h"
 #include "model/osmdata.h"
+#include "ui/mainwindow.h"
+#include "ui/thememanager.h"
 
-#include <QGuiApplication>
+#include <QApplication>
+#include <QCommandLineParser>
 #include <QLocale>
-#include <QQmlApplicationEngine>
-#include <QQmlContext>
+#include <QStyleFactory>
 #include <QTranslator>
 
 int main(int argc, char *argv[])
 {
-    QGuiApplication app(argc, argv);
+    QApplication app(argc, argv);
 
+    // QSettings 的存储位置由这两个名字决定，必须在读取设置之前设好
+    QCoreApplication::setOrganizationName(QStringLiteral("OSMWorkbench"));
+    QCoreApplication::setApplicationName(QStringLiteral("OSM Workbench"));
+    QCoreApplication::setApplicationVersion(QStringLiteral("0.1"));
+
+    // Fusion 是唯一能完整响应 QPalette 的内置样式，深色主题的前提
+    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+
+    // 解析 worker 在子线程里通过信号回传数据，类型必须先注册
     qRegisterMetaType<std::shared_ptr<osm::OsmData>>("std::shared_ptr<osm::OsmData>");
 
     QTranslator translator;
     const QStringList uiLanguages = QLocale::system().uiLanguages();
     for (const QString &locale : uiLanguages) {
-        const QString baseName = "osm_workbench_" + QLocale(locale).name();
-        if (translator.load(":/i18n/" + baseName)) {
+        const QString baseName = QStringLiteral("osm_workbench_") + QLocale(locale).name();
+        if (translator.load(QStringLiteral(":/i18n/") + baseName)) {
             app.installTranslator(&translator);
             break;
         }
     }
 
-    QQmlApplicationEngine engine;
+    // 先把默认主题铺到 QApplication 上，之后创建的窗口自动继承；
+    // MainWindow 读到持久化的模式后如有不同会再应用一次。
+    app::ThemeManager::instance().applyCurrent();
 
-    // 将控制器注册为 QML 上下文属性 ctrl，QML 通过 ctrl.xxx 绑定状态与调用方法
     AppController controller;
-    engine.rootContext()->setContextProperty("ctrl", &controller);
+    app::MainWindow window(&controller);
 
-    QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed,
-                     &app, []() { QCoreApplication::exit(-1); },
-                     Qt::QueuedConnection);
-    engine.loadFromModule("OSMWorkbench", "Main");
+    // 命令行参数：osm_workbench [文件]
+    // 支持「用本程序打开」的文件关联，也方便脚本化冒烟测试。
+    //
+    // 这里刻意不像 osm_cli 那样调 SetConsoleOutputCP(CP_UTF8)：本程序是 WIN32
+    // GUI 子系统，被脚本重定向调用时并没有挂到控制台，该调用会直接失败，起不到
+    // 作用；而在真正的控制台里 Qt 走 WriteConsoleW 输出宽字符，中文本就是对的。
+    // 实测：重定向到文件时本程序输出本地代码页（GBK）字节、osm_cli 输出 UTF-8，
+    // 两者在各自的目标环境（控制台 / 管道消费者）下都是正确的。
+    QCommandLineParser parser;
+    parser.setApplicationDescription(
+        QCoreApplication::translate("main", "OSM 数据解析、清洗质检与标准化导出工具"));
+    parser.addHelpOption();
+    parser.addVersionOption();
+    parser.addPositionalArgument(QCoreApplication::translate("main", "文件"),
+                                 QCoreApplication::translate("main", "要打开的 OSM 文件"),
+                                 QStringLiteral("[文件]"));
+    parser.process(app);
+
+    window.show();
+
+    const QStringList positional = parser.positionalArguments();
+    if (!positional.isEmpty())
+        window.openFileFromCommandLine(positional.first());
 
     return app.exec();
 }

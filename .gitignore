@@ -82,6 +82,9 @@ CMakeLists.txt.user*
 .uic/
 /build*/
 
+# CMake Tools 按 .vscode/settings.json 拷到根目录的编译数据库
+/compile_commands.json
+
 # OSM 数据与中间格式
 *.osmx
 /data/*

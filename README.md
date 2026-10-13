@@ -2,13 +2,17 @@
 
 OSM 数据导入与处理工具。第一阶段：OSM XML 解析器，支持解析 node/way/relation，保存为自定义中间格式（.osmx），提供 GUI 与命令行两个可运行程序。
 
-技术栈：Qt 6.5+ / C++17 / CMake / Qt Test，GUI 基于 Qt Quick (QML)，目标平台 Windows 桌面。
+技术栈：Qt 6.5+ / C++17 / CMake / Qt Test，GUI 基于 QtWidgets（`QMainWindow` + 停靠面板，仿 merkaartor 的桌面 GIS 布局），目标平台 Windows 桌面。
 
 ## 目录结构
 
 ```
 osm_workbench/
 ├── CMakeLists.txt              # 顶层构建配置
+├── CMakePresets.json           # 构建预设（vs2022 / ninja-debug / ninja-release）
+├── scripts/                    # 本地构建运行脚本（env / build / run / test）
+├── build_cli.bat               # 构建 osm_cli 并立刻跑一遍
+├── .vscode/                    # VS Code：预设、IntelliSense、调试配置
 ├── docs/
 │   ├── design/                 # 设计文档
 │   ├── reports/                # 解析测试报告
@@ -38,15 +42,70 @@ osm_workbench/
 | PBF 解析 | `src/core/parser/pbf/` |
 | 质量可视化仪表盘 | `src/app/` 内独立 view 类 |
 
-## 构建
+## 构建与运行
+
+仓库根目录提供了一组脚本，已按本机工具链（VS 2022 BuildTools + Qt 6.10.1 msvc2022_64）配好，不用手动进 MSVC 环境、不用手填 Qt 路径：
+
+```bat
+scripts\build.bat                          :: 配置 + 构建 Debug（产物 build\ninja-debug\）
+scripts\build.bat release                  :: 配置 + 构建 Release（build\ninja-release\，压测用）
+scripts\run.bat                            :: 启动 GUI
+scripts\run.bat data\sample\sample.osm     :: 启动并直接打开该文件
+scripts\test.bat                           :: 构建 + 跑全部测试
+build_cli.bat data\sample\sample.osm --stats   :: 构建 osm_cli 并立刻跑一遍
+```
+
+路径可用环境变量覆盖，换机器或换 Visual Studio 时不必改脚本：
+
+```bat
+set OSM_QT_ROOT=D:\Qt\6.8.0\msvc2022_64
+set VCVARS_DIR=D:\VS2022\VC\Auxiliary\Build
+```
+
+换 Qt 版本时要注意，默认路径写死在四处：`scripts\env.bat`、`scripts\run.bat`、`CMakePresets.json`（`base` 预设的 `CMAKE_PREFIX_PATH`）、`.vscode\launch.json`（三个调试配置里的 `PATH`）。前两处可用上面的 `OSM_QT_ROOT` 覆盖，后两处需要直接改。
+
+### CMakePresets.json
+
+预设是上面这些脚本的底层，也可以直接用：
+
+| 预设 | 生成器 | 说明 |
+|------|--------|------|
+| `vs2022` | Visual Studio 17 2022 | **不需要 vcvars**，任意终端都能配置构建；产物在 `build/vs2022/<Debug\|Release>/` |
+| `ninja-debug` | Ninja | 增量构建最快，但要求 PATH 里有 `cl.exe`，得先过 `scripts\env.bat` |
+| `ninja-release` | Ninja | 同上，Release 配置 |
 
 ```bash
-cmake -S . -B build
+cmake --preset ninja-debug && cmake --build --preset ninja-debug
+cmake --preset vs2022 && cmake --build --preset vs2022-debug    # 免 vcvars 的那条路
+ctest --preset ninja-debug
+```
+
+### VS Code
+
+`.vscode/` 里已配好：CMake Tools 直接读 `CMakePresets.json`（打开工作区就能选预设配置构建，无需手工填 Kit）、IntelliSense 走 CMake Tools 的编译数据库、F5 可调试 GUI 与 CLI（`launch.json` 里已把 Qt 的 bin 加进 PATH，否则会以「找不到 Qt6Cored.dll」启动失败）。
+
+### 关于 .bat 的编码（改脚本前必读）
+
+`*.bat` 一律存成 **CRLF 换行 + GBK 编码**，两者都不能被改写，否则症状都不指向真正的原因：
+
+- 存成 UTF-8：`cmd.exe` 按 OEM 代码页（中文 Windows 为 936）逐行读文件，中文变乱码，还会连带吃掉紧随其后的字节；
+- 存成 LF 换行：`cmd.exe` 读串行，把半行文本当成命令执行，报一堆 `'xxx'` 不是内部或外部命令。
+
+编辑器保存和 `sed` 之类的文本工具都可能把这两样改掉（VS Code 已通过 `.vscode/settings.json` 的 `"[bat]": { "files.encoding": "gbk" }` 固定住）。若还是被改坏了：
+
+```bat
+python scripts\reencode_bat.py
+```
+
+### 不依赖脚本的手动构建
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=C:/Qt/6.10.1/msvc2022_64 -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-或用 Qt Creator 直接打开 `CMakeLists.txt`。
+Ninja 要求 `cl.exe` 已在 PATH 里（先跑一次 `vcvars64.bat`），否则会以 `fatal error C1083: cannot open include file: 'type_traits'` 失败。也可以用 Qt Creator 或 Visual Studio 直接打开 `CMakeLists.txt`。
 
 ## 命令行工具
 
@@ -68,7 +127,11 @@ osm_cli data/sample/sample.osm -o out.osmx --json out.json --stats
 
 ## GUI
 
-启动 `osm_workbench.exe`：浏览选择 .osm/.pbf/.osmx 文件 → 解析（后台线程，可取消）→ 概览统计 + 标签分布表。解析完成后可在「文件」功能区点击"导出…"，经保存对话框选择格式（OSMX 中间格式 / JSON 调试文件），导出在后台线程重新全量解析数据并写出（大文件会先弹确认提示；JSON 导出为流式写入，内存占用常量级）。界面由 QML 实现（`src/app/qml/`），C++ 侧通过 `AppController` 暴露状态与操作。
+启动 `osm_workbench.exe`（也可直接 `osm_workbench.exe <文件>`，或把文件拖到窗口里）：选择 .osm/.pbf/.osmx 文件 → 按 `F5` 解析（后台线程，可取消）→ 右侧「概览」「标签分布」面板出数，「图层」面板在左侧。解析完成后点工具栏「导出…」，保存对话框里同时给出 OSMX 二进制中间格式与 JSON 调试文件两种过滤器，在对话框里选；已经知道自己要哪种格式时也可以走菜单「导出为 OSMX…」「导出为 JSON…」（后者快捷键 `Ctrl+E`）直接指定。导出在后台线程重新全量解析数据并写出（大文件会先弹确认提示；JSON 导出为流式写入，内存占用常量级）。
+
+界面为 QtWidgets 原生实现（`src/app/ui/`）：`QMainWindow` + 可停靠面板 + 中央地图画布占位，菜单栏/工具栏/停靠面板/状态栏齐备；布局、主题与最近文件经 `QSettings` 持久化，可用「视图 → 重置布局」还原。C++ 侧仍由 `AppController` 暴露状态与操作。
+
+未实现的功能（第 2～4 次作业的清洗质检、坐标转换、标准化导出、批量处理等）已按作业分组摆进「工具」菜单与绘制工具栏，点开会弹出规划说明（所属作业 / 计划算法 / 预期输出 / 依赖模块）；帮助菜单下的「功能路线图」以表格形式列出全部条目。这些按钮与菜单项都由 `src/app/ui/featurecatalog.cpp` 这一份功能目录生成，算法模块落地后改 `status` 并在 `registerHandlers()` 里接上处理器即可启用。
 
 ## 中间格式 .osmx
 
