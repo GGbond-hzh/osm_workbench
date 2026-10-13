@@ -2,11 +2,13 @@
 // main.cpp（CLI）—— 命令行程序 osm_cli 的入口
 // 所属：src/cli（osm_cli 可执行目标）
 //
-// 作用：解析命令行参数（-o 写 .osmx、--json 写 JSON、--stats 打印统计）；
-//       读取 .osm/.pbf（经解析器）或 .osmx（经读取器）；QSaveFile 原子写产物；
-//       打印元素计数、标签分布 Top20、处理耗时与峰值内存；退出码 0/1/2。
+// 作用：解析命令行参数（-o 写 .osmx、--json 写 JSON、--stats 打印统计、
+//       --topology 跑拓扑检查、--topology-csv 导出问题清单）；读取 .osm/.pbf
+//       （经解析器）或 .osmx（经读取器）；QSaveFile 原子写产物；打印元素计数、
+//       标签分布 Top20、拓扑问题清单、处理耗时与峰值内存；退出码 0/1/2。
 // 思路：Windows 下先 SetConsoleOutputCP(CP_UTF8) 防中文乱码；计时在解析/
-//       读取结束后立即取样（写文件不计入"处理耗时"）；统计复用 osm_core。
+//       读取结束后立即取样（写文件不计入"处理耗时"）；统计与拓扑检查复用
+//       osm_core，与图形界面走的是同一份实现，两边的判定口径不会跑偏。
 // 调用：程序启动入口；与 GUI 共用 osm_core，也是回归测试与性能压测载体。
 // ============================================================================
 
@@ -15,6 +17,7 @@
 #include "io/osmjsonexporter.h"
 #include "model/osmdata.h"
 #include "parser/osmparser.h"
+#include "qa/topologycheck.h"
 #include "stats/osmstats.h"
 
 #include <QCommandLineParser>
@@ -23,7 +26,11 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
+#include <QStringList>
 #include <QTextStream>
+
+#include <algorithm>
+#include <functional>
 
 #ifdef Q_OS_WIN
 #include <windows.h> // 必须先于 psapi.h（后者依赖 WINAPI/BOOL 定义）
@@ -58,6 +65,100 @@ static void printStats(QTextStream &out, const osm::OsmStats &stats, qint64 elap
         out << "峰值内存: 不可用\n";
 }
 
+// 每类问题在终端里最多列几条明细。命令行是给人看的，几十万条真刷出来也读不
+// 了；完整清单走 --topology-csv（CSV 里带的是报告保存的全部明细）
+static constexpr int kMaxPrintedPerType = 30;
+
+static QString issuePositionText(const osm::qa::TopologyIssue &issue)
+{
+    return QStringLiteral("%1,%2")
+        .arg(issue.lon, 0, 'f', 7)
+        .arg(issue.lat, 0, 'f', 7);
+}
+
+static QString issueIdList(const QVector<qint64> &ids)
+{
+    QStringList parts;
+    parts.reserve(ids.size());
+    for (qint64 id : ids)
+        parts << QString::number(id);
+    return parts.join(QLatin1Char(','));
+}
+
+// 重复节点组的完整成员 id；组代表（组内最小 id）排在最前
+static QString groupIdList(const osm::qa::TopologyIssue &issue)
+{
+    if (issue.relatedIds.isEmpty())
+        return QString::number(issue.id);
+    return QString::number(issue.id) + QLatin1Char(',') + issueIdList(issue.relatedIds);
+}
+
+static void printIssueList(QTextStream &out, const QVector<osm::qa::TopologyIssue> &issues,
+                           qint64 total, const std::function<QString(const osm::qa::TopologyIssue &)> &format)
+{
+    const int shown = std::min<int>(issues.size(), kMaxPrintedPerType);
+    for (int i = 0; i < shown; ++i)
+        out << "  " << format(issues.at(i)) << '\n';
+    if (total > shown)
+        out << "  ... 另有 " << (total - shown) << " 条未列出（完整清单请用 --topology-csv）\n";
+}
+
+static void printTopology(QTextStream &out, const osm::qa::TopologyReport &report, qint64 totalMs)
+{
+    if (!report.ok()) {
+        QTextStream(stderr) << "拓扑检查失败: " << report.error << '\n';
+        return;
+    }
+
+    // 「确认断链」的条数取自报告的计数，而不是遍历明细列表去数——明细可能已被
+    // 上限截断，数出来的只会是保存下来的那一部分的数
+    const qint64 confirmed = report.danglingConfirmedCount;
+
+    out << "拓扑检查: 共 " << report.issueCount() << " 处问题（悬挂边 " << report.danglingCount
+        << "、孤立节点 " << report.isolatedCount << "、重复节点组 " << report.duplicateGroupCount
+        << "）\n";
+
+    out << "悬挂边 (" << report.danglingCount << " 处，其中确认断链 " << confirmed << "、待确认 "
+        << (report.danglingCount - confirmed) << "):\n";
+    printIssueList(out, report.dangling, report.danglingCount,
+                   [](const osm::qa::TopologyIssue &issue) {
+                       return QStringLiteral("路径 %1  端点 %2  %3  %4")
+                           .arg(issue.id)
+                           .arg(issueIdList(issue.relatedIds))
+                           .arg(issuePositionText(issue))
+                           .arg(issue.confirmed ? QStringLiteral("[确认]") : QStringLiteral("[待确认]"));
+                   });
+
+    out << "孤立节点 (" << report.isolatedCount << " 个):\n";
+    printIssueList(out, report.isolated, report.isolatedCount,
+                   [](const osm::qa::TopologyIssue &issue) {
+                       return QStringLiteral("节点 %1  %2").arg(issue.id).arg(issuePositionText(issue));
+                   });
+
+    out << "重复节点 (" << report.duplicateGroupCount << " 组，涉及 " << report.duplicateNodeCount
+        << " 个节点):\n";
+    printIssueList(out, report.duplicates, report.duplicateGroupCount,
+                   [](const osm::qa::TopologyIssue &issue) {
+                       return QStringLiteral("组 %1  %2 个节点: %3  %4")
+                           .arg(issue.id)
+                           .arg(issue.relatedIds.size() + 1)
+                           .arg(groupIdList(issue))
+                           .arg(issuePositionText(issue));
+                   });
+
+    out << "扫描要素: 节点 " << report.scannedNodes << "、路径 " << report.scannedWays
+        << "、关系 " << report.scannedRelations << '\n'
+        << "检查耗时: " << QString::number(report.elapsedMs, 'f', 0) << " ms\n"
+        << "总耗时: " << totalMs << " ms\n";
+    if (report.truncated)
+        out << "提示: 问题明细已超过上限被截断，上面的计数仍是全量真实值\n";
+    const qint64 peak = peakMemoryBytes();
+    if (peak >= 0)
+        out << "峰值内存: " << QString::number(peak / 1048576.0, 'f', 2) << " MB\n";
+    else
+        out << "峰值内存: 不可用\n";
+}
+
 int main(int argc, char *argv[])
 {
 #ifdef Q_OS_WIN
@@ -81,9 +182,17 @@ int main(int argc, char *argv[])
                                      QStringLiteral("同时导出 JSON 调试文件"), QStringLiteral("file"));
     const QCommandLineOption statsOpt(QStringLiteral("stats"),
                                       QStringLiteral("打印统计信息（节点/路径/关系数、标签分布、耗时、峰值内存）"));
+    const QCommandLineOption topologyOpt(
+        QStringLiteral("topology"),
+        QStringLiteral("执行拓扑检查（悬挂边 / 孤立节点 / 重复节点）并打印问题清单"));
+    const QCommandLineOption topologyCsvOpt(
+        QStringLiteral("topology-csv"),
+        QStringLiteral("把拓扑问题清单写成 CSV（可作为数据质量报告素材）"), QStringLiteral("file"));
     parser.addOption(outputOpt);
     parser.addOption(jsonOpt);
     parser.addOption(statsOpt);
+    parser.addOption(topologyOpt);
+    parser.addOption(topologyCsvOpt);
     parser.process(app);
 
     const QStringList args = parser.positionalArguments();
@@ -159,6 +268,38 @@ int main(int argc, char *argv[])
     if (parser.isSet(statsOpt)) {
         QTextStream out(stdout);
         printStats(out, osm::computeStats(data), elapsed);
+    }
+
+    // --topology-csv 单独给出时也要跑检查：导出清单本身就是目的，不该逼用户再
+    // 多写一个 --topology
+    if (parser.isSet(topologyOpt) || parser.isSet(topologyCsvOpt)) {
+        const osm::qa::TopologyReport report = osm::qa::checkTopology(data);
+        if (!report.ok()) {
+            // checkTopology 失败的唯一原因是数据不可用（如汇总模式），这里直接
+            // 报错退出，不打印任何计数——不能让「零问题」的假结论蒙混过去
+            QTextStream(stderr) << "拓扑检查失败: " << report.error << '\n';
+            return 1;
+        }
+        QTextStream out(stdout);
+        if (parser.isSet(topologyOpt))
+            printTopology(out, report, timer.elapsed());
+
+        if (parser.isSet(topologyCsvOpt)) {
+            const QString csvPath = parser.value(topologyCsvOpt);
+            QSaveFile csvFile(csvPath);
+            if (!csvFile.open(QIODevice::WriteOnly)) {
+                QTextStream(stderr) << "无法写入 CSV 文件: " << csvPath << '\n';
+                return 1;
+            }
+            if (!osm::qa::writeIssueCsv(report, csvFile, &error)) {
+                QTextStream(stderr) << "写出问题清单失败: " << error << '\n';
+                return 1;
+            }
+            csvFile.commit();
+            out << "问题清单已写入: " << csvPath << '\n';
+            if (report.truncated)
+                out << "提示: 明细已被截断，该文件不含全部问题（计数见 --topology 的输出）\n";
+        }
     }
     return 0;
 }

@@ -20,6 +20,7 @@
 #include "parseworker.h"
 #include "stats/osmstats.h"
 #include "tagcountmodel.h"
+#include "topologyworker.h"
 
 #include <QFileInfo>
 #include <QThread>
@@ -35,6 +36,15 @@ AppController::~AppController()
 {
     finishThread();
     finishExportThread();
+    finishTopologyThread();
+}
+
+void AppController::resetTopology()
+{
+    m_topologyReport.reset();
+    m_topologyText.clear();
+    m_topologyElapsedMs = 0.0;
+    m_topologyPeakMemoryBytes = -1;
 }
 
 void AppController::setFilePath(const QString &path)
@@ -69,6 +79,9 @@ void AppController::clearFile()
 
 void AppController::resetStats()
 {
+    // 拓扑报告描述的是「当前文件」，统计数据被清空意味着当前文件变了或没了，
+    // 报告必须一起失效
+    resetTopology();
     m_data.reset();
     m_hasStats = false;
     m_nodeCount = 0;
@@ -148,6 +161,99 @@ void AppController::cancel()
         m_worker->cancel();
     if (m_exportWorker)
         m_exportWorker->cancel();
+    if (m_topologyWorker)
+        m_topologyWorker->cancel();
+}
+
+void AppController::runTopology()
+{
+    if (m_busy)
+        return;
+    if (m_filePath.isEmpty() || !QFileInfo::exists(m_filePath)) {
+        emit topologyFailed(tr("请先选择有效的 OSM 文件"));
+        return;
+    }
+
+    m_busy = true;
+    emit busyChanged();
+    m_progress = 0;
+    emit progressChanged();
+
+    m_topologyWorker = new TopologyWorker;
+    m_topologyWorker->setSourceFile(m_filePath);
+    m_topologyThread = new QThread(this);
+    m_topologyWorker->moveToThread(m_topologyThread);
+    connect(m_topologyThread, &QThread::started, m_topologyWorker, &TopologyWorker::run);
+    connect(m_topologyWorker, &TopologyWorker::progressChanged, this,
+            &AppController::onTopologyProgress);
+    connect(m_topologyWorker, &TopologyWorker::finished, this,
+            &AppController::onTopologyFinished);
+    connect(m_topologyWorker, &TopologyWorker::failed, this, &AppController::onTopologyFailed);
+    // 生命周期与 parse() 一致：worker 在其所属线程里释放，线程用 quit()+wait() 回收
+    connect(m_topologyWorker, &TopologyWorker::finished, m_topologyWorker,
+            &QObject::deleteLater);
+    connect(m_topologyWorker, &TopologyWorker::failed, m_topologyWorker, &QObject::deleteLater);
+    connect(m_topologyWorker, &TopologyWorker::finished, m_topologyThread, &QThread::quit);
+    connect(m_topologyWorker, &TopologyWorker::failed, m_topologyThread, &QThread::quit);
+    m_topologyThread->start();
+}
+
+void AppController::onTopologyProgress(int percent)
+{
+    m_progress = percent;
+    emit progressChanged();
+}
+
+void AppController::onTopologyFinished(std::shared_ptr<osm::qa::TopologyReport> report,
+                                       double elapsedMs, qint64 peakMemoryBytes)
+{
+    finishTopologyThread();
+
+    m_topologyReport = std::move(report);
+    m_topologyElapsedMs = elapsedMs;
+    m_topologyPeakMemoryBytes = peakMemoryBytes;
+    m_topologyText = tr("悬挂边 %1（其中确认断链 %2） · 孤立节点 %3 · 重复节点 %4 组（涉及 %5 个节点）"
+                        "\n扫描：节点 %6 / 路径 %7 / 关系 %8，检查耗时 %9 ms")
+                         .arg(m_topologyReport->danglingCount)
+                         .arg(m_topologyReport->danglingConfirmedCount)
+                         .arg(m_topologyReport->isolatedCount)
+                         .arg(m_topologyReport->duplicateGroupCount)
+                         .arg(m_topologyReport->duplicateNodeCount)
+                         .arg(m_topologyReport->scannedNodes)
+                         .arg(m_topologyReport->scannedWays)
+                         .arg(m_topologyReport->scannedRelations)
+                         .arg(m_topologyElapsedMs, 0, 'f', 0);
+    if (m_topologyReport->truncated)
+        m_topologyText += tr("\n注意：问题明细超过上限已截断，上面的计数仍是全量真实值");
+
+    m_busy = false;
+    emit busyChanged();
+    m_progress = 100;
+    emit progressChanged();
+    emit topologyFinished();
+}
+
+void AppController::onTopologyFailed(const QString &message)
+{
+    finishTopologyThread();
+
+    m_busy = false;
+    emit busyChanged();
+    emit topologyFailed(message);
+}
+
+void AppController::finishTopologyThread()
+{
+    if (m_topologyThread && m_topologyThread->isRunning()) {
+        m_topologyThread->quit();
+        m_topologyThread->wait();
+    }
+    // worker 已通过 finished/failed -> deleteLater() 在工作线程中释放
+    m_topologyWorker = nullptr;
+    if (m_topologyThread) {
+        m_topologyThread->deleteLater();
+        m_topologyThread = nullptr;
+    }
 }
 
 void AppController::exportTo(const QUrl &saveUrl)
@@ -244,6 +350,10 @@ void AppController::onProgress(int percent)
 void AppController::onParseFinished(std::shared_ptr<osm::OsmData> data, double elapsedMs, qint64 peakMemoryBytes)
 {
     finishThread();
+
+    // 重新解析等于换了一份数据：旧的拓扑报告可能对应文件在磁盘上的上一版内容，
+    // 直接作废，让用户重新点检查
+    resetTopology();
 
     m_data = std::move(data);
     m_busy = false;

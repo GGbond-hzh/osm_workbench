@@ -17,12 +17,14 @@
 #include "mainwindow.h"
 
 #include "appcontroller.h"
+#include "qa/topologycheck.h"
 #include "ui/docks/eventlogdock.h"
 #include "ui/docks/layersdock.h"
 #include "ui/docks/overviewdock.h"
 #include "ui/docks/propertiesdock.h"
 #include "ui/docks/roadmapdock.h"
 #include "ui/docks/tagdistributiondock.h"
+#include "ui/docks/topologydock.h"
 #include "ui/featurecatalog.h"
 #include "ui/formatutils.h"
 #include "ui/icons.h"
@@ -47,6 +49,7 @@
 #include <QPainter>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QSet>
 #include <QSettings>
 #include <QStatusBar>
@@ -64,6 +67,13 @@ namespace {
 constexpr int kLayoutStateVersion = 1;
 // 超过该体积的文件在解析前弹确认框（10 MB）
 constexpr qint64 kLargeFileConfirmBytes = 10 * 1024 * 1024;
+
+// 画布标注每类问题最多取多少个点。报告明细本身已有 20000 条的上限，但两万个
+// 标注在省级范围下既画不动也看不清，所以按类型再各取一段（每类都是从 id 最小
+// 的那批开始取，同一文件每次取到的是同一批点）。孤立节点与重复节点排在悬挂边
+// 之后，若只给总上限，悬挂边一多就会把它们整类挤掉——图例上显示 0 而实际有
+// 三千多组，那才是真的误导。
+constexpr int kMarkerBudgetPerType = 2000;
 
 // 窗口最小尺寸。由各部分的最小宽度反推：
 //   左侧绘制工具栏 ~88 + 图层面板 200 + 中央画布 >=200 + 右侧面板 320 + 分隔条
@@ -302,6 +312,7 @@ void MainWindow::buildMenus()
     QMenu *dockMenu = viewMenu->addMenu(tr("面板"));
     const QStringList dockOrder = { QStringLiteral("LayersDock"), QStringLiteral("OverviewDock"),
                                     QStringLiteral("TagDistributionDock"),
+                                    QStringLiteral("TopologyDock"),
                                     QStringLiteral("PropertiesDock"), QStringLiteral("EventLogDock"),
                                     QStringLiteral("RoadmapDock") };
     for (const QString &id : dockOrder) {
@@ -437,12 +448,20 @@ void MainWindow::buildDocks()
     m_propertiesDock = new PropertiesDock(m_ctrl, this);
     m_eventDock = new EventLogDock(this);
     m_roadmapDock = new RoadmapDock(this);
+    m_topologyDock = new TopologyDock(m_ctrl, this);
 
-    // 右侧是 5 个面板堆叠成标签页，宽度不足时标签与内容都会省略号化
+    // 右侧是 6 个面板堆叠成标签页，宽度不足时标签与内容都会省略号化。
+    // 拓扑检查排在标签分布之后：作业2 的截图主角是它，但不该在一启动就顶掉
+    // 概览面板——tabifyDockWidget 是追加，所以顺序即下面的调用顺序。
     m_overviewDock->setMinimumWidth(320);
+    // 拓扑检查面板是五列表格（id / 端点 / 经度 / 纬度 / 判定），按定宽列算下来
+    // 需要约 340 逻辑像素才不至于把末列挤出去；六个面板共享同一块停靠区，这块
+    // 区的最小宽度取各面板的最大值，所以抬高它等于抬高整块区的地板。
+    m_topologyDock->setMinimumWidth(340);
     addDockWidget(Qt::RightDockWidgetArea, m_overviewDock);
     tabifyDockWidget(m_overviewDock, m_tagsDock);
-    tabifyDockWidget(m_tagsDock, m_propertiesDock);
+    tabifyDockWidget(m_tagsDock, m_topologyDock);
+    tabifyDockWidget(m_topologyDock, m_propertiesDock);
     tabifyDockWidget(m_propertiesDock, m_eventDock);
     tabifyDockWidget(m_eventDock, m_roadmapDock);
     m_overviewDock->raise();
@@ -451,11 +470,18 @@ void MainWindow::buildDocks()
     for (QDockWidget *dock : { static_cast<QDockWidget *>(m_layersDock),
                                static_cast<QDockWidget *>(m_overviewDock),
                                static_cast<QDockWidget *>(m_tagsDock),
+                               static_cast<QDockWidget *>(m_topologyDock),
                                static_cast<QDockWidget *>(m_propertiesDock),
                                static_cast<QDockWidget *>(m_eventDock),
                                static_cast<QDockWidget *>(m_roadmapDock) }) {
         m_docks.insert(dock->objectName(), dock);
     }
+
+    // 面板只负责展示与交互，动作（导出、定位）一律交给主窗口：文件对话框与
+    // 事件日志都在这一层，面板重复实现一遍只会多出两份日志口径
+    connect(m_topologyDock, &TopologyDock::exportRequested, this, &MainWindow::actExportIssues);
+    connect(m_topologyDock, &TopologyDock::issueActivated, this,
+            &MainWindow::onIssueActivated);
 
     // 图层开关转发给画布（画布记录状态，几何渲染接入后立即生效）
     connect(m_layersDock, &LayersDock::layerVisibilityChanged,
@@ -508,6 +534,8 @@ void MainWindow::connectController()
     connect(m_ctrl, &AppController::parseFailed, this, &MainWindow::onParseFailed);
     connect(m_ctrl, &AppController::exportFinished, this, &MainWindow::onExportFinished);
     connect(m_ctrl, &AppController::exportFailed, this, &MainWindow::onExportFailed);
+    connect(m_ctrl, &AppController::topologyFinished, this, &MainWindow::onTopologyFinished);
+    connect(m_ctrl, &AppController::topologyFailed, this, &MainWindow::onTopologyFailed);
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged,
             this, &MainWindow::onThemeChanged);
 }
@@ -535,6 +563,12 @@ void MainWindow::registerHandlers()
         { QStringLiteral("view.zoomfit"), [this] { actZoomFit(); } },
         { QStringLiteral("view.fullscreen"), [this] { toggleFullScreen(); } },
         { QStringLiteral("view.resetlayout"), [this] { resetLayout(); } },
+        { QStringLiteral("job2.topology.dangling"),
+          [this] { actTopology(QStringLiteral("dangling")); } },
+        { QStringLiteral("job2.topology.isolated"),
+          [this] { actTopology(QStringLiteral("isolated")); } },
+        { QStringLiteral("job2.topology.duplicate"),
+          [this] { actTopology(QStringLiteral("duplicate")); } },
         { QStringLiteral("help.manual"), [this] { actShowManual(); } },
         { QStringLiteral("help.roadmap"), [this] { actShowRoadmap(); } },
         { QStringLiteral("help.shortcuts"), [this] { actShowShortcuts(); } },
@@ -718,6 +752,87 @@ void MainWindow::actZoomFit()
     m_canvas->fitToBounds();
 }
 
+void MainWindow::actTopology(const QString &which)
+{
+    // 三个菜单命令的差别只有「看哪一页」。检查本身三项一起算、结果缓存在控制器
+    // 里，因此第二次点命令不会重新解析——这正是「解析一次、三项全算」的落点。
+    osm::qa::IssueType type = osm::qa::IssueType::DanglingEdge;
+    if (which == QLatin1String("isolated"))
+        type = osm::qa::IssueType::IsolatedNode;
+    else if (which == QLatin1String("duplicate"))
+        type = osm::qa::IssueType::DuplicateNode;
+
+    if (!m_ctrl->hasStats()) {
+        showNotice(this, QMessageBox::Information, tr("尚无数据"),
+                   tr("请先解析一个文件，再运行拓扑检查。\n"
+                      "检查需要完整要素，界面上打开文件后按 F5 即可。"));
+        return;
+    }
+
+    m_topologyDock->show();
+    m_topologyDock->raise();
+
+    if (m_ctrl->hasTopologyReport()) {
+        m_topologyDock->showIssueType(type);
+        addEvent(tr("已切换到已有的拓扑检查结果（无需重新解析）"), EventKind::Info);
+        return;
+    }
+
+    if (m_ctrl->busy())
+        return;
+
+    addEvent(tr("开始拓扑检查：%1（完整读取并一次算完三项）").arg(m_ctrl->sourceFileName()),
+             EventKind::Info);
+    setStatusText(tr("正在做拓扑检查…"), QString());
+    m_ctrl->runTopology();
+}
+
+void MainWindow::actExportIssues()
+{
+    const osm::qa::TopologyReport *report = m_ctrl->topologyReport();
+    if (!report) {
+        showNotice(this, QMessageBox::Information, tr("尚无检查结果"),
+                   tr("请先运行一次拓扑检查，再导出问题清单。"));
+        return;
+    }
+
+    const QFileInfo source(m_ctrl->filePath());
+    const QString base = source.completeBaseName().isEmpty() ? QStringLiteral("topology")
+                                                             : source.completeBaseName();
+    const QString suggested = source.absolutePath() + QLatin1Char('/') + base
+                              + QStringLiteral("_topology.csv");
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("导出拓扑问题清单"), suggested, tr("CSV 文件 (*.csv);;所有文件 (*)"));
+    if (path.isEmpty())
+        return;
+
+    // QSaveFile：写一半失败（磁盘满、目标被 Excel 锁住）不会留下半截文件，
+    // 而这个清单正是作业要交的「数据质量报告」素材，半截的比没有更糟
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        addEvent(tr("导出问题清单失败：%1").arg(file.errorString()), EventKind::Error);
+        showNotice(this, QMessageBox::Critical, tr("导出失败"),
+                   tr("无法写入文件：\n%1\n\n%2").arg(path, file.errorString()));
+        return;
+    }
+
+    QString error;
+    if (!osm::qa::writeIssueCsv(*report, file, &error) || !file.commit()) {
+        if (error.isEmpty())
+            error = file.errorString();
+        addEvent(tr("导出问题清单失败：%1").arg(error), EventKind::Error);
+        showNotice(this, QMessageBox::Critical, tr("导出失败"), error);
+        return;
+    }
+
+    addEvent(tr("问题清单已导出：%1").arg(QFileInfo(path).fileName()), EventKind::Success);
+    setStatusText(tr("问题清单已导出"), QString("green"));
+    if (report->truncated) {
+        addEvent(tr("注意：明细超过上限已截断，导出的清单不含全部问题（计数仍为全量）"),
+                 EventKind::Warning);
+    }
+}
+
 void MainWindow::actShowRoadmap()
 {
     if (m_roadmapDock->isHidden())
@@ -744,6 +859,11 @@ void MainWindow::actShowManual()
         "可直接指定格式。"
         "中央画布会按数据的地理范围绘制经纬度网格——范围取自源文件的声明，"
         "PBF 这类不含范围声明的数据则按节点经纬度极值推算。</li>"
+        "<li><b>拓扑检查（作业2）</b>：菜单「工具 → 数据清洗与质检（作业2）」下的"
+        "「悬挂边检测」「孤立节点检测」「重复节点检测」三项。第一次点击会完整读取"
+        "源文件并一次算完三项，结果缓存下来，因此再点另外两项只是切换标签页，不会"
+        "重新解析。右侧「拓扑检查」面板列出问题清单并在地图上标注问题点，"
+        "双击任意一行可把画布定位到该点；「导出清单…」可导出 CSV 作为数据质量报告。</li>"
         "</ol>"
         "<p><b>尚未实现的功能</b>：菜单「工具」下按作业分组列出了后续计划实现的全部功能，"
         "点击任意一项会弹出该功能的算法规划说明；「帮助 → 功能路线图」可按作业总览进度。</p>"
@@ -831,6 +951,17 @@ void MainWindow::onStatsChanged()
     // 所以计数与范围分两个信号分别通知，画布各自持有独立状态。
     m_canvas->setDataSummary(m_ctrl->hasStats(), m_ctrl->nodeCount(), m_ctrl->wayCount(),
                              m_ctrl->relationCount());
+
+    // 统计消失（关文件、新建工作区、换文件）时拓扑结果也已作废，界面必须同步
+    // 清空，否则会拿上一个文件的问题点继续标在新文件上
+    if (!m_ctrl->hasStats()) {
+        m_topologyDock->clear();
+        m_canvas->clearIssueMarkers();
+    }
+
+    // hasStats 是三个拓扑命令的启用条件之一，而清空统计时 busy 可能没有任何
+    // 变化（onBusyChanged 不会来），不在这里补一次就会出现「没有数据但按钮还亮着」
+    updateActionStates();
 }
 
 void MainWindow::onBoundsChanged()
@@ -886,6 +1017,86 @@ void MainWindow::onExportFailed(const QString &message)
     setStatusText(tr("导出失败"), QString());
     updateActionStates();
     showNotice(this, QMessageBox::Critical, tr("导出失败"), message);
+}
+
+void MainWindow::onTopologyFinished()
+{
+    const osm::qa::TopologyReport *report = m_ctrl->topologyReport();
+    if (!report)
+        return;
+
+    m_topologyDock->refresh();
+    m_topologyDock->show();
+    m_topologyDock->raise();
+
+    // 画布标注：按类型各取一段（见 kMarkerBudgetPerType）。取的是各自的
+    // 前若干个——报告明细已按 id 升序，所以同一文件每次标的是同一批点。
+    QVector<MapCanvasWidget::IssueMarker> markers;
+    const auto append = [&markers](const QVector<osm::qa::TopologyIssue> &issues,
+                                   MapCanvasWidget::IssueKind fixedKind) {
+        const int count = qMin(issues.size(), kMarkerBudgetPerType);
+        markers.reserve(markers.size() + count);
+        for (int i = 0; i < count; ++i) {
+            const osm::qa::TopologyIssue &issue = issues.at(i);
+            markers.append({ issue.lon, issue.lat,
+                             issue.type == osm::qa::IssueType::DanglingEdge
+                                 ? (issue.confirmed
+                                        ? MapCanvasWidget::IssueKind::DanglingConfirmed
+                                        : MapCanvasWidget::IssueKind::DanglingUnconfirmed)
+                                 : fixedKind });
+        }
+    };
+    append(report->dangling, MapCanvasWidget::IssueKind::DanglingConfirmed);
+    append(report->isolated, MapCanvasWidget::IssueKind::IsolatedNode);
+    append(report->duplicates, MapCanvasWidget::IssueKind::DuplicateNode);
+
+    // 源文件没带范围时（PBF 的老问题），用问题点自身的范围兜底，否则标注会
+    // 落在「已加载但无范围」的空态提示上，一个点都看不见
+    if (!m_canvas->hasBounds() && report->issuesBounds.valid)
+        m_canvas->setBounds(report->issuesBounds);
+    m_canvas->setIssueMarkers(markers);
+
+    addEvent(tr("拓扑检查完成：悬挂边 %1（确认断链 %2）、孤立节点 %3、重复节点 %4 组，"
+                "耗时 %5")
+                 .arg(formatCount(report->danglingCount), formatCount(report->danglingConfirmedCount),
+                      formatCount(report->isolatedCount),
+                      formatCount(report->duplicateGroupCount),
+                      formatElapsed(qint64(m_ctrl->topologyElapsedMs()))),
+             EventKind::Success);
+    addEvent(tr("画布已标注 %1 个问题点（每类最多 %2 个）")
+                 .arg(formatCount(markers.size()))
+                 .arg(kMarkerBudgetPerType),
+             EventKind::Info);
+    if (report->truncated) {
+        addEvent(tr("问题明细超过保存上限已截断，面板中的列表不完整（计数仍为全量真实值）；"
+                    "完整清单请用「导出清单…」或命令行的 --topology-csv"),
+                 EventKind::Warning);
+    }
+
+    setStatusText(tr("拓扑检查完成"), QString("green"));
+    updateActionStates();
+}
+
+void MainWindow::onTopologyFailed(const QString &message)
+{
+    addEvent(tr("拓扑检查失败：%1").arg(message), EventKind::Error);
+    setStatusText(tr("拓扑检查失败"), QString("red"));
+    updateActionStates();
+    showNotice(this, QMessageBox::Critical, tr("拓扑检查失败"), message);
+}
+
+void MainWindow::onIssueActivated(double lon, double lat, const QString &label)
+{
+    // 画布没有地理范围时 focusOn() 会静默返回，此时必须告诉用户为什么没反应
+    if (!m_canvas->hasBounds()) {
+        addEvent(tr("无法定位 %1：当前数据没有地理范围").arg(label), EventKind::Warning);
+        setStatusText(tr("画布无地理范围，无法定位"), QString("accent"));
+        return;
+    }
+    m_canvas->focusOn(lon, lat, label);
+    setStatusText(tr("已定位到 %1（%2, %3）")
+                      .arg(label, QString::number(lat, 'f', 6), QString::number(lon, 'f', 6)),
+                  QString());
 }
 
 void MainWindow::onThemeChanged()
@@ -982,6 +1193,11 @@ void MainWindow::updateActionStates()
     setEnabled("file.export.choose", !busy && hasStats);
     setEnabled("file.export.osmx", !busy && hasStats);
     setEnabled("file.export.json", !busy && hasStats);
+    // 拓扑检查必须先有数据——检查读的是文件本身而不是内存里的汇总数据，
+    // 但没有解析过就点它，用户多半是搞错了顺序，直接禁用比弹提示更清楚
+    setEnabled("job2.topology.dangling", !busy && hasStats);
+    setEnabled("job2.topology.isolated", !busy && hasStats);
+    setEnabled("job2.topology.duplicate", !busy && hasStats);
     // 规划中的功能始终可点（需求：按钮先摆出来，点击查看规划说明），
     // 因此这里不把 busy 状态传播给它们。
 }
@@ -1063,7 +1279,8 @@ void MainWindow::resetLayout()
 {
     // 面板：先全部摘下来，再按默认位置重新安放
     const QList<QDockWidget *> docks = { m_layersDock, m_overviewDock, m_tagsDock,
-                                          m_propertiesDock, m_eventDock, m_roadmapDock };
+                                          m_topologyDock, m_propertiesDock, m_eventDock,
+                                          m_roadmapDock };
     for (QDockWidget *dock : docks) {
         dock->setFloating(false);
         removeDockWidget(dock);
@@ -1072,7 +1289,8 @@ void MainWindow::resetLayout()
     addDockWidget(Qt::LeftDockWidgetArea, m_layersDock);
     addDockWidget(Qt::RightDockWidgetArea, m_overviewDock);
     tabifyDockWidget(m_overviewDock, m_tagsDock);
-    tabifyDockWidget(m_tagsDock, m_propertiesDock);
+    tabifyDockWidget(m_tagsDock, m_topologyDock);
+    tabifyDockWidget(m_topologyDock, m_propertiesDock);
     tabifyDockWidget(m_propertiesDock, m_eventDock);
     tabifyDockWidget(m_eventDock, m_roadmapDock);
     m_overviewDock->raise();
@@ -1166,7 +1384,9 @@ void MainWindow::showEvent(QShowEvent *event)
 void MainWindow::applyDefaultDockSizes()
 {
     resizeDocks({ m_layersDock }, { 268 }, Qt::Horizontal);
-    resizeDocks({ m_overviewDock }, { 430 }, Qt::Horizontal);
+    // 430 是「希望值」，但在 1280×800 逻辑分辨率上它会让右侧停靠区溢出窗口
+    // 右缘（末列被裁掉）；380 是这块屏幕上能完整显示的宽度。
+    resizeDocks({ m_overviewDock }, { 380 }, Qt::Horizontal);
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)

@@ -38,6 +38,7 @@
 | 10 万节点解析 | < 5 s | GUI 1.34 s ／ CLI 1.67 s（峰值内存 43.6 MB） |
 | 省级 PBF（901 万节点）解析 | 可完成、内存不失控 | Debug 14.3 s ／ Release 4.5 s；峰值约 1.3–1.4 GB |
 | 省级数据 JSON 导出 | 不 OOM | 流式写：峰值 1.39 GB（修复前 DOM 版 8.44 GB） |
+| 省级数据拓扑检查（作业2） | 可完成、内存不失控 | 解析 + 三项检查 52.7 s、整轮 67.3 s、峰值 2.66 GB（Debug，含完整要素解析） |
 
 ---
 
@@ -58,14 +59,15 @@
 │  parser/ 解析器：OsmParser 接口 + XML + PBF                │
 │  io/     中间格式 .osmx 读写 + 流式 JSON 导出               │
 │  stats/  统计：元素计数、标签分布                            │
+│  qa/     质检：拓扑检查（悬挂边 / 孤立节点 / 重复节点）        │
 └──────────────────────────────────────────────────────────┘
 ```
 
 核心原则：**全部业务逻辑沉淀在 `osm_core` 静态库中，GUI 与 CLI 只是薄前端。** 由此获得三个好处：
 
-1. GUI 与 CLI 行为天然一致（同一份解析/写出/统计代码），CLI 可以直接用于脚本化回归测试；
+1. GUI 与 CLI 行为天然一致（同一份解析/写出/统计/质检代码），CLI 可以直接用于脚本化回归测试；
 2. `osm_core` 只依赖 QtCore，可被无界面环境（测试、批处理）复用；
-3. 后续子系统（清洗/质检/转换）按同样方式扩展进核心库，前端零改动。
+3. 后续子系统（清洗/坐标转换/标准化导出）按同样方式扩展进核心库，前端零改动——质检子系统（`src/core/qa/`，作业2）就是这么落地的，它的 CSV 写出同时被 CLI 与 GUI 复用，两边输出逐字节一致。
 
 ### 2.2 目录结构（逐目录说明）
 
@@ -82,13 +84,14 @@ osm_workbench/
 │   │   ├── parser/                解析器接口与实现
 │   │   │   └── pbf/               PBF 二进制解析（手写 protobuf + zlib）
 │   │   ├── io/                    中间格式：.osmx 读写 + JSON 流式导出
-│   │   └── stats/                 统计计算
+│   │   ├── stats/                 统计计算
+│   │   └── qa/                    质检：拓扑检查 + 问题清单 CSV 写出
 │   ├── app/                       GUI 程序 osm_workbench
 │   │   ├── ui/                    Widgets 界面：主窗口/主题/功能目录/停靠面板/自绘控件
-│   │   └── parseworker · exportworker · tagcountmodel    控制器与后台工作线程
+│   │   └── parseworker · exportworker · topologyworker · tagcountmodel   控制器与后台工作线程
 │   └── cli/                       命令行程序 osm_cli
 ├── tests/                         Qt Test 单元测试 + CTest 集成测试
-├── data/sample/                   随仓库提交的小型样例（sample.osm，979 B）
+├── data/sample/                   随仓库提交的小型样例（sample.osm、topology_sample.osm）
 └── resources/                     翻译源文件（osm_workbench_zh_CN.ts）
 ```
 
@@ -101,11 +104,12 @@ osm_workbench/
 | `src/core/parser/pbf/` | PBF 专用：protobuf wire 解码、zlib 解压、delta 解码 |
 | `src/core/io/` | `.osmx` 二进制格式读写（QDataStream）与 JSON 调试导出（流式） |
 | `src/core/stats/` | 从 `OsmData` 计算 `OsmStats`（计数 + 标签分布排序） |
+| `src/core/qa/` | 质检：在 `OsmData` 上做拓扑检查，产出 `TopologyReport` 并写出 CSV 清单 |
 | `src/app/` | GUI：C++ 控制器/工作线程 + QtWidgets 界面（`ui/` 子目录） |
-| `src/cli/` | 命令行入口，参数解析与统计打印 |
-| `tests/` | 5 个 Qt Test 程序 + 1 个 CLI 冒烟测试 |
-| `data/sample/` | 覆盖 node/way/relation/标签/边界的迷你样例，供测试与演示 |
-| `resources/` | 国际化 `.ts` 源（界面文本全部走 `tr()`；因源字符串本身即中文，364 条均标记为未翻译，运行时回退到源串） |
+| `src/cli/` | 命令行入口，参数解析与统计/质检打印 |
+| `tests/` | 6 个 Qt Test 程序 + 2 个 CLI 冒烟测试 |
+| `data/sample/` | 覆盖 node/way/relation/标签/边界的迷你样例，外加故意构造的拓扑样例，供测试与演示 |
+| `resources/` | 国际化 `.ts` 源（界面文本全部走 `tr()`；因源字符串本身即中文，428 条均标记为未翻译，运行时回退到源串） |
 
 ### 2.3 数据流
 
@@ -115,11 +119,13 @@ osm_workbench/
 .pbf(二进制)┘                                      │
                                                    ├─ OsmBinaryWriter ──▶ .osmx（中间格式，二进制）
                                                    ├─ OsmJsonExporter ──▶ .json（调试，流式文本）
-                                                   └─ computeStats() ───▶ OsmStats ──▶ GUI 展示 / CLI 打印
+                                                   ├─ computeStats() ───▶ OsmStats ──▶ GUI 展示 / CLI 打印
+                                                   └─ checkTopology() ──▶ TopologyReport ─┬─▶ GUI 面板 + 画布标注
+                                                                                          └─ writeIssueCsv() ──▶ .csv
 .osmx ─── OsmBinaryReader ──▶ OsmData（不经过解析器）
 ```
 
-`OsmData` 是唯一的中枢：解析器只“产出”它，写出器/统计只“消费”它。`summaryOnly` 模式（见 3.3）是它唯一的行为开关，供 GUI 概览场景控制内存。
+`OsmData` 是唯一的中枢：解析器只“产出”它，写出器/统计/质检只“消费”它。`summaryOnly` 模式（见 3.3）是它唯一的行为开关，供 GUI 概览场景控制内存——质检**必须**拿到完整要素，遇到 `summaryOnly` 数据会直接报错返回（见 6.2）。
 
 ### 2.4 GUI 线程模型
 
@@ -134,6 +140,8 @@ osm_workbench/
 └────────────────────────┘               └───────────────────────────┘
                                           导出同理：ExportWorker::run()
                                           （全量解析 + QSaveFile 写出）
+                                          质检同理：TopologyWorker::run()
+                                          （全量解析 + qa::checkTopology）
 ```
 
 - 解析/导出全部在**后台线程**执行，GUI 不冻结，进度条实时更新，随时可取消；
@@ -147,8 +155,9 @@ osm_workbench/
 | `osm_core` | 静态库 | Qt6::Core、Qt6::ZlibPrivate | 全部核心逻辑 |
 | `osm_workbench` | 可执行（WIN32） | osm_core、Qt6::Widgets、psapi、dwmapi | 中文翻译 `osm_workbench_zh_CN.qm` 编译进资源（前缀 `/i18n`）；`dwmapi` 用于深色标题栏 |
 | `osm_cli` | 可执行 | osm_core、psapi | 控制台程序 |
-| `tst_*` 5 个 | 可执行 | osm_core、Qt6::Test | 单元测试 |
+| `tst_*` 6 个 | 可执行 | osm_core、Qt6::Test | 单元测试 |
 | `cli_stats_smoke` | CTest 用例 | — | 用样例数据跑 CLI 并匹配关键输出 |
+| `cli_topology_smoke` | CTest 用例 | — | 用拓扑样例跑 `--topology` 并匹配三类的计数行 |
 
 ---
 
@@ -323,7 +332,9 @@ type == "OSMHeader" → 跳过；type == "OSMData" → 解析为 PrimitiveBlock
 
 ---
 
-## 6. 统计层（`src/core/stats/`）
+## 6. 统计与质检层（`src/core/stats/`、`src/core/qa/`）
+
+### 6.1 统计层（`src/core/stats/`）
 
 | 类型/函数 | 作用 |
 |-----------|------|
@@ -332,6 +343,35 @@ type == "OSMHeader" → 跳过；type == "OSMData" → 解析为 PrimitiveBlock
 | `computeStats(const OsmData&)` | 普通模式：遍历三个容器统计元素数与标签键频次；`summaryOnly` 模式：直接读取解析期累计的汇总字段。最后按 **count 降序、同 count 按 key 升序** 排序——固定次序保证 CLI 输出、单测断言、界面展示三者一致且可复现 |
 
 复杂度：O(n) 遍历 + O(k log k) 排序（k 为不同标签键数，远小于 n）。
+
+### 6.2 质检层（`src/core/qa/`，作业2 新增）
+
+**定位**：核心库的第四个模块，与 `stats/` 平级——同样只“消费” `OsmData`、只依赖 QtCore，因此 CLI 与 GUI 用的是同一份算法与同一份 CSV 写出实现。
+
+| 类型/函数 | 作用 |
+|-----------|------|
+| `IssueType` | `DanglingEdge` / `IsolatedNode` / `DuplicateNode` 三类问题 |
+| `TopologyIssue` | 单条问题：类型、主要素 id、关联 id 列表、报告坐标、人读说明、`confirmed`（仅悬挂边用） |
+| `TopologyOptions` | 三项开关、重复节点阈值 `0.5 m`、悬挂边邻域半径 `15 m`、明细上限 `20000` |
+| `TopologyReport` | 三类问题的明细 + **全量计数**（明细截断时计数仍真实）+ 扫描要素数 + 耗时 + `truncated` + `error` |
+| `checkTopology(data, options, progress, cancel)` | 三段式进度回调、原子标志取消 |
+| `writeIssueCsv(report, QIODevice&)` | UTF-8 BOM 的 CSV 清单，CLI 与面板「导出清单…」共用 |
+
+**三个算法的口径与复杂度**：
+
+| 检查 | 口径 | 复杂度 |
+|------|------|--------|
+| 悬挂边 | 统计每个节点被路径引用的次数（反向索引），度为 1 的端点即悬挂端点；排除闭合路径与不足 2 节点的路径；**按路径出一条**（两端都悬也只记一条） | O(总节点引用数)，一次遍历 |
+| 悬挂边·二级判定 | 悬挂端点半径 15 m 内存在**其他道路**的线段 → 确认断链；否则待确认（合法尽头路）。邻域查询走「按半径分格 + 3×3 邻格」的网格索引 | 朴素实现是「端点 × 全量线段」的 O(n²)，网格索引后为 O(端点数) |
+| 孤立节点 | 既不被任何路径引用、也不被任何关系的 `member type=node` 引用，且自身无标签。**比作业文档口径严格一处**：把关系引用也算进去，否则被 `route`/`boundary` 引用的节点会被误报 | O(路径节点引用数 + 节点数) |
+| 重复节点 | 坐标量化到 1e-6°（约 0.1 m）分格（**用 `floor` 量化**，负坐标下 `int()` 截断会算错格），同格 + 8 邻格内做精确距离比较，再用**并查集**把近似关系聚合成组（保证 A≈B、B≈C 时三者同组） | 近似 O(n) |
+
+**两条硬约束**：
+
+1. **`summaryOnly` 数据直接拒绝**：GUI 常驻的内存模型只计数不含几何，若放行会静默返回「零问题」。函数开头即检查并置 `error` 返回，GUI 侧的 `TopologyWorker` 再强制 `summaryOnly = false` 全量解析一次，双保险。
+2. **计数全量、明细截断**：`maxIssuesPerType` 只限制清单里存多少条明细，四个计数变量无条件累加。省级数据上这个差别很关键——湖北 PBF 实测 78652 处问题，而清单上限 20000。
+
+**真实数据实测**（湖北 PBF，55.7 MB，Debug 构建）：解析 + 三项检查 52.7 s、整轮 67.3 s、峰值内存 2.66 GB；悬挂边 75022 条（确认断链 28958）、孤立节点 10 个、重复节点 3620 组。完整分析见 [docs/reports/topology_hubei.md](../reports/topology_hubei.md)。
 
 ---
 
@@ -363,8 +403,12 @@ type == "OSMHeader" → 跳过；type == "OSMData" → 解析为 PrimitiveBlock
 | | `parse()` | 创建 `ParseWorker` + `QThread`，接线信号后启动线程 |
 | | `cancel()` | 对两个 worker 置原子取消标志（跨线程直调安全） |
 | | `exportTo(QUrl)` | 创建 `ExportWorker` + 线程，启动全量导出 |
+| | `runTopology()` / `cancelTopology()` | 创建 `TopologyWorker` + 线程，后台全量解析并算完三项检查；已有缓存时**不重算**，只让界面切标签页 |
+| | `hasTopologyReport()` / `topologyReport()` / `topologySummaryText()` | 质检报告缓存与摘要文本（缓存随换文件/重新解析/清空失效） |
+| 信号 | `topologyFinished(double elapsedMs)` / `topologyFailed(QString)` | 驱动面板刷新、画布标注与事件日志 |
 | 槽 | `onProgress/onParseFinished/onParseFailed` | 解析收尾：拼装概览文本（5 项含内存）、填充标签 Top 20 模型、复位忙碌态 |
 | | `onExportProgress/onExportFinished/onExportFailed` | 导出收尾与线程回收 |
+| | `onTopologyFinished/onTopologyFailed` | 质检收尾与线程回收 |
 | 线程 | `finishThread()` / `finishExportThread()` | `quit()+wait()` 回收线程；worker 交由 `finished/failed → deleteLater()` **在其所属线程销毁**（修复过一版跨线程 delete 引发的隐患，见 11.3） |
 
 ### 7.3 `ParseWorker`（`parseworker.h/.cpp`）
@@ -387,6 +431,12 @@ type == "OSMHeader" → 跳过；type == "OSMData" → 解析为 PrimitiveBlock
 5. 取消统一归一化为“导出已取消”；成功发 `exportFinished(path, elapsedMs)`，`data` 随 `run()` 返回释放（GB 级内存归还系统）。
 
 **为什么导出要重新解析？** GUI 导入用 `summaryOnly`，内存恒定但模型不含几何要素；若让 GUI 常驻全量模型（省级约 1.4 GB），普通查看场景代价过高。因此采用“导出时重新全量解析”的方案（GUI 导出规范中的方案 A）：用一次可等待的计算时间换取常驻内存恒定，Release 版这次解析约 4.5 秒。
+
+### 7.4.1 `TopologyWorker`（`topologyworker.h/.cpp`，作业2）
+
+与 `ExportWorker` 同构（`QObject` + `run()`/`cancel()` 槽 + `std::atomic_bool`），差别只在“产出物”：打开文件 → 按扩展名选 reader/parser（与 CLI、导出同一套判定）→ **强制 `summaryOnly = false`** → `qa::checkTopology(...)`，把 `TopologyReport` 发回主线程，`OsmData` 随 `run()` 返回即释放。
+
+**为什么点一条命令要把三项都算完？** GUI 为省内存平时只解析汇总数据，所以任一检查都必须完整解析一遍源文件；既然这一遍的代价已经付了（省级 14 s + 1.4 GB），顺手把三项都算完并缓存到“文件被切换”为止最划算。于是三个菜单命令退化成三个入口：有缓存就切面板的标签页（不闪进度条、不重解析），没缓存才起 worker。报告缓存放在 `AppController`，换文件、重新解析、清空时集中失效——否则会拿旧文件的问题点去标新文件。
 
 ### 7.5 `TagCountModel`
 
@@ -417,14 +467,21 @@ src/app/ui/
     ├── propertiesdock.{h,cpp}      解析信息（文件名/路径/格式/大小/计数/耗时/内存/范围）
     ├── eventlogdock.{h,cpp}        事件日志（+ eventlogmodel）
     ├── layersdock.{h,cpp}          图层（可勾选，左停靠）
+    ├── topologydock.{h,cpp}        拓扑检查结果面板（+ topologyissuemodel）
     └── roadmapdock.{h,cpp}         功能路线图（三列表格，默认隐藏）
 ```
 
-**布局**：左停靠 = 图层；右停靠 = 概览/标签分布/解析信息/事件日志/功能路线图（`tabifyDockWidget` 堆叠，首项置顶）；中央 = 地图画布；另有文件、视图、绘制三条工具栏。仿 merkaartor：绘制工具栏竖排在左侧，用 `ToolButtonTextUnderIcon`。
+**布局**：左停靠 = 图层；右停靠 = 概览/标签分布/解析信息/事件日志/拓扑检查/功能路线图（`tabifyDockWidget` 堆叠，首项置顶）；中央 = 地图画布；另有文件、视图、绘制三条工具栏。仿 merkaartor：绘制工具栏竖排在左侧，用 `ToolButtonTextUnderIcon`。
+
+**质检结果面板**（`topologydock` + `topologyissuemodel`）：`QStackedWidget` 切空态/内容态；内容 = 摘要行（三类计数 + 扫描要素数 + 耗时 + 截断提示）+ 三个标签页表格 + 「导出清单…」。模型是 `QAbstractTableModel`，工具提示与「待确认」的弱化前景色走 `ToolTipRole`/`ForegroundRole`（不写自定义委托，视图重绘即随主题取色）。双击某行发 `issueActivated(lon, lat, label)` → 主窗口转给画布定位。
+
+> 列宽全部定量分配（id 56、坐标 84、末列吃剩余宽度），不留 `ResizeToContents` 的列。右侧六个面板堆叠的标签页份额本来就窄（约 340 逻辑像素），`ResizeToContents` 一旦按「10, 11, 12」这类 id 列表或「114.320000」这类坐标撑宽，被挤出可视区的恰好是每类问题最该看的那一列；反过来，末列只有约 6 个汉字宽，所以判定词用「确认 / 疑似」两字短词，完整语义挂表头 tooltip。这两条约束是同一枚硬币的两面，改列宽策略时要一起考虑。
 
 **状态栏**：自绘状态圆点（绿/黄/红，忙碌时带光晕）+ 状态文本 + 进度条 + 右端当前文件名（等宽、中间省略）。
 
 **地图画布的三态**（`mapcanvaswidget`）：`m_hasData` 与 `m_hasBounds` 是两个独立标志，因此有三种状态——未加载数据 / 已加载但无范围 / 已加载且有范围。前两者不能合并：范围仍然可能取不到（文件里一个节点都没有、或后续只加载了不含节点的数据），若把「已加载无范围」也画成「尚未加载数据」，用户会以为解析失败。无范围态会列出已解析的要素计数，证明数据确实读进来了。
+
+**画布上的问题点标注**（作业2）：`setIssueMarkers(QVector<IssueMarker>)` 接收问题点（经纬度 + 类型 + 是否确认），在 `paintEvent` 里于网格之后按 `toPixel()` 换算绘制，颜色按类型取自主题（确认悬挂边=红、待确认=橙、孤立节点=蓝、重复节点=紫）。画布本身仍是无几何渲染的占位实现，标注是它第一次承载真实数据。
 
 **持久化**：`QSettings` 存 `saveGeometry`/`saveState`（带版本号）、主题模式、最近文件列表。**每个停靠面板与工具栏都必须有唯一 `objectName`**，否则 `saveState`/`restoreState` 静默失效。「视图 → 重置布局」清空布局项并还原默认停靠宽度。
 
@@ -448,7 +505,7 @@ Qt 官方翻译包（`qtbase_zh_CN.qm`）并非每个 Qt 安装都附带（本�
 
 ### 7.7 ★ 功能目录：单一数据源驱动全部界面
 
-第 2～4 次作业的功能尚未实现，但要求「按钮先摆出来」。做法是把功能清单抽成一份静态数据：
+第 2～4 次作业的功能要求「按钮先摆出来」，做法是把功能清单抽成一份静态数据（作业2 的拓扑检查三条已由 `Planned` 翻成 `Implemented`，但目录机制不变）：
 
 ```cpp
 struct FeatureSpec {
@@ -491,6 +548,7 @@ void MainWindow::triggerFeature(const QString &id) {
 - **计划项永远可点**（需求要求），工具提示前缀 `[计划 · 作业N]`，`enabled` 不受 `ctrl->busy` 影响；
 - **导出的两条入口共用一个槽**：工具栏的「导出…」是 `file.export.choose`（`menuPath` 为空 = 只进工具栏），点击时以空 format 调 `actExport()`——保存对话框里同时列出 OSMX 与 JSON，格式由用户在对话框里挑；菜单里的「导出为 OSMX…」「导出为 JSON…」则带上 format 直接指定，少一次选择。不论哪条路，最终写哪种格式都以**输出文件后缀**为准（用户敲的后缀 > 对话框选中的过滤器 > 默认后缀），与 `ExportWorker` 按后缀分派的口径一致；
 - **扩展方式**：新增功能 = 往表里加一条 + 改 `status` + 在 `registerHandlers()` 加一行，菜单/工具栏/路线图/对话框自动跟上，界面代码不用动。
+- **一次实战验证**（作业2）：拓扑检查落地时只改了三条 `FeatureSpec` 的 `status`/`algorithm`/`dependencies`，再在 `registerHandlers()` 里加三行 `actTopology("dangling"|"isolated"|"duplicate")`。菜单里的规划对话框（点开变执行）、路线图面板的状态列、「未实现」提示语全部自动跟随，界面布局代码一行没动。若只改 `status` 而忘了登记处理器，`triggerFeature()` 会 `qWarning` 把问题喊出来。
 
 `RoadmapDock` 用三列表格（功能/状态/依赖模块）按作业分组列出全部条目，双击弹同一个 `PlannedFeatureDialog`——证明单一数据源可多视图复用。
 
@@ -518,14 +576,15 @@ void MainWindow::triggerFeature(const QString &id) {
 
 | 项 | 说明 |
 |----|------|
-| 用法 | `osm_cli <input.osm|input.pbf|input.osmx> [-o out.osmx] [--json out.json] [--stats]` |
-| 参数 | `QCommandLineParser`；`-o/--output` 写 .osmx；`--json` 写 JSON；`--stats` 打印统计 |
+| 用法 | `osm_cli <input.osm|input.pbf|input.osmx> [-o out.osmx] [--json out.json] [--stats] [--topology] [--topology-csv out.csv]` |
+| 参数 | `QCommandLineParser`；`-o/--output` 写 .osmx；`--json` 写 JSON；`--stats` 打印统计；`--topology` 拓扑检查；`--topology-csv` 写问题清单 |
 | 控制台 | Windows 下先 `SetConsoleOutputCP(CP_UTF8)`，避免中文乱码 |
 | 统计输出 | 节点数/路径数/关系数、标签分布 Top 20、`处理耗时`（**仅解析段**，写文件不计入）、`峰值内存`（`PROCESS_MEMORY_COUNTERS::PeakWorkingSetSize`） |
+| 质检输出 | 三类问题计数（含确认/待确认拆分）、每类前 30 条明细、扫描要素数、检查耗时、截断提示，格式对齐 `printStats`（同一份 `QTextStream &out` + 中文标签） |
 | 退出码 | 0 成功 / 1 处理错误 / 2 参数错误 |
-| 写出 | 与 GUI 相同：`QSaveFile` 原子写，`.osmx` 用 `OsmBinaryWriter`、`.json` 用流式 `OsmJsonExporter` |
+| 写出 | 与 GUI 相同：`QSaveFile` 原子写，`.osmx` 用 `OsmBinaryWriter`、`.json` 用流式 `OsmJsonExporter`；CSV 清单由 `qa::writeIssueCsv` 直写 `QFile`（无中间态，失败即报错） |
 
-CLI 是回归测试的天然载体：`cli_stats_smoke` 用样例数据检查关键统计输出；性能压测也直接跑 CLI（见第 11、13 章）。
+CLI 是回归测试的天然载体：`cli_stats_smoke` 用样例数据检查关键统计输出、`cli_topology_smoke` 检查拓扑检查的三类计数行；性能压测也直接跑 CLI（见第 11、13 章）。
 
 ---
 
@@ -538,7 +597,9 @@ CLI 是回归测试的天然载体：`cli_stats_smoke` 用样例数据检查关�
 | `tst_io` | .osmx 往返无损、空数据往返、坏 magic/坏版本拒绝、汇总模式读取（只计数与标签频次、不保留要素）、读取进度必达 100%、读取取消、JSON 含全部元素（按 id 查找，不依赖 QHash 迭代顺序）、JSON 进度必达 100%、JSON 取消生效 |
 | `tst_stats` | 计数、空数据零值、按 count 降序、同 count 按 key 升序、**summaryOnly 与全量模式统计结果等价** |
 | `tst_exportworker` | osm→osmx / osm→json / osmx→osmx / osmx→json 往返、源缺失报错、输出目录不存在报错、取消文案、导出进度必达 100（CMake 注入 `SAMPLE_OSM_PATH`） |
+| `tst_topology` | 三类检查各自的正例/反例、闭合路径与单节点路径不算悬挂、**附近有路判确认/附近无路判待确认**、重复节点的阈值边界与**链式聚合**（A≈B≈C 同组）、`summaryOnly` 被拒、取消、进度三段必达 100 |
 | `cli_stats_smoke`（CTest） | 跑真实 CLI 并正则匹配 “节点数: 4;路径数: 1;关系数: 1;highway: 3” |
+| `cli_topology_smoke`（CTest） | 用 `topology_sample.osm` 跑 `--topology`，匹配“悬挂边 2（其中确认断链 1）”等三行计数 |
 
 流程上采用测试先行：每个功能先写失败测试，再实现到通过；测试同时充当接口契约的执行文档。测试环境注意点：本机 Qt Test 无控制台输出时可用 `-o 结果文件,txt` 查看结果。
 
@@ -557,6 +618,9 @@ CLI 是回归测试的天然载体：`cli_stats_smoke` 用样例数据检查关�
 | `QSaveFile` 原子写 | 大文件写出时间长、可能取消/失败 | 失败/取消绝不留半截文件 |
 | 原子取消标志（非跨线程信号） | 工作线程运行期事件循环未启动 | 取消即时、无死锁、无生命周期依赖 |
 | 流式 JSON（无 DOM、紧凑） | 8.4 GB 峰值会拖垮机器 | 峰值 1.39 GB、文件缩小 60% |
+| 质检必须完整数据，`summaryOnly` 直接拒绝 | 放行会静默返回“零问题”，比报错更危险 | 错误可预期、可测试；GUI 侧再强制全量解析双保险 |
+| 质检一次解析算完三项并缓存 | 三个命令各自解析 = 三倍 IO 与内存峰值 | 切换检查项不再闪进度条，代价只是首次多算两项 |
+| 问题按“路径/组”聚合上报，而不是逐端点/逐节点 | 同一问题重复计数会让报告自相矛盾 | 四项计数口径一致；重复节点组数与节点数分开给 |
 
 ---
 
@@ -632,6 +696,16 @@ CLI 是回归测试的天然载体：`cli_stats_smoke` 用样例数据检查关�
 
 结论：**发布/日常使用应使用 Release 构建**；解析 CPU 密集部分约 3 倍差距，文本序列化（逐字节转义拼接）在无优化下差距更大。同一份导出的产物字节完全一致（767,421,295 B / 407,085,841 B），排除功能差异。
 
+### 11.10 作业2 第一条：拓扑检查落地（2026-10-14）
+
+从「功能目录里三条 `Planned`」到「可用的质检模块 + CLI + 界面」的完整过程，也是本架构第一次按预期方式向外扩展：
+
+1. **核心算法**（`src/core/qa/topologycheck.{h,cpp}`）：三项检查各自一次遍历，网格索引 + 并查集保证近似线性；`summaryOnly` 数据直接拒绝。
+2. **CLI 先跑通**：`--topology` / `--topology-csv`。先在故意构造的 `topology_sample.osm` 上核对确切数字，再上湖北 PBF——这一步暴露出「明细量级远超预期」（7.5 万条悬挂边），于是把上限定成 20000 并**把全量计数与明细彻底分开**，否则报告里的数字会跟着清单长度走。
+3. **后台线程 + 缓存**：`TopologyWorker` 与 `ExportWorker` 同构；`AppController` 缓存报告，三个菜单命令退化成「切标签页」。
+4. **界面**：面板三标签页 + 画布问题点标注 + 事件日志 + 目录翻状态。列宽与文字长度在约 340 逻辑像素的停靠宽度里反复调（六个面板共享同一块停靠区，区域最小宽度取各面板最大值，抬高一个等于抬高全体），最终定成「定宽 id/坐标列 + 末列吃剩余宽度 + 短判定词 + 表头 tooltip」。
+5. **验证**：`tst_topology` 14 个用例 + `cli_topology_smoke`；界面用 UI Automation 驱动鼠标点击菜单并读取控件矩形，逐项核对三个标签页、画布定位、CSV 导出（Excel 打开中文不乱码）。
+
 ---
 
 ## 12. 内存管理与防泄漏
@@ -691,15 +765,27 @@ CLI 是回归测试的天然载体：`cli_stats_smoke` 用样例数据检查关�
 | 合成数据 | 10 万节点 / 0.5 万路径 / 8.3 MB | Debug | GUI 1.34 s ／ CLI 1.67 s | 43.6 MB |
 | 湖北 PBF | 901 万节点 / 58.8 万路径 / 55.7 MB | Debug | 14.3 s | ≈1.39 GB |
 | 湖北 PBF | 同上 | Release | **4.5 s** | ≈1.33 GB |
+| 湖北 PBF + 拓扑检查 | 901 万节点 / 58.9 万路径 / 5.2 千关系 | Debug | 解析 + 三项检查 52.7 s（整轮含写 CSV 67.3 s） | 2.66 GB |
 
-按节点量线性外推，Release 版 10 万节点约 0.05 s 量级；指标有充足余量。
+按节点量线性外推，Release 版 10 万节点约 0.05 s 量级；指标有充足余量。拓扑检查比纯解析多出的约 38 s 主要花在 7.5 万个悬挂端点的邻域查询与 3620 组重复节点的并查集聚合上（Debug 构建）。
+
+### 13.1.1 作业2 质检的时间/内存去向
+
+| 阶段 | 说明 |
+|------|------|
+| 解析（全量） | ≈14 s / ≈1.4 GB，与 CLI 既有压测一致 |
+| 悬挂边 | 一次遍历建「节点 → 引用次数」反向索引；随后 7.5 万个悬挂端点各查一次 3×3 邻格 |
+| 孤立节点 | 一次遍历 902 万节点 |
+| 重复节点 | 一次遍历建网格 + 并查集聚合，3620 组 |
+| 峰值 2.66 GB | 比纯解析高约 1.2 GB：反向索引 + 线段网格 + 问题清单同时驻留；`segments`/`segmentGrid` 在悬挂边阶段结束即 `clear()+squeeze()`，避免与重复节点的分桶叠加峰值 |
 
 ### 13.2 复杂度分析（为什么能做到）
 
 - **解析 O(n)**：XML 为单遍字符流扫描；PBF 为按块解压 + packed/delta 解码，每元素常数次操作；入库 QHash 均摊 O(1)；
 - **统计 O(n)**：三容器各遍历一次；排序 O(k log k)，k 为标签键数（≪ n）；
 - **写出 O(n)**：`.osmx` 顺序流式；JSON 为常量缓冲流式，单遍完成；
-- **内存 O(模型)**：无 DOM、无中间副本；JSON 路径不复制字符串树；GUI 路径进一步降为 O(标签键数)。
+- **内存 O(模型)**：无 DOM、无中间副本；JSON 路径不复制字符串树；GUI 路径进一步降为 O(标签键数)；
+- **质检 O(n)～O(n log n)**：三类检查各为一次遍历；唯一的性能敏感点是悬挂边的邻域查询，走网格分桶后为 O(端点数)，朴素实现会退化为 O(端点数 × 线段数)（见 6.2）。
 
 ### 13.3 优化手段与收益汇总
 
@@ -713,6 +799,9 @@ CLI 是回归测试的天然载体：`cli_stats_smoke` 用样例数据检查关�
 | 取消原子标志 | 取消即时生效，解析/写出两条路径一致 |
 | Release 构建 | 解析 3.2×、JSON 导出 8.4× 提速（10-10 量化） |
 | `QSaveFile` 原子写 | 大文件失败/取消不留半截产物 |
+| 悬挂边邻域查询用网格分桶（3×3 邻格） | 复杂度从 O(端点 × 线段) 降到 O(端点)；湖北 7.5 万端点在 Debug 下秒级完成，朴素实现不可行 |
+| 重复节点用 `floor` 量化 + 8 邻格 + 并查集 | 既不漏报边界点，也不把链式重复拆成多组；近似 O(n) |
+| 质检「计数全量 + 明细截断」 | 省级 78652 处问题只留 20000 条明细，内存与 CSV 体积可控，而报告里的计数仍然真实 |
 
 ---
 
@@ -720,7 +809,8 @@ CLI 是回归测试的天然载体：`cli_stats_smoke` 用样例数据检查关�
 
 | 方向 | 说明 |
 |------|------|
-| 清洗 / 质检 / 坐标转换 / 标准化导出 | 按约定目录（`core/cleaner`、`core/qa`、`core/geo`、`core/exporter`）扩展，复用 `OsmData` 与解析接口 |
+| 清洗 / 坐标转换 / 标准化导出 | 按约定目录（`core/cleaner`、`core/geo`、`core/exporter`）扩展，复用 `OsmData` 与解析接口（`core/qa` 已在作业2 落地） |
+| 质检的后续项 | 交互式修复（删除重复节点、吸附悬挂端点）、更多检查（自相交、重复元素）、阈值可在界面上调 |
 | 紧凑存储（SoA） | 坐标/ID 分离数组，进一步降低全量模式内存；适用于 1 亿节点级 |
 | 索引延迟构建 | 解析先落 `.osmx`，按需加载/索引 |
 | 数据质量仪表盘 | GUI 增加独立 view 与图表（当前 Top 20 条形图为轻量实现） |
@@ -741,6 +831,10 @@ ctest --test-dir build --output-on-failure
 
 # CLI 自检（样例）
 build/osm_cli data/sample/sample.osm --stats
+# 质检自检（样例：期望悬挂边 2 / 孤立节点 1 / 重复节点 1 组）
+build/osm_cli data/sample/topology_sample.osm --topology
 # 性能压测（省级 PBF）
 build-release/Release/osm_cli <file.pbf> -o out.osmx --stats
+# 省级质检（同时导出 CSV 清单）
+build-release/Release/osm_cli <file.pbf> --topology --topology-csv docs/reports/topology_hubei.csv
 ```
