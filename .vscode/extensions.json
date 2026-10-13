@@ -1,0 +1,8 @@
+{
+  "recommendations": [
+    // 读 CMakePresets.json、管配置/构建/调试目标
+    "ms-vscode.cmake-tools",
+    // IntelliSense 与 MSVC 调试器（cppvsdbg）
+    "ms-vscode.cpptools"
+  ]
+}

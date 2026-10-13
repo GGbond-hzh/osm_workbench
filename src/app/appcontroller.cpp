@@ -3,13 +3,14 @@
 // 所属：src/app（osm_workbench 可执行目标）
 //
 // 作用：parse()/exportTo() 创建 worker + QThread 并接线信号；onParseFinished
-//       把统计拼装成概览文本与标签 Top20 模型；onParseFailed/onExportFailed
-//       转成界面提示；finishThread()/finishExportThread() 回收线程。
+//       把统计同时写入结构化字段（计数/耗时/内存/范围）与概览文本，并填充
+//       标签 Top20 模型；setFilePath/clearFile 会先失效旧统计；
+//       finishThread()/finishExportThread() 回收线程。
 // 思路：worker 一律经 finished/failed → deleteLater() 在所属线程销毁，
 //       QThread 用 quit()+wait() 回收，避免跨线程销毁 QObject；
 //       cancel() 直接置 worker 的原子标志（工作线程运行期事件循环未启动，
 //       不能依赖跨线程队列信号）。
-// 调用：QML 经 ctrl 属性调用；信号驱动 Main.qml 的界面更新。
+// 调用：MainWindow 持有本对象；信号驱动状态栏、停靠面板与事件日志刷新。
 // ============================================================================
 
 #include "appcontroller.h"
@@ -41,9 +42,60 @@ void AppController::setFilePath(const QString &path)
     if (m_filePath == path)
         return;
     m_filePath = path;
-    // 供 QML 大文件导出确认使用
     m_fileSizeBytes = QFileInfo(path).size();
+    // 换了文件，旧的统计数据即失效：先清空再通知，避免界面短暂显示上一个文件
+    // 的计数与范围。
+    resetStats();
     emit filePathChanged();
+    emit statsChanged();
+    emit boundsChanged();
+}
+
+void AppController::clearFile()
+{
+    if (m_busy)
+        return; // 解析/导出进行中，界面侧已禁用该动作，此处再防御一次
+    if (!m_filePath.isEmpty()) {
+        m_filePath.clear();
+        m_fileSizeBytes = 0;
+        emit filePathChanged();
+    }
+    resetStats();
+    m_progress = 0;
+    emit progressChanged();
+    emit statsChanged();
+    emit boundsChanged();
+}
+
+void AppController::resetStats()
+{
+    m_data.reset();
+    m_hasStats = false;
+    m_nodeCount = 0;
+    m_wayCount = 0;
+    m_relationCount = 0;
+    m_elapsedMs = 0.0;
+    m_peakMemoryBytes = -1;
+    m_bounds = osm::Bounds{};
+    m_statsText = tr("尚未解析数据");
+    m_tagModel->setRows({});
+}
+
+QString AppController::sourceFileName() const
+{
+    return m_filePath.isEmpty() ? QString() : QFileInfo(m_filePath).fileName();
+}
+
+QString AppController::sourceFormat() const
+{
+    const QString suffix = QFileInfo(m_filePath).suffix().toLower();
+    if (suffix == QLatin1String("pbf"))
+        return tr("OSM PBF（二进制）");
+    if (suffix == QLatin1String("osmx"))
+        return tr("OSMX（本工程二进制中间格式）");
+    if (suffix == QLatin1String("osm") || suffix == QLatin1String("xml"))
+        return tr("OSM XML");
+    return suffix.isEmpty() ? tr("未知") : suffix.toUpper();
 }
 
 void AppController::setFileUrl(const QUrl &url)
@@ -52,7 +104,7 @@ void AppController::setFileUrl(const QUrl &url)
     setFilePath(localPath);
 }
 
-QAbstractListModel *AppController::tagModel() const
+QAbstractItemModel *AppController::tagModel() const
 {
     return m_tagModel;
 }
@@ -185,6 +237,16 @@ void AppController::onParseFinished(std::shared_ptr<osm::OsmData> data, double e
     emit progressChanged();
 
     const osm::OsmStats stats = osm::computeStats(*m_data);
+
+    // 结构化统计：界面控件直接取值，不解析下面这段本地化文本
+    m_hasStats = true;
+    m_nodeCount = stats.nodeCount;
+    m_wayCount = stats.wayCount;
+    m_relationCount = stats.relationCount;
+    m_elapsedMs = elapsedMs;
+    m_peakMemoryBytes = peakMemoryBytes;
+    m_bounds = m_data->bounds;
+
     // 概览文本与原 UI 保持一致（5 项，含解析内存占用）
     QString statsText = tr("节点数: %1\n路径数: %2\n关系数: %3\n解析耗时: %4 ms")
                             .arg(stats.nodeCount)
@@ -206,6 +268,8 @@ void AppController::onParseFinished(std::shared_ptr<osm::OsmData> data, double e
         rows.append({ stats.tagKeyCounts[i].key, stats.tagKeyCounts[i].count });
     m_tagModel->setRows(rows);
 
+    // 范围信息供地图画布使用（PBF 源不产出 bounds，画布需走空态分支）
+    emit boundsChanged();
     emit parseFinished();
 }
 

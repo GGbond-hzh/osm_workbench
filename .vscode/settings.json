@@ -1,0 +1,32 @@
+{
+  // 让 CMake Tools 用 CMakePresets.json 里的预设，而不是自己去猜 Kits。
+  // 打开工作区后直接在状态栏选预设即可，无需手动填 Qt 路径或生成器。
+  "cmake.useCMakePresets": "always",
+  "cmake.configureOnOpen": true,
+  // 预设里开了 CMAKE_EXPORT_COMPILE_COMMANDS，这里把结果放到根目录给
+  // IntelliSense 用（.gitignore 已忽略）
+  "cmake.copyCompileCommands": "${workspaceFolder}/compile_commands.json",
+  // cpptools 的补全/跳转走 CMake Tools 提供的编译数据库
+  "C_Cpp.default.configurationProvider": "ms-vscode.cmake-tools",
+
+  // Qt 的 .ts 是 XML；.qm 是二进制，别当文本打开
+  "files.associations": {
+    "*.ts": "xml",
+    "*.qrc": "xml"
+  },
+  // 批处理文件存的是 GBK 而不是 UTF-8，见 README「构建与运行」：
+  // cmd.exe 按 OEM 代码页（本机 936）逐行读 .bat，UTF-8 的中文会变乱码、
+  // 还会吃掉紧随其后的字节。这里让 VS Code 也按 GBK 打开和保存，
+  // 否则默认以 UTF-8 打开会显示成乱码，一保存就把文件改坏。
+  "[bat]": {
+    "files.encoding": "gbk"
+  },
+  "files.exclude": {
+    "**/build": true
+  },
+  // 构建产物、Qt 生成物不参与搜索，免得搜出一堆 moc_*.cpp
+  "search.exclude": {
+    "**/build*/": true,
+    "compile_commands.json": true
+  }
+}

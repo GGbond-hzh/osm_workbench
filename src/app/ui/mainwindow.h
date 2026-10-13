@@ -1,0 +1,157 @@
+// ============================================================================
+// mainwindow.h —— 主窗口：仿 merkaartor 的桌面 GIS 布局
+// 所属：src/app/ui（osm_workbench 可执行目标）
+//
+// 作用：装配整个界面外壳——菜单栏、工具栏、停靠面板、中央地图画布、状态栏；
+//       把 AppController 的信号接到界面更新；承载全部功能动作的分发。
+// 思路：菜单/工具栏/路线图/规划对话框全部由 FeatureCatalog 驱动，主窗口只
+//       维护「id → QAction」与「id → 处理器」两张映射表：
+//         · 已实现的功能在 registerHandlers() 里注册一个 std::function；
+//         · 未实现的（规划中）功能点击后弹出 PlannedFeatureDialog。
+//       因此新增功能只需改功能目录 + 注册处理器，界面代码不用动。
+//       布局与主题经 QSettings 持久化；停靠面板/工具栏都设了唯一 objectName，
+//       这是 saveState/restoreState 生效的前提。
+// 调用：main.cpp 创建后 show()。
+// ============================================================================
+
+#pragma once
+
+#include <QHash>
+#include <QMainWindow>
+#include <QStringList>
+
+#include <functional>
+
+QT_BEGIN_NAMESPACE
+class QAction;
+class QDockWidget;
+class QLabel;
+class QMenu;
+class QProgressBar;
+class QToolBar;
+QT_END_NAMESPACE
+
+class AppController;
+
+namespace app {
+
+enum class EventKind;
+
+class EventLogDock;
+class LayersDock;
+class MapCanvasWidget;
+class OverviewDock;
+class PropertiesDock;
+class RoadmapDock;
+class TagDistributionDock;
+
+class MainWindow : public QMainWindow
+{
+    Q_OBJECT
+public:
+    explicit MainWindow(AppController *ctrl, QWidget *parent = nullptr);
+    ~MainWindow() override;
+
+    // 命令行/文件关联入口：把指定文件设为当前工作文件（不自动解析，
+    // 由用户按 F5 决定何时开始，避免双击大文件时程序一启动就卡住）
+    void openFileFromCommandLine(const QString &path);
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
+    void showEvent(QShowEvent *event) override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
+
+private slots:
+    // ---- 控制器信号 ----
+    void onBusyChanged();
+    void onProgressChanged();
+    void onFilePathChanged();
+    void onParseFinished();
+    void onParseFailed(const QString &message);
+    void onExportFinished(const QString &path, double elapsedMs);
+    void onExportFailed(const QString &message);
+    void onStatsChanged();
+    void onBoundsChanged();
+    void onThemeChanged();
+
+    // ---- 功能分发 ----
+    void triggerFeature(const QString &id);
+
+    void openRecentFile();
+    void resetLayout();
+    void toggleFullScreen();
+
+private:
+    // 构建阶段
+    void registerHandlers();
+    void buildActions();
+    void buildMenus();
+    void buildToolBars();
+    void buildDocks();
+    void buildStatusBar();
+    void connectController();
+    void refreshIcons();
+    void updateActionStates();
+    void updateWindowTitle();
+
+    // 已实现功能的处理器（在 registerHandlers() 中登记）
+    void actNewWorkspace();
+    void actOpenFile();
+    void actCloseFile();
+    void actParse();
+    void actCancel();
+    void actExport(const QString &format); // "osmx" | "json" | "auto"
+    void actToggleTheme();
+    void actZoomIn();
+    void actZoomOut();
+    void actZoomFit();
+    void actShowRoadmap();
+    void actShowManual();
+    void actShowShortcuts();
+    void actShowAbout();
+
+    // 辅助
+    void loadFile(const QString &path);
+    void addEvent(const QString &message, EventKind kind);
+    void setStatusText(const QString &text, const QString &colorName);
+    void addRecentFile(const QString &path);
+    void rebuildRecentMenu();
+    void readSettings();
+    void writeSettings();
+
+    AppController *m_ctrl = nullptr;
+
+    QHash<QString, QAction *> m_actions;                    // id -> 唯一 QAction
+    QHash<QString, std::function<void()>> m_handlers;       // id -> 已实现功能的处理器
+    QHash<QString, QToolBar *> m_toolbars;                  // 工具栏分组 -> 工具栏
+    QHash<QString, QMenu *> m_toolSubMenus;                 // 工具菜单的子菜单
+    QHash<QString, QDockWidget *> m_docks;                  // objectName -> 停靠面板
+
+    // 停靠面板
+    MapCanvasWidget *m_canvas = nullptr;
+    OverviewDock *m_overviewDock = nullptr;
+    TagDistributionDock *m_tagsDock = nullptr;
+    PropertiesDock *m_propertiesDock = nullptr;
+    EventLogDock *m_eventDock = nullptr;
+    LayersDock *m_layersDock = nullptr;
+    RoadmapDock *m_roadmapDock = nullptr;
+
+    // 状态栏
+    QWidget *m_statusDot = nullptr; // StatusDot，具体类型定义在 .cpp 内
+    QLabel *m_statusLabel = nullptr;
+    QProgressBar *m_progressBar = nullptr;
+    QLabel *m_fileLabel = nullptr;
+
+    QMenu *m_recentMenu = nullptr;
+    QStringList m_recentFiles;
+    static constexpr int kMaxRecentFiles = 8;
+
+    // 默认停靠宽度只在「首次显示且没有恢复过布局」时应用一次：
+    // resizeDocks() 在 show() 之前调用会被随后的窗口尺寸分配冲掉，
+    // 而在 show() 之后无条件调用又会覆盖用户保存的布局。
+    bool m_defaultDockSizesPending = true;
+    void applyDefaultDockSizes();
+};
+
+} // namespace app

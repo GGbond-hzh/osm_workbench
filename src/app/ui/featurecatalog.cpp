@@ -1,0 +1,502 @@
+// ============================================================================
+// featurecatalog.cpp —— 功能目录的全部条目
+// 所属：src/app/ui（osm_workbench 可执行目标）
+//
+// 作用：实现 FeatureCatalog::all()（一张 48 条目的静态表）、find()、byJob()
+//       与若干显示名转换。
+// 思路：用两个小助手——F() 填「界面相关字段」，D() 填「说明文档字段」——
+//       让每条记录保持 2~4 行的可读性。已实现条目集中在文件/视图/帮助，
+//       规划条目按三次作业分组，algorithm 字段写清打算用的算法，便于日后
+//       对照实现。
+// 调用：MainWindow 与各面板只读访问，不修改本表。
+// ============================================================================
+
+#include "featurecatalog.h"
+
+namespace {
+
+using app::FeatureJob;
+using app::FeatureSpec;
+using app::FeatureStatus;
+
+// F —— 界面相关字段（id/标题/菜单位置/快捷键/状态/归属/图标/工具栏分组/排序/工具栏短标签）
+FeatureSpec F(const QString &id, const QString &title, const QString &menuPath,
+              const FeatureStatus status, const FeatureJob job,
+              const QString &iconKey = {}, const QString &toolbarGroup = {}, int order = 0,
+              const QKeySequence &key = {}, const QString &toolbarText = {})
+{
+    FeatureSpec s;
+    s.id = id;
+    s.title = title;
+    s.menuPath = menuPath;
+    s.shortcut = key;
+    s.status = status;
+    s.job = job;
+    s.iconKey = iconKey;
+    s.toolbarGroup = toolbarGroup;
+    s.order = order;
+    s.toolbarText = toolbarText;
+    return s;
+}
+
+// D —— 说明文档字段（一句话说明 / 计划算法 / 预期输出 / 依赖模块）
+FeatureSpec D(FeatureSpec s, const QString &summary, const QString &algorithm = {},
+              const QString &expectedOutput = {}, const QStringList &deps = {})
+{
+    s.summary = summary;
+    s.algorithm = algorithm;
+    s.expectedOutput = expectedOutput;
+    s.dependencies = deps;
+    return s;
+}
+
+} // namespace
+
+namespace app {
+
+QVector<FeatureSpec> FeatureCatalog::buildAll()
+{
+    const auto Impl = FeatureStatus::Implemented;
+    const auto Plan = FeatureStatus::Planned;
+    const auto NoJob = FeatureJob::None;
+    const auto Editor = FeatureJob::Editor;
+    const auto J2 = FeatureJob::Job2CleanQa;
+    const auto J3 = FeatureJob::Job3GeoExport;
+    const auto J4 = FeatureJob::Job4Toolkit;
+
+    const QString kFile = tr("文件");
+    const QString kEdit = tr("编辑");
+    const QString kView = tr("视图");
+    const QString kTools = tr("工具");
+    const QString kHelp = tr("帮助");
+
+    const QString g2 = kTools + QLatin1Char('/') + tr("数据清洗与质检（作业2）");
+    const QString g3a = kTools + QLatin1Char('/') + tr("坐标与投影（作业3）");
+    const QString g3b = kTools + QLatin1Char('/') + tr("标准化与导出（作业3）");
+    const QString g4 = kTools + QLatin1Char('/') + tr("工具与效率（作业4）");
+
+    QVector<FeatureSpec> v;
+    v.reserve(56);
+    auto add = [&v](FeatureSpec s) { v.append(std::move(s)); };
+
+    // ------------------------------------------------------------------
+    // 文件
+    // ------------------------------------------------------------------
+    add(D(F(QStringLiteral("file.new"), tr("新建工作区"), kFile, Impl, NoJob,
+             QStringLiteral("new"), QStringLiteral("file"), 10, QKeySequence::New, tr("新建")),
+          tr("清空当前数据与统计，回到未加载任何文件的初始状态")));
+    add(D(F(QStringLiteral("file.open"), tr("打开 OSM 文件…"), kFile, Impl, NoJob,
+             QStringLiteral("open"), QStringLiteral("file"), 20, QKeySequence::Open, tr("打开…")),
+          tr("选择 .osm / .pbf / .osmx 文件作为当前工作文件，可拖放到窗口直接打开")));
+    add(D(F(QStringLiteral("file.parse"), tr("开始解析"), kFile, Impl, NoJob,
+             QStringLiteral("parse"), QStringLiteral("file"), 30, QKeySequence(Qt::Key_F5)),
+          tr("在后台线程解析当前文件并统计要素与标签分布，解析期间可取消")));
+    add(D(F(QStringLiteral("file.cancel"), tr("取消解析"), kFile, Impl, NoJob,
+             QStringLiteral("cancel"), QStringLiteral("file"), 40, QKeySequence(Qt::SHIFT | Qt::Key_F5)),
+          tr("请求中止正在进行的解析或导出，已解析的部分数据将被丢弃")));
+    add(D(F(QStringLiteral("file.close"), tr("关闭当前文件"), kFile, Impl, NoJob,
+             QStringLiteral("close"), {}, 50, QKeySequence::Close),
+          tr("关闭当前文件并清空统计与标签分布")));
+    // 工具栏上只有这一个「导出…」按钮：它弹出的保存对话框里同时列出两种格式，
+    // 由用户在对话框里挑。菜单里另有下面两条固定格式的条目——已经知道自己要哪种
+    // 格式时走菜单，可以少一次选择。
+    add(D(F(QStringLiteral("file.export.choose"), tr("导出…"), {}, Impl, NoJob,
+             QStringLiteral("export"), QStringLiteral("file"), 60, QKeySequence(), tr("导出…")),
+          tr("导出当前解析结果，在保存对话框中选择输出格式（OSMX 二进制中间格式 / JSON）")));
+    add(D(F(QStringLiteral("file.export.osmx"), tr("导出为 OSMX（二进制中间格式）…"), kFile, Impl, NoJob,
+             QStringLiteral("export"), {}, 61, QKeySequence()),
+          tr("把当前数据写成本工程的二进制中间格式 .osmx，含幻数、版本与要素数据")));
+    add(D(F(QStringLiteral("file.export.json"), tr("导出为 JSON…"), kFile, Impl, NoJob,
+             {}, {}, 70, QKeySequence(Qt::CTRL | Qt::Key_E)),
+          tr("把当前数据导出为 JSON，采用流式写出以控制大文件的内存峰值")));
+    add(D(F(QStringLiteral("file.export.normalized"), tr("标准化导航数据导出…"), kFile, Plan, J3,
+             QStringLiteral("export"), {}, 80),
+          tr("按标准化导航数据格式导出路网 / POI / 索引，供后续导航应用消费"),
+          tr("先写 .osmnav 中间格式（定长头 + 变长记录 + 偏移索引），再由各导出后端"
+             "读取该格式生成 GeoJSON / SQLite / 自定义文本。字段定义集中在 "
+             "src/core/format/navformat.h，保证「导出即所见」。"),
+          tr(".osmnav 文件 + 各格式导出产物"),
+          { QStringLiteral("src/core/format"), QStringLiteral("src/core/io") }));
+    add(D(F(QStringLiteral("file.quit"), tr("退出"), kFile, Impl, NoJob,
+             {}, {}, 90, QKeySequence::Quit),
+          tr("退出程序；若正在解析或导出，会先请求取消并等待线程回收")));
+
+    // ------------------------------------------------------------------
+    // 编辑（全部为规划项：课程作业未要求编辑能力，此处仿 merkaartor 预留）
+    // ------------------------------------------------------------------
+    add(D(F(QStringLiteral("edit.undo"), tr("撤销"), kEdit, Plan, Editor, {}, {}, 10,
+             QKeySequence::Undo),
+          tr("撤销上一步编辑操作"),
+          tr("基于命令模式（QUndoStack）实现：每个编辑动作封装为 QUndoCommand，"
+             "记录反向操作所需的最小数据，支持撤销/重做与连续同类操作的合并。"),
+          tr("可撤销/重做的编辑历史"), { QStringLiteral("src/core/edit") }));
+    add(D(F(QStringLiteral("edit.redo"), tr("重做"), kEdit, Plan, Editor, {}, {}, 20,
+             QKeySequence::Redo),
+          tr("重做被撤销的编辑操作"),
+          tr("与撤销共用 QUndoStack，无需额外算法。"),
+          tr("可撤销/重做的编辑历史"), { QStringLiteral("src/core/edit") }));
+    add(D(F(QStringLiteral("edit.delete"), tr("删除选中要素"), kEdit, Plan, Editor, {}, {}, 30,
+             QKeySequence::Delete),
+          tr("删除当前选中的节点 / 路径 / 关系"),
+          tr("删除时需级联清理引用：删除节点须从所有 ways 的 nodeIds 中移除并把"
+             "路径按断点拆分；删除路径须同步清理 relation 成员。级联影响范围先"
+             "预览确认再执行，全程入 QUndoStack。"),
+          tr("删除后的数据集与影响范围报告"), { QStringLiteral("src/core/edit") }));
+    add(D(F(QStringLiteral("edit.selectall"), tr("全选"), kEdit, Plan, Editor, {}, {}, 40,
+             QKeySequence::SelectAll),
+          tr("选中当前图层内的全部要素"),
+          tr("按当前图层过滤与查询条件生成选择集，选择集以要素 ID 集合表示，"
+             "与画布高亮联动。"),
+          tr("当前选择集"), { QStringLiteral("src/core/edit") }));
+    add(D(F(QStringLiteral("edit.find"), tr("查找要素…"), kEdit, Plan, Editor, {}, {}, 50,
+             QKeySequence::Find),
+          tr("按 ID 或标签键值查找要素"),
+          tr("支持两类查询：精确 ID 查询走 QHash 直取 O(1)；标签查询走倒排索引"
+             "（标签键 → 要素 ID 集合）再做交集运算。结果列表与画布联动居中高亮。"),
+          tr("查询结果列表 + 画布高亮"), { QStringLiteral("src/core/query") }));
+    add(D(F(QStringLiteral("edit.preferences"), tr("首选项…"), kEdit, Plan, J4, {}, {}, 60,
+             QKeySequence(Qt::CTRL | Qt::Key_Comma)),
+          tr("配置默认坐标系、主题、语言、自动化等全局偏好"),
+          tr("用 QSettings 分组持久化；界面用 QTabWidget 分页（通用 / 解析 / 导出 / "
+             "性能 / 编辑）。修改后立即生效并广播给各面板。"),
+          tr("保存在注册表/配置文件中的偏好设置"), { QStringLiteral("src/app/ui") }));
+
+    // ------------------------------------------------------------------
+    // 视图
+    // ------------------------------------------------------------------
+    add(D(F(QStringLiteral("view.theme.toggle"), tr("切换深色 / 浅色主题"), kView, Impl, NoJob,
+             QStringLiteral("theme"), QStringLiteral("view"), 10),
+          tr("在深色与浅色两套色板之间切换，选择会记忆到设置中")));
+    add(D(F(QStringLiteral("view.zoomin"), tr("放大"), kView, Impl, NoJob,
+             QStringLiteral("zoom-in"), QStringLiteral("view"), 20,
+             QKeySequence(Qt::CTRL | Qt::Key_Plus)),
+          tr("放大中央地图画布")));
+    add(D(F(QStringLiteral("view.zoomout"), tr("缩小"), kView, Impl, NoJob,
+             QStringLiteral("zoom-out"), QStringLiteral("view"), 30,
+             QKeySequence(Qt::CTRL | Qt::Key_Minus)),
+          tr("缩小中央地图画布")));
+    add(D(F(QStringLiteral("view.zoomfit"), tr("适应窗口"), kView, Impl, NoJob,
+             QStringLiteral("zoom-fit"), QStringLiteral("view"), 40,
+             QKeySequence(Qt::CTRL | Qt::Key_0)),
+          tr("让地图范围重新铺满画布")));
+    add(D(F(QStringLiteral("view.fullscreen"), tr("全屏"), kView, Impl, NoJob,
+             QStringLiteral("fullscreen"), {}, 50, QKeySequence(Qt::Key_F11)),
+          tr("切换主窗口全屏显示")));
+    add(D(F(QStringLiteral("view.resetlayout"), tr("重置界面布局"), kView, Impl, NoJob,
+             QStringLiteral("reset-layout"), QStringLiteral("view"), 60),
+          tr("把工具栏与停靠面板恢复到默认的位置与可见性")));
+
+    // ------------------------------------------------------------------
+    // 工具 / 数据清洗与质检（第2次作业）
+    // ------------------------------------------------------------------
+    add(D(F(QStringLiteral("job2.topology.dangling"), tr("悬挂边检测"), g2, Plan, J2,
+             QStringLiteral("road"), {}, 10),
+          tr("检测一端或两端未与其他道路连接的路径（断头路 / 误删残留）"),
+          tr("先建立「节点 → 被引用次数」反向索引（QHash<qint64,int>），度为 1 的"
+             "节点即悬挂端点；路径两端均为悬挂端点的整条路径判为疑似悬挂边。为"
+             "避免把合法的尽头路全部报出，叠加规则过滤：含 highway 标签且非 "
+             "motorway/trunk、周边给定半径内无其他道路的，降级为「待确认」。"),
+          tr("问题清单（路径 ID、悬挂端点、坐标、道路等级）+ 画布高亮"),
+          { QStringLiteral("src/core/qa"), QStringLiteral("osm::qa") }));
+    add(D(F(QStringLiteral("job2.topology.isolated"), tr("孤立节点检测"), g2, Plan, J2,
+             QStringLiteral("node"), {}, 20),
+          tr("检测不属于任何路径、且没有标签的游离节点"),
+          tr("遍历 ways 建立被引用节点集合（QSet<qint64>），再遍历 nodes，凡不在"
+             "集合中且标签为空的节点判为孤立节点。带标签的游离节点（如 "
+             "amenity=bench）视为合法 POI 予以排除，避免误报。"),
+          tr("孤立节点清单（ID + 坐标）与数量统计"),
+          { QStringLiteral("src/core/qa"), QStringLiteral("osm::qa") }));
+    add(D(F(QStringLiteral("job2.topology.duplicate"), tr("重复节点检测"), g2, Plan, J2,
+             QStringLiteral("node"), {}, 30),
+          tr("检测坐标高度重合但 ID 不同的重复节点"),
+          tr("直接两两比较是 O(n²)，改用空间分桶：把坐标量化到约 1e-6°（≈0.1 m）"
+             "的网格，以网格坐标为键放入 QHash，只在同一格及其 8 个邻格内做精确"
+             "距离比较，复杂度降到近似 O(n)。距离阈值可配置（默认 0.5 m），结果"
+             "按「组」聚合以便后续合并。"),
+          tr("重复节点分组清单 + 可一键合并"),
+          { QStringLiteral("src/core/qa"), QStringLiteral("osm::qa") }));
+    add(D(F(QStringLiteral("job2.attr.roadname"), tr("道路名称缺失检测"), g2, Plan, J2,
+             QStringLiteral("road"), {}, 40),
+          tr("检测带 highway 标签但缺少名称的道路"),
+          tr("遍历所有含 highway 标签的路径，检查 name / ref 是否存在，并按等级分级"
+             "报告：主干道（motorway/trunk/primary）缺名为严重，次干道与支路为提"
+             "示，步行道与自行车道豁免。同时检查 name:zh / name:en 多语言标签的完"
+             "整性，供属性补全参考。"),
+          tr("缺名道路清单（按等级分组，含路径 ID 与首末节点坐标）"),
+          { QStringLiteral("src/core/qa"), QStringLiteral("osm::qa") }));
+    add(D(F(QStringLiteral("job2.attr.roadclass"), tr("道路等级推断"), g2, Plan, J2,
+             QStringLiteral("road"), {}, 50),
+          tr("为缺失 highway 标签的路径推断合理等级"),
+          tr("依据三组特征加权投票：①连通性——与哪些等级的既有道路共享端点；"
+             "②几何特征——长度、曲折度、是否成环；③名称模式——是否含「高速 / "
+             "国道 / 省道」等关键词。输出候选等级与置信度，低置信度结果只作建议"
+             "不自动写回，保证结论可解释。"),
+          tr("推断结果表（路径 ID、候选等级、置信度、判定依据）"),
+          { QStringLiteral("src/core/qa"), QStringLiteral("osm::qa") }));
+    add(D(F(QStringLiteral("job2.attr.oneway"), tr("单行道标识校验"), g2, Plan, J2,
+             QStringLiteral("road"), {}, 60),
+          tr("校验 oneway 标签与道路几何是否自相矛盾"),
+          tr("主判据是单行方向连续性：把 oneway=yes 的路径按顺序拼成链，出现无法"
+             "首尾相接、或与相邻单行路径方向冲突的情形即判为可疑。辅助判据包括"
+             "环状道路不应为单行、highway=motorway 隐含单行等规则。"),
+          tr("可疑单行道清单（路径 ID、冲突类型、涉及节点）"),
+          { QStringLiteral("src/core/qa"), QStringLiteral("osm::qa") }));
+    add(D(F(QStringLiteral("job2.quality.score"), tr("数据质量评分"), g2, Plan, J2,
+             {}, {}, 70),
+          tr("从完整性、准确性、一致性、时效性四个维度给出 0~100 分"),
+          tr("四维加权：完整性 40%（名称/等级等关键标签缺失率）、准确性 25%"
+             "（悬挂边与重复节点占比）、一致性 20%（单行道冲突、等级与几何不匹"
+             "配）、时效性 15%（含 check_date / source 等时间标签的要素占比）。"
+             "各维度先算问题率再线性折算，最后加权求和，并输出逐项扣分明细，使"
+             "分数完全可解释、可复算。"),
+          tr("质量评分卡（总分 + 四维分值 + 扣分项明细）"),
+          { QStringLiteral("src/core/qa"), QStringLiteral("osm::qa") }));
+    add(D(F(QStringLiteral("job2.quality.dashboard"), tr("数据质量可视化仪表盘"), g2, Plan, J2,
+             {}, {}, 80),
+          tr("用图表集中展示质量评分与问题点分布"),
+          tr("新增一个仪表盘停靠面板，含四部分：①总分环形进度；②四维度雷达图；"
+             "③问题点地图标注——把各检测器输出的问题点按类型着色后叠加到中央画"
+             "布；④修复前后对比柱状图，数据取自清洗操作的前后快照差值。所有图表"
+             "均用 QPainter 直接绘制，不引入第三方图表库。"),
+          tr("仪表盘面板 + 画布问题点图层 + 修复前后对比图"),
+          { QStringLiteral("src/app/ui/docks"), QStringLiteral("src/core/qa") }));
+
+    // ------------------------------------------------------------------
+    // 工具 / 坐标与投影（第3次作业）
+    // ------------------------------------------------------------------
+    add(D(F(QStringLiteral("job3.coord.convert"), tr("坐标转换工具（WGS84 / GCJ02 / BD09）…"),
+             g3a, Plan, J3, {}, {}, 10),
+          tr("在 WGS84、火星坐标 GCJ02、百度坐标 BD09 之间互转"),
+          tr("WGS84→GCJ02 采用公开的偏移量解析式：先由纬度算出多项式系数，再叠加"
+             "长周期正弦项得到 dLat / dLon，并对中国境外坐标直接返回原值。"
+             "GCJ02↔BD09 为两系之间的固定极坐标变换。往返一致性用逆变换加一次"
+             "迭代校正保证，目标误差小于 1 米。"),
+          tr("转换结果表 + 与在线工具对比的精度验证报告"),
+          { QStringLiteral("src/core/geo"), QStringLiteral("osm::geo") }));
+    add(D(F(QStringLiteral("job3.coord.projection"), tr("投影转换（Web 墨卡托 EPSG:3857）…"),
+             g3a, Plan, J3, {}, {}, 20),
+          tr("在经纬度与 Web 墨卡托平面坐标之间转换"),
+          tr("正投影 x = R·λ，y = R·ln(tan(π/4 + φ/2))，R 取 WGS84 赤道半径 "
+             "6378137 m；反投影用 y/R 的双曲正切恢复纬度。对 |φ| > 85.05112878° "
+             "做截断（该纬度以外投影发散）并在界面给出截断提示。结果与 pyproj "
+             "抽取样本比对验证。"),
+          tr("投影坐标结果 + 与 pyproj / EPSG 定义的一致性验证数据"),
+          { QStringLiteral("src/core/geo"), QStringLiteral("osm::geo") }));
+
+    // ------------------------------------------------------------------
+    // 工具 / 标准化与导出（第3次作业）
+    // ------------------------------------------------------------------
+    add(D(F(QStringLiteral("job3.format.spec"), tr("标准化导航数据格式…"), g3b, Plan, J3,
+             {}, {}, 10),
+          tr("设计并生成统一的路网 / POI / 索引中间格式 .osmnav"),
+          tr("文件结构为「定长头 + 变长记录 + 偏移索引」：头部记录坐标系、投影参"
+             "数、生成时间、数据来源与版本号；主体分三段——路网段（等级、名称、"
+             "单双向、限速、拓扑连接）、POI 段（分类、名称、地址、坐标）、索引段"
+             "（要素 ID → 记录偏移、名称倒排索引）。可流式顺序读，也可按 ID 随机"
+             "读。"),
+          tr("格式规范文档 + 读写实现 + 往返一致性测试"),
+          { QStringLiteral("src/core/format"), QStringLiteral("src/core/io") }));
+    add(D(F(QStringLiteral("job3.export.geojson"), tr("导出为 GeoJSON…"), g3b, Plan, J3,
+             {}, {}, 20),
+          tr("按 RFC 7946 导出为通用 GeoJSON"),
+          tr("输出 FeatureCollection：节点→Point，路径→LineString（闭合且带面状"
+             "标签时→Polygon），关系中的 multipolygon 按外环/内环组装为 "
+             "MultiPolygon；标签放入 properties，ID 保留为 id 字段；坐标按 "
+             "[lon, lat] 顺序。采用流式写出以控制大文件的内存峰值（与现有 "
+             "OsmJsonExporter 相同的增量策略）。"),
+          tr("标准 GeoJSON 文件（可被 QGIS / geojson.io 直接打开）"),
+          { QStringLiteral("src/core/exporter"), QStringLiteral("src/core/io") }));
+    add(D(F(QStringLiteral("job3.export.sqlite"), tr("导出为 SQLite…"), g3b, Plan, J3,
+             {}, {}, 30),
+          tr("导出为带索引的 SQLite 数据库"),
+          tr("以 Qt6::Sql 为可先后端建表：nodes(id, lat, lon)、node_tags、"
+             "ways(id)、way_nodes(way_id, seq, node_id)、way_tags、relations、"
+             "relation_members，并对 (lat, lon) 与 way_id 建索引。批量写入用事务"
+             "包裹 + 预编译语句，每 10000 条提交一次以平衡速度与内存；可选启用 "
+             "R-Tree 建空间索引。"),
+          tr("SQLite 数据库文件 + 建表脚本 + 查询示例"),
+          { QStringLiteral("src/core/exporter"), QStringLiteral("Qt6::Sql") }));
+    add(D(F(QStringLiteral("job3.export.custom"), tr("自定义格式导出…"), g3b, Plan, J3,
+             {}, {}, 40),
+          tr("按用户配置的字段与分隔符导出为文本表格"),
+          tr("复用标准化格式的字段定义，在导出配置界面中勾选输出字段、选择分隔符"
+             "与编码，导出 CSV 或制表符分隔文本；并支持用户自定义模板串（字段占"
+             "位符替换）。"),
+          tr("按用户配置生成的文本 / 表格文件"),
+          { QStringLiteral("src/core/exporter") }));
+
+    // ------------------------------------------------------------------
+    // 工具 / 工具与效率（第4次作业）
+    // ------------------------------------------------------------------
+    add(D(F(QStringLiteral("job4.batch.process"), tr("批量处理…"), g4, Plan, J4,
+             {}, {}, 10),
+          tr("一次选择多个文件，按同一处理流程批量执行"),
+          tr("用 QThreadPool + QRunnable 并发：每个文件作为独立任务在后台执行选定"
+             "流程（解析→清洗→质检→坐标转换→导出），用 QAtomicInt 统计完成数以"
+             "驱动主线程进度条；单任务失败不中断整批，最终汇总为一份批次报告。"
+             "并发度默认取 min(CPU 核数, 4)，避免多个大文件同时解析把内存打满。"),
+          tr("批次处理报告（每文件结果 / 耗时 / 峰值内存）+ 批量产物"),
+          { QStringLiteral("src/app/ui"), QStringLiteral("src/core") }));
+    add(D(F(QStringLiteral("job4.compare.diff"), tr("数据对比…"), g4, Plan, J4,
+             {}, {}, 20),
+          tr("对比两个版本数据，列出新增 / 删除 / 修改的要素"),
+          tr("以要素 ID 为主键做集合运算得到新增与删除；ID 相同但标签不同的进入"
+             "逐键比较得到修改项；几何变化用长度、面积、坐标位移量量化。结果以"
+             "三色（增 / 删 / 改）表格呈现，并叠加到地图画布，支持导出差异补丁。"),
+          tr("差异清单表 + 三色地图叠加 + 变更统计摘要"),
+          { QStringLiteral("src/core/diff"), QStringLiteral("src/app/ui") }));
+    add(D(F(QStringLiteral("job4.perf.config"), tr("性能优化配置…"), g4, Plan, J4,
+             {}, {}, 30),
+          tr("集中配置影响解析与导出性能的参数"),
+          tr("管理以下参数：单次解析的内存上限、是否启用汇总模式（summaryOnly）、"
+             "标签哈希预留桶数、导出分块大小、批处理并发度，持久化到 QSettings，"
+             "并根据当前数据规模给出推荐值提示。同时保留性能基线（最近一次解析"
+             "的耗时与峰值内存）以便回归对比。"),
+          tr("性能配置面板 + 配置持久化 + 基线对比记录"),
+          { QStringLiteral("src/app/ui"), QStringLiteral("src/core") }));
+    add(D(F(QStringLiteral("job4.ux.guide"), tr("操作引导"), g4, Plan, J4,
+             {}, {}, 40),
+          tr("首次启动时的分步操作引导"),
+          tr("用浮层引导用户走完「打开文件 → 解析 → 查看统计 → 导出」主流程，引"
+             "导文案锚定到具体工具栏按钮（mapToGlobal 定位并高亮目标区域）；用户"
+             "勾选「不再提示」后写入 QSettings。"),
+          tr("分步引导浮层（含跳过与不再提示）"),
+          { QStringLiteral("src/app/ui") }));
+    add(D(F(QStringLiteral("job4.docs.manual"), tr("生成用户手册"), g4, Plan, J4,
+             {}, {}, 50),
+          tr("从功能目录自动生成用户手册文档"),
+          tr("遍历 FeatureCatalog，按作业分组输出每个功能的名称、说明、快捷键与实"
+             "现状态，先生成 Markdown，再转换为 Word，保证手册与程序功能不脱节。"),
+          tr("Markdown 用户手册 + Word 版"),
+          { QStringLiteral("src/app/ui/featurecatalog") }));
+
+    // ------------------------------------------------------------------
+    // 绘制工具栏（仿 merkaartor 的 Node / Road / Area；仅出现在工具栏）
+    // ------------------------------------------------------------------
+    add(D(F(QStringLiteral("tool.select"), tr("选择 / 移动"), {}, Plan, Editor,
+             QStringLiteral("select"), QStringLiteral("draw"), 10),
+          tr("点选与框选要素，可拖动移动"),
+          tr("画布命中测试：点选按最近要素判定（设像素容差），框选按包围盒相交"
+             "判定。拖动时进入编辑事务并入 QUndoStack。"),
+          tr("当前选择集"), { QStringLiteral("src/core/edit") }));
+    add(D(F(QStringLiteral("tool.node"), tr("节点工具"), {}, Plan, Editor,
+             QStringLiteral("node"), QStringLiteral("draw"), 20),
+          tr("新建 / 移动 / 删除 OSM 节点"),
+          tr("在画布上点击创建 node，拖动修改经纬度，删除时级联清理所有引用它的"
+             "路径。坐标按当前地图缩放级别换算到屏幕像素。"),
+          tr("新增或修改的节点要素"), { QStringLiteral("src/core/edit") }));
+    add(D(F(QStringLiteral("tool.road"), tr("道路工具"), {}, Plan, Editor,
+             QStringLiteral("road"), QStringLiteral("draw"), 30),
+          tr("绘制折线路径并赋予 highway 等标签"),
+          tr("连续点击生成节点链，双击结束；自动复用已存在的重合节点避免产生重"
+             "复节点，结束后弹出标签编辑对话框设定 highway 等属性。"),
+          tr("新增的路径要素"), { QStringLiteral("src/core/edit") }));
+    add(D(F(QStringLiteral("tool.area"), tr("区域工具"), {}, Plan, Editor,
+             QStringLiteral("area"), QStringLiteral("draw"), 40),
+          tr("绘制面状要素（闭合多边形）"),
+          tr("首尾闭合后识别为环：简单面直接存为 closed way；含内环时自动创建 "
+             "type=multipolygon 关系，外环 role=outer、内环 role=inner。"),
+          tr("新增的闭合路径或面状关系"), { QStringLiteral("src/core/edit") }));
+
+    // ------------------------------------------------------------------
+    // 帮助
+    // ------------------------------------------------------------------
+    add(D(F(QStringLiteral("help.manual"), tr("使用说明"), kHelp, Impl, NoJob,
+             QStringLiteral("help"), {}, 10, QKeySequence(Qt::Key_F1)),
+          tr("打开使用说明，介绍主流程与界面构成")));
+    add(D(F(QStringLiteral("help.roadmap"), tr("功能路线图"), kHelp, Impl, NoJob,
+             QStringLiteral("roadmap"), {}, 20),
+          tr("按作业分组展示全部功能的实现进度与依赖模块")));
+    add(D(F(QStringLiteral("help.shortcuts"), tr("快捷键一览"), kHelp, Impl, NoJob,
+             QStringLiteral("keyboard"), {}, 30),
+          tr("列出当前可用功能的全部快捷键")));
+    add(D(F(QStringLiteral("help.about"), tr("关于 OSM Workbench"), kHelp, Impl, NoJob,
+             QStringLiteral("about"), {}, 40),
+          tr("版本、构建信息与工程说明")));
+
+    return v;
+}
+
+const QVector<FeatureSpec> &FeatureCatalog::all()
+{
+    static const QVector<FeatureSpec> kAll = buildAll();
+    return kAll;
+}
+
+const FeatureSpec *FeatureCatalog::find(const QString &id)
+{
+    const QVector<FeatureSpec> &items = all();
+    for (const FeatureSpec &s : items) {
+        if (s.id == id)
+            return &s;
+    }
+    return nullptr;
+}
+
+QVector<const FeatureSpec *> FeatureCatalog::byJob(FeatureJob job)
+{
+    QVector<const FeatureSpec *> out;
+    for (const FeatureSpec &s : all()) {
+        if (s.job == job)
+            out.append(&s);
+    }
+    return out;
+}
+
+QVector<FeatureJob> FeatureCatalog::jobs()
+{
+    return { FeatureJob::Job2CleanQa, FeatureJob::Job3GeoExport,
+             FeatureJob::Job4Toolkit, FeatureJob::Editor, FeatureJob::None };
+}
+
+QString FeatureCatalog::jobTitle(FeatureJob job)
+{
+    switch (job) {
+    case FeatureJob::Job2CleanQa:
+        return tr("第2次作业 · 数据清洗与质检");
+    case FeatureJob::Job3GeoExport:
+        return tr("第3次作业 · 坐标转换与标准化导出");
+    case FeatureJob::Job4Toolkit:
+        return tr("第4次作业 · 完整工具与用户体验");
+    case FeatureJob::Editor:
+        return tr("地图编辑（课程外扩展）");
+    case FeatureJob::None:
+        return tr("基础功能（第1次作业）");
+    }
+    return {};
+}
+
+QString FeatureCatalog::jobShortTitle(FeatureJob job)
+{
+    switch (job) {
+    case FeatureJob::Job2CleanQa:
+        return tr("作业2");
+    case FeatureJob::Job3GeoExport:
+        return tr("作业3");
+    case FeatureJob::Job4Toolkit:
+        return tr("作业4");
+    case FeatureJob::Editor:
+        return tr("编辑");
+    case FeatureJob::None:
+        return tr("基础");
+    }
+    return {};
+}
+
+QString FeatureCatalog::statusText(FeatureStatus s)
+{
+    return s == FeatureStatus::Implemented ? tr("已实现") : tr("规划中");
+}
+
+QString FeatureCatalog::toolbarTitle(const QString &group)
+{
+    if (group == QLatin1String("file"))
+        return tr("文件工具栏");
+    if (group == QLatin1String("view"))
+        return tr("视图工具栏");
+    if (group == QLatin1String("draw"))
+        return tr("绘制工具栏");
+    return group;
+}
+
+} // namespace app
