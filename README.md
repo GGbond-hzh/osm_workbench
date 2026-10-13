@@ -44,7 +44,7 @@ osm_workbench/
 
 ## 构建与运行
 
-仓库根目录提供了一组脚本，已按本机工具链（VS 2022 BuildTools + Qt 6.10.1 msvc2022_64）配好，不用手动进 MSVC 环境、不用手填 Qt 路径：
+仓库根目录提供了一组脚本，不写死任何机器路径：克隆后按自己的环境设置一次环境变量 `OSM_QT_ROOT`（指向你的 Qt 安装目录）即可，Visual Studio 位置由脚本自动探测，不用手动进 MSVC 环境、不用手填 Qt 路径：
 
 ```bat
 scripts\build.bat                          :: 配置 + 构建 Debug（产物 build\ninja-debug\）
@@ -55,14 +55,19 @@ scripts\test.bat                           :: 构建 + 跑全部测试
 build_cli.bat data\sample\sample.osm --stats   :: 构建 osm_cli 并立刻跑一遍
 ```
 
-路径可用环境变量覆盖，换机器或换 Visual Studio 时不必改脚本：
+每个人的机器配置只靠一个环境变量。在「系统属性 → 环境变量」里设为用户变量（或在 shell 里 set，之后重开终端/编辑器）：
 
 ```bat
-set OSM_QT_ROOT=D:\Qt\6.8.0\msvc2022_64
-set VCVARS_DIR=D:\VS2022\VC\Auxiliary\Build
+set OSM_QT_ROOT=D:\Qt\6.10.1\msvc2022_64
 ```
 
-换 Qt 版本时要注意，默认路径写死在四处：`scripts\env.bat`、`scripts\run.bat`、`CMakePresets.json`（`base` 预设的 `CMAKE_PREFIX_PATH`）、`.vscode\launch.json`（三个调试配置里的 `PATH`）。前两处可用上面的 `OSM_QT_ROOT` 覆盖，后两处需要直接改。
+它会被三处共用：
+
+- 脚本构建与运行：`scripts\env.bat`、`scripts\run.bat`；
+- CMake 配置：顶层 `CMakeLists.txt` 在未显式传 `CMAKE_PREFIX_PATH` 时读取它（预设/Qt Creator 传入的 `CMAKE_PREFIX_PATH` 优先），因此 `CMakePresets.json` 不含绝对路径，谁的机器都能直接用；
+- VS Code 调试：`launch.json` 用 `${env:OSM_QT_ROOT}` 拼 Qt 的 DLL 路径。
+
+可选：`set VCVARS_DIR=<VS 安装目录>\VC\Auxiliary\Build` 覆盖 Visual Studio 的自动探测。装多个 Qt 版本时，把 `OSM_QT_ROOT` 指到你要用的那个；需要机器本地覆盖预设时可用 `CMakeUserPresets.json`（已加入 .gitignore）。
 
 ### CMakePresets.json
 
@@ -82,7 +87,7 @@ ctest --preset ninja-debug
 
 ### VS Code
 
-`.vscode/` 里已配好：CMake Tools 直接读 `CMakePresets.json`（打开工作区就能选预设配置构建，无需手工填 Kit）、IntelliSense 走 CMake Tools 的编译数据库、F5 可调试 GUI 与 CLI（`launch.json` 里已把 Qt 的 bin 加进 PATH，否则会以「找不到 Qt6Cored.dll」启动失败）。
+`.vscode/` 里已配好：CMake Tools 直接读 `CMakePresets.json`（打开工作区就能选预设配置构建，无需手工填 Kit）、IntelliSense 走 CMake Tools 的编译数据库、F5 可调试 GUI 与 CLI（`launch.json` 通过 `${env:OSM_QT_ROOT}` 把 Qt 的 bin 加进 PATH，否则会以「找不到 Qt6Cored.dll」启动失败；使用前需已设置该环境变量）。
 
 ### 关于 .bat 的编码（改脚本前必读）
 
@@ -100,7 +105,7 @@ python scripts\reencode_bat.py
 ### 不依赖脚本的手动构建
 
 ```bash
-cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=C:/Qt/6.10.1/msvc2022_64 -DCMAKE_BUILD_TYPE=Debug
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug     # Qt 路径自动取自 OSM_QT_ROOT
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```

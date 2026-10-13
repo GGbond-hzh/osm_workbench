@@ -32,3 +32,13 @@ target_link_libraries(tst_exportworker PRIVATE osm_core Qt6::Test)
 target_compile_definitions(tst_exportworker PRIVATE
     SAMPLE_OSM_PATH="${CMAKE_SOURCE_DIR}/data/sample/sample.osm")
 add_test(NAME tst_exportworker COMMAND tst_exportworker)
+
+# Windows 下测试进程启动时需要 Qt 的 DLL，找不到就报 0xC0000135（STATUS_DLL_
+# NOT_FOUND）。把本次配置实际找到的 Qt bin 目录注入每个测试进程的 PATH，
+# 这样无论用哪种生成器/IDE，直接 `ctest --preset ...` 都能跑，不必先手动进
+# MSVC 环境或调用 scripts\env.bat。
+if(WIN32)
+    get_property(_osm_all_tests DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" PROPERTY TESTS)
+    set_tests_properties(${_osm_all_tests} PROPERTIES
+        ENVIRONMENT "PATH=$<TARGET_FILE_DIR:Qt6::Core>\;$ENV{PATH}")
+endif()

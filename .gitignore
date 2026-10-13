@@ -85,6 +85,9 @@ CMakeLists.txt.user*
 # CMake Tools 按 .vscode/settings.json 拷到根目录的编译数据库
 /compile_commands.json
 
+# 每个开发者可选的本地 CMake 预设覆盖（含机器路径，不入库）
+CMakeUserPresets.json
+
 # OSM 数据与中间格式
 *.osmx
 /data/*

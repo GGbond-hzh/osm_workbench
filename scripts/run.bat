@@ -7,6 +7,7 @@ REM 用法：
 REM     scripts\run.bat
 REM     scripts\run.bat data\sample\sample.osm       启动后直接打开该文件
 REM
+REM 需要环境变量 OSM_QT_ROOT 指向 Qt 安装目录（每人按自己的环境设置，见 README）。
 REM 只往 PATH 里加 Qt 的 bin，不进 MSVC 环境 —— 运行已经编译好的 exe 用不着
 REM 编译器，加 vcvars 只会白白拖慢启动。缺了 Qt 的 bin 会报
 REM "找不到 Qt6Cored.dll"。
@@ -19,10 +20,15 @@ REM ============================================================================
 
 for %%I in ("%~dp0..") do set "ROOT=%%~fI"
 
-if not defined OSM_QT_ROOT set "OSM_QT_ROOT=C:\Qt\6.10.1\msvc2022_64"
+if not defined OSM_QT_ROOT (
+    echo [错误] 未设置环境变量 OSM_QT_ROOT（指向你的 Qt 安装目录）
+    echo        先设置再重试，例如：
+    echo            set OSM_QT_ROOT=D:\Qt\6.10.1\msvc2022_64
+    exit /b 1
+)
 if not exist "%OSM_QT_ROOT%\bin\Qt6Core.dll" (
     echo [错误] 在 "%OSM_QT_ROOT%\bin" 下没找到 Qt6Core.dll
-    echo        若 Qt 装在别处，先 set OSM_QT_ROOT=^<实际目录^> 再运行。
+    echo        检查 OSM_QT_ROOT 是否指向 Qt 的 msvc2022_64 目录。
     exit /b 1
 )
 set "PATH=%OSM_QT_ROOT%\bin;%PATH%"

@@ -11,11 +11,18 @@
 # 调用：cmake -S . -B build 的入口；用 Qt Creator 直接打开亦是此文件。
 # ============================================================================
 
-cmake_minimum_required(VERSION 3.19)
+cmake_minimum_required(VERSION 3.25)
 project(osm_workbench VERSION 0.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Qt 位置按各自的开发环境配置：优先用 -DCMAKE_PREFIX_PATH（预设/IDE 工具链传入），
+# 否则读环境变量 OSM_QT_ROOT（见 README「构建与运行」）。仓库里不保存机器绝对路径。
+if(NOT CMAKE_PREFIX_PATH AND DEFINED ENV{OSM_QT_ROOT})
+    file(TO_CMAKE_PATH "$ENV{OSM_QT_ROOT}" CMAKE_PREFIX_PATH)
+    message(STATUS "Qt prefix from environment variable OSM_QT_ROOT: ${CMAKE_PREFIX_PATH}")
+endif()
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Widgets LinguistTools Test ZlibPrivate)
 

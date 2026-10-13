@@ -2,47 +2,37 @@
   "version": "0.2.0",
   "configurations": [
     {
-      // 默认按 F5 走的就是这一条：不依赖 CMake Tools，直接跑 scripts\build.bat
-      // 产出的 exe，装好工作区后先 scripts\build.bat 一次、再 F5 即可。
-      "name": "调试 GUI（build/ninja-debug）",
-      "type": "cppvsdbg",
-      "request": "launch",
-      "program": "${workspaceFolder}/build/ninja-debug/osm_workbench.exe",
-      "args": [],
-      "cwd": "${workspaceFolder}",
-      "environment": [
-        // 缺这行会以「找不到 Qt6Cored.dll」直接启动失败。
-        // 换 Qt 版本时改这里（scripts\env.bat 里也有一处，见 README）
-        { "name": "PATH", "value": "C:/Qt/6.10.1/msvc2022_64/bin;${env:PATH}" }
-      ]
-    },
-    {
-      // 跟着 CMake Tools 状态栏里当前选中的预设走。切换预设调试时用这个；
-      // 没在状态栏选过 configure preset 的话 cmake.launchTargetPath 解析不出来，
-      // 那条路径下也可能还没构建，所以没把它放在第一位。
-      "name": "调试 GUI（CMake Tools 当前目标）",
+      "name": "调试 GUI（跟随当前预设）",
       "type": "cppvsdbg",
       "request": "launch",
       "program": "${command:cmake.launchTargetPath}",
       "args": [],
       "cwd": "${workspaceFolder}",
       "environment": [
-        { "name": "PATH", "value": "C:/Qt/6.10.1/msvc2022_64/bin;${env:PATH}" }
-      ]
+        {
+          "name": "PATH",
+          "value": "${env:OSM_QT_ROOT}/bin;${env:PATH}"
+        }
+      ],
+      "visualizerFile": "c:\\Users\\hzh\\AppData\\Roaming\\Code\\User\\workspaceStorage\\4cd977c3dc99c76b1499b71686304e52\\tonka3000.qtvsctools\\qt.natvis.xml"
     },
     {
-      // 命令行程序的输出打在「调试控制台」里。注意它是控制台子系统程序，
-      // 中文在这里显示正常（Qt 走 WriteConsoleW），但被重定向到文件时按
-      // 本机代码页 GBK 输出。
-      "name": "调试 CLI（build/ninja-debug, sample.osm）",
+      "name": "调试 CLI（sample.osm，目标切到 osm_cli）",
       "type": "cppvsdbg",
       "request": "launch",
-      "program": "${workspaceFolder}/build/ninja-debug/osm_cli.exe",
-      "args": ["data/sample/sample.osm", "--stats"],
+      "program": "${command:cmake.launchTargetPath}",
+      "args": [
+        "data/sample/sample.osm",
+        "--stats"
+      ],
       "cwd": "${workspaceFolder}",
       "environment": [
-        { "name": "PATH", "value": "C:/Qt/6.10.1/msvc2022_64/bin;${env:PATH}" }
-      ]
+        {
+          "name": "PATH",
+          "value": "${env:OSM_QT_ROOT}/bin;${env:PATH}"
+        }
+      ],
+      "visualizerFile": "c:\\Users\\hzh\\AppData\\Roaming\\Code\\User\\workspaceStorage\\4cd977c3dc99c76b1499b71686304e52\\tonka3000.qtvsctools\\qt.natvis.xml"
     }
   ]
 }

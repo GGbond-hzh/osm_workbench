@@ -1,67 +1,101 @@
 {
-  "version": 6,
-  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
-  "configurePresets": [
-    {
-      "name": "base",
-      "hidden": true,
-      "binaryDir": "${sourceDir}/build/${presetName}",
-      "cacheVariables": {
-        "CMAKE_PREFIX_PATH": "C:/Qt/6.10.1/msvc2022_64",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
-      }
+    "version": 6,
+    "cmakeMinimumRequired": {
+        "major": 3,
+        "minor": 25,
+        "patch": 0
     },
-    {
-      "name": "vs2022",
-      "inherits": "base",
-      "displayName": "Visual Studio 2022 (x64, 多配置)",
-      "description": "不需要 vcvars，任意终端与 VS Code 都能直接配置构建；产物在 build/vs2022/<Debug|Release>/",
-      "generator": "Visual Studio 17 2022",
-      "architecture": "x64"
-    },
-    {
-      "name": "ninja-debug",
-      "inherits": "base",
-      "displayName": "Ninja Debug",
-      "description": "增量构建最快；但 Ninja 要求 PATH 里有 cl.exe，必须先进入 MSVC 环境——用 scripts\\build.bat",
-      "generator": "Ninja",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
-      }
-    },
-    {
-      "name": "ninja-release",
-      "inherits": "base",
-      "displayName": "Ninja Release",
-      "description": "同 ninja-debug，Release 配置——性能压测用这个",
-      "generator": "Ninja",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release"
-      }
-    }
-  ],
-  "buildPresets": [
-    { "name": "vs2022-debug", "configurePreset": "vs2022", "configuration": "Debug" },
-    { "name": "vs2022-release", "configurePreset": "vs2022", "configuration": "Release" },
-    { "name": "ninja-debug", "configurePreset": "ninja-debug" },
-    { "name": "ninja-release", "configurePreset": "ninja-release" }
-  ],
-  "testPresets": [
-    {
-      "name": "vs2022-debug",
-      "configurePreset": "vs2022",
-      "configuration": "Debug",
-      "output": { "outputOnFailure": true }
-    },
-    {
-      "name": "ninja-debug",
-      "configurePreset": "ninja-debug",
-      "output": { "outputOnFailure": true }
-    },
-    {
-      "name": "ninja-release",
-      "configurePreset": "ninja-release",
-      "output": { "outputOnFailure": true }
-    }
-  ]
+    "configurePresets": [
+        {
+            "name": "base",
+            "hidden": true,
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "cacheVariables": {
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+            }
+        },
+        {
+            "name": "vs2022",
+            "inherits": "base",
+            "displayName": "Visual Studio 2022 (x64, 多配置)",
+            "description": "不需要 vcvars，任意终端与 VS Code 都能直接配置构建；产物在 build/vs2022/<Debug|Release>/",
+            "generator": "Visual Studio 17 2022",
+            "architecture": "x64"
+        },
+        {
+            "name": "ninja-debug",
+            "inherits": "base",
+            "displayName": "Ninja Debug",
+            "description": "增量构建最快；但 Ninja 要求 PATH 里有 cl.exe，必须先进入 MSVC 环境——用 scripts\\build.bat",
+            "generator": "Ninja",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug"
+            }
+        },
+        {
+            "name": "ninja-release",
+            "inherits": "base",
+            "displayName": "Ninja Release",
+            "description": "同 ninja-debug，Release 配置——性能压测用这个",
+            "generator": "Ninja",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release"
+            }
+        },
+        {
+            "name": "自定义配置预设",
+            "displayName": "自定义配置预设",
+            "description": "设置 Ninja 生成器、版本和安装目录",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/out/build/${presetName}",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "CMAKE_INSTALL_PREFIX": "${sourceDir}/out/install/${presetName}"
+            }
+        }
+    ],
+    "buildPresets": [
+        {
+            "name": "vs2022-debug",
+            "configurePreset": "vs2022",
+            "configuration": "Debug"
+        },
+        {
+            "name": "vs2022-release",
+            "configurePreset": "vs2022",
+            "configuration": "Release"
+        },
+        {
+            "name": "ninja-debug",
+            "configurePreset": "ninja-debug"
+        },
+        {
+            "name": "ninja-release",
+            "configurePreset": "ninja-release"
+        }
+    ],
+    "testPresets": [
+        {
+            "name": "vs2022-debug",
+            "configurePreset": "vs2022",
+            "configuration": "Debug",
+            "output": {
+                "outputOnFailure": true
+            }
+        },
+        {
+            "name": "ninja-debug",
+            "configurePreset": "ninja-debug",
+            "output": {
+                "outputOnFailure": true
+            }
+        },
+        {
+            "name": "ninja-release",
+            "configurePreset": "ninja-release",
+            "output": {
+                "outputOnFailure": true
+            }
+        }
+    ]
 }
