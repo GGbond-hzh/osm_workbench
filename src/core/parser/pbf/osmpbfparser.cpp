@@ -645,6 +645,10 @@ bool PbfOsmParser::parse(QIODevice &in, OsmData &out, QString *error,
         }
     }
 
+    // HeaderBlock 里的 bbox 被跳过，所以 PBF 的范围只能由解析过程中累计的
+    // 节点经纬度极值给出（见 OsmData::nodeExtent）——没有这一步，PBF 解析完
+    // 的 bounds 恒为无效，画布上就没有经纬度网格可画。
+    out.finalizeBounds();
     if (progress && total > 0)
         progress(1.0);
     return true;

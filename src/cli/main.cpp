@@ -121,6 +121,10 @@ int main(int argc, char *argv[])
             QTextStream(stderr) << "解析失败: " << error << '\n';
             return 1;
         }
+        // 解析器只拿到 QIODevice，不知道文件从哪来，源路径得由调用方回填；
+        // 不回填的话导出的 .osmx / JSON 里 source_file 恒为空串。
+        // （GUI 导出侧同样在 ExportWorker 里回填，两边保持一致）
+        data.sourceFile = inputPath;
     }
     const qint64 elapsed = timer.elapsed();
 

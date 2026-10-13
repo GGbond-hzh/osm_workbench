@@ -3,7 +3,7 @@
 // 所属：tests（经 ctest 运行，链接 osm_core）
 //
 // 作用：覆盖正常文档解析、空文档、损坏 XML 报错、node 缺 lat/lon 报错、
-//       bounds 解析、取消生效、进度必达 100%。
+//       bounds 解析与无 <bounds> 时的范围推导、取消生效、进度必达 100%。
 // 思路：用 QBuffer + 内嵌 XML 字符串喂给 XmlOsmParser，不依赖磁盘文件；
 //       取消与进度通过回调参数断言。
 // 调用：由 tests/CMakeLists.txt 注册为 ctest 用例。
@@ -63,6 +63,7 @@ private slots:
     void rejectsMalformedXml();
     void rejectsNodeWithoutLatLon();
     void reportsBounds();
+    void derivesBoundsWithoutBoundsTag();
     void cancelStopsParsing();
     void reportsProgressToCompletion();
 };
@@ -140,6 +141,26 @@ void TstXmlParser::reportsBounds()
     QVERIFY(data.bounds.valid);
     QCOMPARE(data.bounds.minLat, 39.90);
     QCOMPARE(data.bounds.maxLat, 39.92);
+}
+
+// 没有 <bounds> 的文档（PBF 与部分导出工具都不写）范围由节点极值推出。
+// 注意上面的 reportsBounds()：文档带 <bounds> 时声明值优先，推导不覆盖它。
+void TstXmlParser::derivesBoundsWithoutBoundsTag()
+{
+    const QByteArray doc = R"(<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="test">
+  <node id="1" lat="30.50" lon="114.20"/>
+  <node id="2" lat="31.50" lon="115.80"/>
+  <node id="3" lat="30.90" lon="114.80"/>
+</osm>)";
+    osm::OsmData data;
+    QString err;
+    QVERIFY2(parseOrFail(doc, &data, &err), qPrintable(err));
+    QVERIFY(data.bounds.valid);
+    QCOMPARE(data.bounds.minLat, 30.50);
+    QCOMPARE(data.bounds.maxLat, 31.50);
+    QCOMPARE(data.bounds.minLon, 114.20);
+    QCOMPARE(data.bounds.maxLon, 115.80);
 }
 
 void TstXmlParser::cancelStopsParsing()
