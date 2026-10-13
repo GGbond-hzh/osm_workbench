@@ -1,0 +1,9 @@
+# 批处理文件必须带 CRLF 换行：cmd.exe 逐行读 .bat，遇到 LF-only 会读串行并把
+# 半行文本当命令执行，报一堆「'xxx' 不是内部或外部命令」，症状与真实原因无关。
+#
+# 本仓库 Windows 侧一般开着 core.autocrlf=true，检出时会自动转 CRLF；但那是
+# 本地配置，同伴用 core.autocrlf=false（或非 Windows 机器）克隆时拿到的是库里
+# 那份 LF，.bat 就是坏的。eol=crlf 让检出行为不再依赖各自的 git 配置。
+#
+# 注意：文本工具（sed 等）也会把 CR 去掉，改脚本后请用 scripts\reencode_bat.py 归一。
+*.bat text eol=crlf
