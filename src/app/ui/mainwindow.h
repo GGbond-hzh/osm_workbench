@@ -44,6 +44,7 @@ class OverviewDock;
 class PropertiesDock;
 class RoadmapDock;
 class TagDistributionDock;
+class TopologyDock;
 
 class MainWindow : public QMainWindow
 {
@@ -74,6 +75,10 @@ private slots:
     void onStatsChanged();
     void onBoundsChanged();
     void onThemeChanged();
+    void onTopologyFinished();
+    void onTopologyFailed(const QString &message);
+    // 双击问题清单某一行：把画布定位到该问题点
+    void onIssueActivated(double lon, double lat, const QString &label);
 
     // ---- 功能分发 ----
     void triggerFeature(const QString &id);
@@ -108,6 +113,11 @@ private:
     void actZoomFit();
     void actShowRoadmap();
     void actShowManual();
+    // 拓扑检查：which = "dangling" | "isolated" | "duplicate"。有缓存则直接切
+    // 标签页，无缓存才起后台任务（三项一次算完并缓存，见 AppController::runTopology）
+    void actTopology(const QString &which);
+    // 把问题清单导出成 CSV（面板底部按钮与作业要求的「数据质量报告」共用）
+    void actExportIssues();
     void actShowShortcuts();
     void actShowAbout();
 
@@ -136,6 +146,7 @@ private:
     EventLogDock *m_eventDock = nullptr;
     LayersDock *m_layersDock = nullptr;
     RoadmapDock *m_roadmapDock = nullptr;
+    TopologyDock *m_topologyDock = nullptr;
 
     // 状态栏
     QWidget *m_statusDot = nullptr; // StatusDot，具体类型定义在 .cpp 内

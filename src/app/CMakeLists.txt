@@ -25,6 +25,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     tagcountmodel.h
     parseworker.cpp
     parseworker.h
+    topologyworker.cpp
+    topologyworker.h
 
     # ---- 界面外壳 ----
     ui/mainwindow.cpp
@@ -64,6 +66,10 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/docks/eventlogmodel.h
     ui/docks/eventlogdock.cpp
     ui/docks/eventlogdock.h
+    ui/docks/topologyissuemodel.cpp
+    ui/docks/topologyissuemodel.h
+    ui/docks/topologydock.cpp
+    ui/docks/topologydock.h
 )
 
 target_link_libraries(osm_workbench PRIVATE osm_core Qt6::Widgets)

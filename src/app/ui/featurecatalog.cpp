@@ -189,32 +189,42 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     // ------------------------------------------------------------------
     // 工具 / 数据清洗与质检（第2次作业）
     // ------------------------------------------------------------------
-    add(D(F(QStringLiteral("job2.topology.dangling"), tr("悬挂边检测"), g2, Plan, J2,
+    add(D(F(QStringLiteral("job2.topology.dangling"), tr("悬挂边检测"), g2, Impl, J2,
              QStringLiteral("road"), {}, 10),
           tr("检测一端或两端未与其他道路连接的路径（断头路 / 误删残留）"),
-          tr("先建立「节点 → 被引用次数」反向索引（QHash<qint64,int>），度为 1 的"
-             "节点即悬挂端点；路径两端均为悬挂端点的整条路径判为疑似悬挂边。为"
-             "避免把合法的尽头路全部报出，叠加规则过滤：含 highway 标签且非 "
-             "motorway/trunk、周边给定半径内无其他道路的，降级为「待确认」。"),
-          tr("问题清单（路径 ID、悬挂端点、坐标、道路等级）+ 画布高亮"),
-          { QStringLiteral("src/core/qa"), QStringLiteral("osm::qa") }));
-    add(D(F(QStringLiteral("job2.topology.isolated"), tr("孤立节点检测"), g2, Plan, J2,
+          tr("已实现（osm::qa::checkTopology）。先建立「节点 → 被引用次数」反向"
+             "索引，度为 1 的节点即悬挂端点，按路径报一条（两端都悬挂时不重复报）。"
+             "判定分两级：先看端点附近给定半径（默认 15 m）内有没有别的路径线段，"
+             "用网格索引做 3×3 邻格查询，避免端点 × 全量线段的 O(n²)；附近有路却"
+             "没接上的是真断链，判为「确认」并把标记落在该端点上；附近没路的符合"
+             "合法尽头路的特征，判为「待确认」，报出可查但不当作错误断言。闭合路径"
+             "与不足两个节点的路径不参与。"),
+          tr("问题清单（路径 ID、悬挂端点、坐标、判定）+ 面板表格 + 画布标注 + CSV"),
+          { QStringLiteral("src/core/qa"), QStringLiteral("osm::qa"),
+            QStringLiteral("src/app/topologyworker") }));
+    add(D(F(QStringLiteral("job2.topology.isolated"), tr("孤立节点检测"), g2, Impl, J2,
              QStringLiteral("node"), {}, 20),
           tr("检测不属于任何路径、且没有标签的游离节点"),
-          tr("遍历 ways 建立被引用节点集合（QSet<qint64>），再遍历 nodes，凡不在"
-             "集合中且标签为空的节点判为孤立节点。带标签的游离节点（如 "
-             "amenity=bench）视为合法 POI 予以排除，避免误报。"),
-          tr("孤立节点清单（ID + 坐标）与数量统计"),
-          { QStringLiteral("src/core/qa"), QStringLiteral("osm::qa") }));
-    add(D(F(QStringLiteral("job2.topology.duplicate"), tr("重复节点检测"), g2, Plan, J2,
+          tr("已实现（osm::qa::checkTopology）。遍历 ways 建立被引用节点集合，再"
+             "遍历 nodes，凡不在集合中且标签为空的节点判为孤立节点。带标签的游离"
+             "节点（如 amenity=bench）视为合法 POI 予以排除。比原规划严格一处："
+             "关系（relation）成员里的节点引用同样计入被引用集合——只算 ways 会把"
+             "「被关系引用但不属于任何路径」的节点误报成孤立节点。"),
+          tr("孤立节点清单（ID + 坐标）与数量统计 + 面板表格 + 画布标注"),
+          { QStringLiteral("src/core/qa"), QStringLiteral("osm::qa"),
+            QStringLiteral("src/app/topologyworker") }));
+    add(D(F(QStringLiteral("job2.topology.duplicate"), tr("重复节点检测"), g2, Impl, J2,
              QStringLiteral("node"), {}, 30),
           tr("检测坐标高度重合但 ID 不同的重复节点"),
-          tr("直接两两比较是 O(n²)，改用空间分桶：把坐标量化到约 1e-6°（≈0.1 m）"
-             "的网格，以网格坐标为键放入 QHash，只在同一格及其 8 个邻格内做精确"
-             "距离比较，复杂度降到近似 O(n)。距离阈值可配置（默认 0.5 m），结果"
-             "按「组」聚合以便后续合并。"),
-          tr("重复节点分组清单 + 可一键合并"),
-          { QStringLiteral("src/core/qa"), QStringLiteral("osm::qa") }));
+          tr("已实现（osm::qa::checkTopology）。直接两两比较是 O(n²)，改用空间"
+             "分桶：坐标量化到 1e-6°（≈0.1 m）网格后放入 QHash，只在同一格及其 8 "
+             "个邻格内做精确距离比较，复杂度降到近似 O(n)；量化用 floor 取整，负"
+             "坐标下截断会算错格子。距离阈值可配置（默认 0.5 m），并用并查集把近似"
+             "关系聚合成组——只做两两比较会把 A≈B、B≈C 这样的链式重复拆成两组。"
+             "每组报一条，组代表取组内最小 id。"),
+          tr("重复节点分组清单（组代表、成员数、成员 id、坐标）+ 面板表格 + 画布标注"),
+          { QStringLiteral("src/core/qa"), QStringLiteral("osm::qa"),
+            QStringLiteral("src/app/topologyworker") }));
     add(D(F(QStringLiteral("job2.attr.roadname"), tr("道路名称缺失检测"), g2, Plan, J2,
              QStringLiteral("road"), {}, 40),
           tr("检测带 highway 标签但缺少名称的道路"),

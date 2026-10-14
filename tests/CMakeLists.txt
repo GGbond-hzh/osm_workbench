@@ -11,7 +11,7 @@
 # 调用：顶层启用 enable_testing() 后引入；运行 `ctest --test-dir build`。
 # ============================================================================
 
-foreach(test_name tst_model tst_xmlparser tst_io tst_stats)
+foreach(test_name tst_model tst_xmlparser tst_io tst_stats tst_topology)
     qt_add_executable(${test_name} ${test_name}.cpp)
     target_link_libraries(${test_name} PRIVATE osm_core Qt6::Test)
     add_test(NAME ${test_name} COMMAND ${test_name})
@@ -21,6 +21,16 @@ add_test(NAME cli_stats_smoke
          COMMAND osm_cli ${CMAKE_SOURCE_DIR}/data/sample/sample.osm --stats)
 set_tests_properties(cli_stats_smoke PROPERTIES
     PASS_REGULAR_EXPRESSION "节点数: 4;路径数: 1;关系数: 1;highway: 3")
+
+# 拓扑检查冒烟：样例数据里的三类问题是照着几何关系摆好的，数字是手工数出来的
+# 硬指标（2 处悬挂边中 1 处确认、1 个孤立节点、1 组重复节点涉及 2 个节点），
+# 任何一条对不上都说明算法口径被改动了
+add_test(NAME cli_topology_smoke
+         COMMAND osm_cli ${CMAKE_SOURCE_DIR}/data/sample/topology_sample.osm --topology)
+# 正则里刻意不用圆括号：CTest 的正则转义规则与 CMake 字符串转义叠在一起容易踩坑
+set_tests_properties(cli_topology_smoke PROPERTIES
+    PASS_REGULAR_EXPRESSION
+        "悬挂边 2、孤立节点 1、重复节点组 1;其中确认断链 1、待确认 1;涉及 2 个节点;扫描要素: 节点 15、路径 4、关系 1")
 
 # tst_exportworker 直接编译 app 侧的 ExportWorker 实现
 qt_add_executable(tst_exportworker
