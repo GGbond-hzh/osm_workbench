@@ -26,6 +26,56 @@ endif()
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Widgets LinguistTools Test ZlibPrivate)
 
+# ---- GEOS（通用 GIS 几何模块的可选依赖）----------------------------------
+# Geometry 依赖 GEOS（geos_c）。未安装时该模块退化为桩实现（几何恒为 null），
+# 装好 GEOS 后重新配置即自动启用。GEOS 位置按各自环境配置（与 OSM_QT_ROOT
+# 同一模式，仓库不保存机器路径）：环境变量 OSM_GEOS_ROOT 指向含
+# geos-config.cmake 的目录（安装目录或自编译的 build 目录）。
+if(DEFINED ENV{OSM_GEOS_ROOT})
+    file(TO_CMAKE_PATH "$ENV{OSM_GEOS_ROOT}" _osm_geos_root)
+    list(PREPEND CMAKE_PREFIX_PATH "${_osm_geos_root}")
+    message(STATUS "GEOS prefix from environment variable OSM_GEOS_ROOT: ${_osm_geos_root}")
+endif()
+find_package(GEOS QUIET CONFIG)
+if(NOT GEOS_FOUND)
+    # 老式安装没有 CMake 配置包时的兜底：直接找头文件与库
+    find_path(GEOS_INCLUDE_DIR geos_c.h)
+    find_library(GEOS_C_LIBRARY NAMES geos_c)
+    if(GEOS_INCLUDE_DIR AND GEOS_C_LIBRARY)
+        add_library(GEOS::geos_c UNKNOWN IMPORTED)
+        set_target_properties(GEOS::geos_c PROPERTIES
+            IMPORTED_LOCATION "${GEOS_C_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${GEOS_INCLUDE_DIR}")
+        set(GEOS_FOUND TRUE)
+    endif()
+endif()
+set(OSM_WB_WITH_GEOS FALSE)
+if(GEOS_FOUND)
+    # 自编译的 GEOS 常只构建 Release：把「文件不存在的配置」的导入库/DLL
+    # 路径回退指向 Release 产物（GEOS C API 的分配/释放都在库内部完成，
+    # 跨 CRT 边界安全）。队友若装了完整 Debug 版 GEOS 则不受影响。
+    if(WIN32)
+        get_target_property(_geos_rel_implib GEOS::geos_c IMPORTED_IMPLIB_RELEASE)
+        get_target_property(_geos_rel_loc GEOS::geos_c IMPORTED_LOCATION_RELEASE)
+        foreach(_cfg DEBUG RELWITHDEBINFO MINSIZEREL)
+            get_target_property(_geos_cfg_implib GEOS::geos_c IMPORTED_IMPLIB_${_cfg})
+            if((NOT _geos_cfg_implib OR NOT EXISTS "${_geos_cfg_implib}") AND _geos_rel_implib)
+                set_target_properties(GEOS::geos_c PROPERTIES
+                    IMPORTED_IMPLIB_${_cfg} "${_geos_rel_implib}")
+            endif()
+            get_target_property(_geos_cfg_loc GEOS::geos_c IMPORTED_LOCATION_${_cfg})
+            if((NOT _geos_cfg_loc OR NOT EXISTS "${_geos_cfg_loc}") AND _geos_rel_loc)
+                set_target_properties(GEOS::geos_c PROPERTIES
+                    IMPORTED_LOCATION_${_cfg} "${_geos_rel_loc}")
+            endif()
+        endforeach()
+    endif()
+    set(OSM_WB_WITH_GEOS TRUE)
+    message(STATUS "GEOS found: geometry module enabled")
+else()
+    message(STATUS "GEOS not found: geometry module uses stub (install GEOS to enable)")
+endif()
+
 qt_standard_project_setup()
 
 add_subdirectory(src/core)

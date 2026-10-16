@@ -8,9 +8,9 @@ REM     scripts\run.bat
 REM     scripts\run.bat data\sample\sample.osm       启动后直接打开该文件
 REM
 REM 需要环境变量 OSM_QT_ROOT 指向 Qt 安装目录（每人按自己的环境设置，见 README）。
-REM 只往 PATH 里加 Qt 的 bin，不进 MSVC 环境 —— 运行已经编译好的 exe 用不着
-REM 编译器，加 vcvars 只会白白拖慢启动。缺了 Qt 的 bin 会报
-REM "找不到 Qt6Cored.dll"。
+REM 只往 PATH 里加 Qt 的 bin（以及可选 GEOS 的 DLL 目录），不进 MSVC 环境 ——
+REM 运行已经编译好的 exe 用不着编译器，加 vcvars 只会白白拖慢启动。缺了
+REM Qt 的 bin 会报 "找不到 Qt6Cored.dll"。
 REM
 REM 不需要 windeployqt：本脚本和 VS Code 的 launch.json 都会带上 Qt 的 bin，
 REM 只有要把程序拷给别人单独运行时才需要部署 DLL（windeployqt）。
@@ -32,6 +32,16 @@ if not exist "%OSM_QT_ROOT%\bin\Qt6Core.dll" (
     exit /b 1
 )
 set "PATH=%OSM_QT_ROOT%\bin;%PATH%"
+
+REM GEOS 的 DLL（自编译 build 树在 bin\Release，安装布局在 bin）。OSM_GEOS_ROOT
+REM 未设置（未启用几何模块/静态链接）时跳过；目录找不到也不报错。
+if defined OSM_GEOS_ROOT (
+    if exist "%OSM_GEOS_ROOT%\bin\Release\geos_c.dll" (
+        set "PATH=%OSM_GEOS_ROOT%\bin\Release;%PATH%"
+    ) else if exist "%OSM_GEOS_ROOT%\bin\geos_c.dll" (
+        set "PATH=%OSM_GEOS_ROOT%\bin;%PATH%"
+    )
+)
 
 REM 按「优先日常用的 Debug 增量产物」的顺序挑一个已构建的 exe
 set "EXE=%ROOT%\build\ninja-debug\osm_workbench.exe"

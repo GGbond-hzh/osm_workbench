@@ -11,7 +11,7 @@
       "environment": [
         {
           "name": "PATH",
-          "value": "${env:OSM_QT_ROOT}/bin;${env:PATH}"
+          "value": "${env:OSM_QT_ROOT}/bin;${env:OSM_GEOS_ROOT}/bin/Release;${env:OSM_GEOS_ROOT}/bin;${env:PATH}"
         }
       ],
       "visualizerFile": "c:\\Users\\hzh\\AppData\\Roaming\\Code\\User\\workspaceStorage\\4cd977c3dc99c76b1499b71686304e52\\tonka3000.qtvsctools\\qt.natvis.xml"
@@ -29,7 +29,7 @@
       "environment": [
         {
           "name": "PATH",
-          "value": "${env:OSM_QT_ROOT}/bin;${env:PATH}"
+          "value": "${env:OSM_QT_ROOT}/bin;${env:OSM_GEOS_ROOT}/bin/Release;${env:OSM_GEOS_ROOT}/bin;${env:PATH}"
         }
       ],
       "visualizerFile": "c:\\Users\\hzh\\AppData\\Roaming\\Code\\User\\workspaceStorage\\4cd977c3dc99c76b1499b71686304e52\\tonka3000.qtvsctools\\qt.natvis.xml"
