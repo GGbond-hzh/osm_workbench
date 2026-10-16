@@ -15,7 +15,7 @@
 
 #pragma once
 
-#include "model/element.h"
+#include "data/osm/element.h"
 
 #include <QHash>
 

@@ -3,7 +3,7 @@
 // 覆盖：追加与查找、顺序、convertValue（类型/NULL/错误）、类型名往返、相等。
 // ============================================================================
 
-#include "feature/Fields.h"
+#include "data/feature/Fields.h"
 
 #include <QtTest>
 

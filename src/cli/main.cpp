@@ -12,13 +12,13 @@
 // 调用：程序启动入口；与 GUI 共用 osm_core，也是回归测试与性能压测载体。
 // ============================================================================
 
-#include "io/osmbinaryreader.h"
-#include "io/osmbinarywriter.h"
-#include "io/osmjsonexporter.h"
-#include "model/osmdata.h"
-#include "parser/osmparser.h"
-#include "qa/topologycheck.h"
-#include "stats/osmstats.h"
+#include "io/format/osmbinaryreader.h"
+#include "io/format/osmbinarywriter.h"
+#include "io/format/osmjsonexporter.h"
+#include "data/osm/osmdata.h"
+#include "io/parser/osmparser.h"
+#include "algo/qa/topologycheck.h"
+#include "algo/stats/osmstats.h"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>

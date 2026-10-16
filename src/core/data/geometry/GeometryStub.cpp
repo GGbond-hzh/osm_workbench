@@ -10,7 +10,7 @@
 // 随 CoordinateTransform（设计顺序 5）一并落地，两份实现都暂不提供。
 // ============================================================================
 
-#include "geometry/Geometry.h"
+#include "data/geometry/Geometry.h"
 
 #include <cmath>
 #include <limits>

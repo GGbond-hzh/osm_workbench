@@ -12,9 +12,9 @@
 // 调用：由 tests/CMakeLists.txt 注册为 ctest 用例。
 // ============================================================================
 
-#include "model/element.h"
-#include "model/osmdata.h"
-#include "qa/topologycheck.h"
+#include "data/osm/element.h"
+#include "data/osm/osmdata.h"
+#include "algo/qa/topologycheck.h"
 
 #include <QBuffer>
 #include <QtTest>

@@ -10,8 +10,8 @@
 // 调用：经工厂创建后被三处调用方使用；错误信息最终展示在 GUI 日志/CLI 终端。
 // ============================================================================
 
-#include "parser/xmlparser.h"
-#include "model/osmdata.h"
+#include "io/parser/xmlparser.h"
+#include "data/osm/osmdata.h"
 
 #include <QXmlStreamReader>
 

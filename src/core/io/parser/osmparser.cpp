@@ -9,9 +9,9 @@
 // 调用：被 CLI / ParseWorker / ExportWorker 经 osmparser.h 间接调用。
 // ============================================================================
 
-#include "parser/osmparser.h"
-#include "parser/xmlparser.h"
-#include "parser/pbf/osmpbfparser.h"
+#include "io/parser/osmparser.h"
+#include "io/parser/xmlparser.h"
+#include "io/parser/pbf/osmpbfparser.h"
 
 #include <QFileInfo>
 

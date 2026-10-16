@@ -18,12 +18,19 @@ osm_workbench/
 │   ├── reports/                # 解析与质检测试报告
 │   └── superpowers/            # 开发流程文档（规范与实现计划）
 ├── src/
-│   ├── core/                   # 核心静态库 osm_core（仅依赖 QtCore）
-│   │   ├── model/              # 数据模型：Node/Way/Relation/OsmData
-│   │   ├── parser/             # 解析器接口 + XML 实现（pbf/ 为后续约定位置）
-│   │   ├── io/                 # 中间格式：.osmx 二进制读写 + JSON 导出
-│   │   ├── stats/              # 统计：元素计数、标签分布
-│   │   └── qa/                 # 质检：拓扑检查（悬挂边 / 孤立节点 / 重复节点）
+│   ├── core/                   # 核心静态库 osm_core（仅依赖 QtCore + 可选 GEOS）
+│   │   ├── data/               # 数据层：数据模型与几何
+│   │   │   ├── feature/        #   要素模型：Feature / Fields / FeatureId
+│   │   │   ├── geometry/       #   几何与坐标系：Geometry / CRS（GEOS 封装）
+│   │   │   └── osm/            #   OSM 专用模型：OsmData / Node / Way / Relation
+│   │   ├── io/                 # IO 层：数据进出边界
+│   │   │   ├── parser/         #   OSM XML / PBF 解析器
+│   │   │   ├── format/         #   .osmx 二进制读写 + JSON 导出
+│   │   │   └── provider/       #   DataProvider 抽象族（规划中）
+│   │   ├── algo/               # 算法层：对数据做计算
+│   │   │   ├── stats/          #   统计：元素计数、标签分布
+│   │   │   └── qa/             #   质检：拓扑检查（悬挂边 / 孤立节点 / 重复节点）
+│   │   └── layer/              # 图层层：VectorLayer / EditBuffer（规划中）
 │   ├── app/                    # GUI 程序 osm_workbench
 │   └── cli/                    # 命令行程序 osm_cli
 ├── tests/                      # Qt Test 单元测试 + CLI 集成测试
@@ -36,10 +43,10 @@ osm_workbench/
 
 | 子系统 | 位置 |
 |--------|------|
-| 数据清洗 | `src/core/cleaner/` |
-| 坐标转换/几何 | `src/core/geo/` |
-| 标准化导出 | `src/core/exporter/` |
-| PBF 解析 | `src/core/parser/pbf/` |
+| 数据清洗 | `src/core/algo/cleaner/` |
+| 坐标转换/几何 | `src/core/data/geometry/`（已建，类逐步落地） |
+| 标准化导出 | `src/core/io/format/` |
+| PBF 解析 | `src/core/io/parser/pbf/`（已建） |
 | 质量可视化仪表盘 | `src/app/` 内独立 view 类 |
 
 ## 构建与运行

@@ -9,9 +9,9 @@
 // 调用：CLI（-o）与 ExportWorker 调用；调用方负责先在 OsmData 中填好数据。
 // ============================================================================
 
-#include "io/osmbinarywriter.h"
-#include "io/osmformat.h"
-#include "model/osmdata.h"
+#include "io/format/osmbinarywriter.h"
+#include "io/format/osmformat.h"
+#include "data/osm/osmdata.h"
 
 #include <QDataStream>
 #include <QIODevice>

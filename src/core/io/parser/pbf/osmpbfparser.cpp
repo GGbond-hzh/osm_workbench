@@ -12,8 +12,8 @@
 // 调用：经工厂创建后被三处调用方使用；进度按 in.pos()/文件大小上报。
 // ============================================================================
 
-#include "parser/pbf/osmpbfparser.h"
-#include "model/osmdata.h"
+#include "io/parser/pbf/osmpbfparser.h"
+#include "data/osm/osmdata.h"
 
 #include <QIODevice>
 #include <QVector>

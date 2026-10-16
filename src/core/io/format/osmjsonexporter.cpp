@@ -10,8 +10,8 @@
 // 调用：CLI（--json）与 ExportWorker（.json 输出）调用 write()。
 // ============================================================================
 
-#include "io/osmjsonexporter.h"
-#include "model/osmdata.h"
+#include "io/format/osmjsonexporter.h"
+#include "data/osm/osmdata.h"
 
 #include <QIODevice>
 

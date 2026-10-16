@@ -12,11 +12,11 @@
 
 #include "exportworker.h"
 
-#include "io/osmbinaryreader.h"
-#include "io/osmbinarywriter.h"
-#include "io/osmjsonexporter.h"
-#include "model/osmdata.h"
-#include "parser/osmparser.h"
+#include "io/format/osmbinaryreader.h"
+#include "io/format/osmbinarywriter.h"
+#include "io/format/osmjsonexporter.h"
+#include "data/osm/osmdata.h"
+#include "io/parser/osmparser.h"
 
 #include <QElapsedTimer>
 #include <QFile>

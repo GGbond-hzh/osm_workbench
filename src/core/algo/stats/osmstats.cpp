@@ -9,8 +9,8 @@
 // 调用：CLI --stats 与 AppController::onParseFinished 调用。
 // ============================================================================
 
-#include "stats/osmstats.h"
-#include "model/osmdata.h"
+#include "algo/stats/osmstats.h"
+#include "data/osm/osmdata.h"
 
 #include <QHash>
 

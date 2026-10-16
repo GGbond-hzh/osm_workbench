@@ -9,8 +9,8 @@
 //       tst_model.exe 执行。
 // ============================================================================
 
-#include "model/element.h"
-#include "model/osmdata.h"
+#include "data/osm/element.h"
+#include "data/osm/osmdata.h"
 
 #include <QtTest>
 

@@ -6,7 +6,7 @@
 // 说明）。错误路径一律返回 null 几何 / NaN / false，不抛异常。
 // ============================================================================
 
-#include "geometry/Geometry.h"
+#include "data/geometry/Geometry.h"
 
 #include <geos_c.h>
 

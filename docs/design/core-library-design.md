@@ -8,8 +8,8 @@
 - 目标形态：QGIS 式的地图可视化 + 要素编辑软件；技术栈 C++17 / Qt 6 / CMake / PostgreSQL+PostGIS / GEOS / PROJ。
 - 分层：`core`（无 GUI）→ `gui`（地图画布与工具）→ `app`（组装与插件）。数据源一律经 `DataProvider` 接口接入，core 不感知具体来源。
 - 与现有 osm_workbench 的关系：本库是通用 GIS 数据模型（QGIS 风格），与现有
-  `src/core` 下的 OSM 专用模型（model/parser/io/stats，`osm::` 命名空间）并存于
-  同一 `osm_core` 静态库中，命名空间为 `core::`。
+  `src/core` 下的 OSM 专用代码（data/osm、io/parser、io/format、algo/stats、
+  algo/qa，`osm::` 命名空间）并存于同一 `osm_core` 静态库中，命名空间为 `core::`。
 
 ## 2. 设计原则（必须严格遵守）
 
@@ -26,24 +26,36 @@
 
 ```
 src/core/
-├── feature/     FeatureId / Field / Fields / Feature（值语义数据模型）
-├── geometry/    WkbType / Geometry / CoordinateReferenceSystem / CoordinateTransform / SpatialIndex
-├── provider/    DataProvider / FeatureIterator / DataProviderRegistry / DataSourceURI
-└── layer/       VectorLayer / EditBuffer
+├── data/       数据层：数据模型与几何
+│   ├── feature/      FeatureId / Field / Fields / Feature（值语义要素模型）
+│   ├── geometry/     WkbType / Geometry / CoordinateReferenceSystem /
+│   │                 CoordinateTransform / SpatialIndex
+│   └── osm/          OsmData / Node / Way / Relation（OSM 专用模型）
+├── io/         IO 层：数据进出边界
+│   ├── parser/       OSM XML / PBF 解析器
+│   ├── format/       .osmx 二进制读写 + JSON 导出
+│   └── provider/     DataProvider / FeatureIterator / DataProviderRegistry /
+│                     DataSourceURI（规划中）
+├── algo/       算法层：对数据做计算
+│   ├── stats/        统计
+│   └── qa/           质检/拓扑（后续 cleaner 也在此层）
+└── layer/      图层层：VectorLayer / EditBuffer（规划中）
 ```
 
 依赖规则（单向，无环）：
 
 ```
-geometry ──→ （仅 GEOS/PROJ/QtCore）
-feature  ──→ geometry
-provider ──→ feature + geometry
-layer    ──→ provider + feature + geometry
+data.geometry ──→ （仅 GEOS/PROJ/QtCore）
+data.feature  ──→ data.geometry
+io            ──→ data
+algo          ──→ data
+layer         ──→ io + data + algo
 ```
 
 - `Feature` 不持有 `Fields`（由 VectorLayer 持有，Feature 只按索引存值）。
 - `Geometry.h` 不包含 `geos_c.h`（只前置声明 `GEOSGeom_t`），使用方无需 GEOS 头文件。
 - `Geometry` 对 `CoordinateTransform` 只前置声明，`transformed()` 的定义随 CoordinateTransform 落地。
+- include 一律以 `src/core` 为根（如 `#include "data/feature/Fields.h"`）。
 
 ## 4. 技术决策记录
 
@@ -138,6 +150,5 @@ isGeographic 等 PROJ 能力统一落到 CoordinateTransform。
 - 进度：FeatureId → Fields → Geometry → Feature → CoordinateReferenceSystem 已落地；
   下一批 CoordinateTransform（依赖 PROJ，同样按可选依赖处理）→ FeatureIterator →
   DataProvider → DataProviderRegistry → DataSourceURI → EditBuffer → VectorLayer → SpatialIndex。
-- 待用户拍板：① 新模块命名空间 `core`（现有 OSM 代码为 `osm::`）；② 目录
-  `src/core/feature|geometry|...` 是否要独立成库；③ PROJ 安装方式
-  （conda/vcpkg/OSGeo4W/自编译）。
+- 待用户拍板：① 新模块命名空间 `core`（现有 OSM 代码为 `osm::`）；②
+  `src/core` 是否要独立成库；③ PROJ 安装方式（conda/vcpkg/OSGeo4W/自编译）。

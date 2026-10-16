@@ -14,7 +14,7 @@
 #pragma once
 
 #include "FeatureId.h"
-#include "geometry/Geometry.h"
+#include "data/geometry/Geometry.h"
 
 #include <QtCore/qmetatype.h>
 #include <QtCore/qstring.h>

@@ -4,7 +4,7 @@
 //       QVariant 往返。
 // ============================================================================
 
-#include "geometry/CoordinateReferenceSystem.h"
+#include "data/geometry/CoordinateReferenceSystem.h"
 
 #include <QtTest>
 

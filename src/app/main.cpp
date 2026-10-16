@@ -16,7 +16,7 @@
 // ============================================================================
 
 #include "appcontroller.h"
-#include "model/osmdata.h"
+#include "data/osm/osmdata.h"
 #include "ui/mainwindow.h"
 #include "ui/thememanager.h"
 

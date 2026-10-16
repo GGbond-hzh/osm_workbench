@@ -4,8 +4,8 @@
 //       QVariant 往返；几何相关用 GEOS 宏守卫（装 GEOS 后自动启用）。
 // ============================================================================
 
-#include "feature/Feature.h"
-#include "feature/Fields.h"
+#include "data/feature/Feature.h"
+#include "data/feature/Fields.h"
 
 #include <QtTest>
 

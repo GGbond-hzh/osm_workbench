@@ -17,9 +17,9 @@
 // 调用：osm_cli 的 --topology / --topology-csv，以及 app 侧 TopologyWorker。
 // ============================================================================
 
-#include "qa/topologycheck.h"
+#include "algo/qa/topologycheck.h"
 
-#include "model/element.h"
+#include "data/osm/element.h"
 
 #include <QElapsedTimer>
 #include <QHash>

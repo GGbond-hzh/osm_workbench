@@ -11,9 +11,9 @@
 // 调用：CLI（.osmx 输入）、ExportWorker（.osmx 源）、ParseWorker（GUI 导入）。
 // ============================================================================
 
-#include "io/osmbinaryreader.h"
-#include "io/osmformat.h"
-#include "model/osmdata.h"
+#include "io/format/osmbinaryreader.h"
+#include "io/format/osmformat.h"
+#include "data/osm/osmdata.h"
 
 #include <QDataStream>
 #include <QIODevice>

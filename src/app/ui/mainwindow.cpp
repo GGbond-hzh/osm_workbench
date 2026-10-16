@@ -17,7 +17,7 @@
 #include "mainwindow.h"
 
 #include "appcontroller.h"
-#include "qa/topologycheck.h"
+#include "algo/qa/topologycheck.h"
 #include "ui/docks/eventlogdock.h"
 #include "ui/docks/layersdock.h"
 #include "ui/docks/overviewdock.h"

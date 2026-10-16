@@ -9,7 +9,7 @@
 // 调用：各解析器逐元素调用 add*；统计、io 读写器读取各字段。
 // ============================================================================
 
-#include "model/osmdata.h"
+#include "data/osm/osmdata.h"
 
 namespace osm {
 

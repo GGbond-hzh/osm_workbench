@@ -14,8 +14,8 @@
 
 #pragma once
 
-#include "model/osmdata.h"
-#include "qa/topologycheck.h"
+#include "data/osm/osmdata.h"
+#include "algo/qa/topologycheck.h"
 
 #include <QAbstractItemModel>
 #include <QObject>

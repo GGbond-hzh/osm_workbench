@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include "parser/osmparser.h"
+#include "io/parser/osmparser.h"
 
 namespace osm {
 

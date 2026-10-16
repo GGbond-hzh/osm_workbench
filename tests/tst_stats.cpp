@@ -8,8 +8,8 @@
 // 调用：由 tests/CMakeLists.txt 注册为 ctest 用例。
 // ============================================================================
 
-#include "model/osmdata.h"
-#include "stats/osmstats.h"
+#include "data/osm/osmdata.h"
+#include "algo/stats/osmstats.h"
 
 #include <QtTest>
 

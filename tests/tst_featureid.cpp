@@ -3,7 +3,7 @@
 // 覆盖：默认值/取值、null 与 new 语义、比较、qHash、QVariant 往返。
 // ============================================================================
 
-#include "feature/FeatureId.h"
+#include "data/feature/FeatureId.h"
 
 #include <QtTest>
 

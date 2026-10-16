@@ -4,7 +4,7 @@
 //       构造运算、度量、深拷贝/移动、值相等、包围盒、类型识别。
 // ============================================================================
 
-#include "geometry/Geometry.h"
+#include "data/geometry/Geometry.h"
 
 #include <QtTest>
 

@@ -11,9 +11,9 @@
 // ============================================================================
 
 #include "parseworker.h"
-#include "io/osmbinaryreader.h"
-#include "model/osmdata.h"
-#include "parser/osmparser.h"
+#include "io/format/osmbinaryreader.h"
+#include "data/osm/osmdata.h"
+#include "io/parser/osmparser.h"
 
 #include <QElapsedTimer>
 #include <QFile>

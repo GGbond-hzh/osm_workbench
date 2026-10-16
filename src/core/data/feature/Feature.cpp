@@ -3,9 +3,9 @@
 // 说明见 Feature.h；非平凡逻辑只有越界语义与全量比较。
 // ============================================================================
 
-#include "feature/Feature.h"
+#include "data/feature/Feature.h"
 
-#include "feature/Fields.h"
+#include "data/feature/Fields.h"
 
 namespace core {
 
