@@ -35,7 +35,10 @@ QIcon makeIcon(const QString &key, const QColor &color, int size)
     p.setBrush(Qt::NoBrush);
 
     // ---- 文件类 ----
-    if (key == QLatin1String("new")) {
+    if (key == QLatin1String("check")) {
+        p.drawRoundedRect(QRectF(3, 3, 18, 18), 3, 3);
+        p.drawPolyline(QPolygonF({QPointF(6, 12), QPointF(10, 16), QPointF(18, 7)}));
+    } else if (key == QLatin1String("new")) {
         // 一页纸 + 右上折角
         QPainterPath page;
         page.moveTo(6, 3);
@@ -146,6 +149,16 @@ QIcon makeIcon(const QString &key, const QColor &color, int size)
         fill.setAlpha(70);
         p.fillPath(poly, fill);
         p.drawPath(poly);
+    } else if (key == QLatin1String("pan")) {
+        QPainterPath hand;
+        hand.moveTo(7, 20); hand.lineTo(3, 13);
+        hand.quadTo(2, 10, 5, 11); hand.lineTo(7, 14); hand.lineTo(7, 5);
+        hand.quadTo(8.5, 2, 10, 5); hand.lineTo(10, 11); hand.lineTo(10, 3);
+        hand.quadTo(11.5, 0, 13, 3); hand.lineTo(13, 11); hand.lineTo(13, 5);
+        hand.quadTo(14.5, 2, 16, 5); hand.lineTo(16, 12); hand.lineTo(16, 8);
+        hand.quadTo(18, 5, 19, 8); hand.lineTo(19, 16);
+        hand.lineTo(17, 21); hand.lineTo(8, 21); hand.closeSubpath();
+        p.drawPath(hand);
     } else if (key == QLatin1String("select")) {
         // 鼠标指针
         QPainterPath arrow;

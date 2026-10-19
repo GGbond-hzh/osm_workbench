@@ -13,6 +13,8 @@
 // ============================================================================
 
 #include "topologyworker.h"
+#include "io/datacache.h"
+#include <exception>
 
 #include "io/osmbinaryreader.h"
 #include "model/osmdata.h"
@@ -69,71 +71,25 @@ void TopologyWorker::setOptions(const osm::qa::TopologyOptions &options)
 
 void TopologyWorker::run()
 {
-    QFile file(m_path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        emit failed(tr("无法打开文件: %1").arg(file.errorString()));
-        return;
-    }
-
-    const QString suffix = QFileInfo(m_path).suffix().toLower();
-    const bool isOsmx = (suffix == QLatin1String("osmx"));
-    std::unique_ptr<osm::OsmParser> parser;
-    if (!isOsmx) {
-        parser = osm::OsmParser::createForPath(m_path);
-        if (!parser) {
-            emit failed(tr("不支持的文件格式（支持 .osm、.pbf 与 .osmx）"));
-            return;
-        }
-    }
-
-    auto data = std::make_shared<osm::OsmData>();
-    // 关键：拓扑检查要在完整要素上做，不能沿用 ParseWorker 的汇总模式。
-    // checkTopology 碰到 summaryOnly 数据会直接报错，这里是那次报错的正面预防。
-    data->summaryOnly = false;
-
-    QString error;
-    QElapsedTimer timer;
-    timer.start();
-    const qint64 baselineBytes = currentWorkingSetBytes();
-
-    const auto parseProgress = [this](double p) {
-        emit progressChanged(int(p * kParseProgressShare * 100.0));
-    };
-    bool ok = false;
-    if (isOsmx) {
-        osm::io::OsmBinaryReader reader;
-        ok = reader.read(file, *data, &error, parseProgress, &m_cancel);
-    } else {
-        ok = parser->parse(file, *data, &error, parseProgress, &m_cancel);
-    }
-    if (!ok) {
-        emit failed(error.isEmpty() ? tr("解析失败") : error);
-        return;
-    }
-    // 解析完成后源文件本身可以关掉了：后面全部在内存里的数据上做
-    file.close();
-
-    const auto checkProgress = [this](double p) {
-        emit progressChanged(int((kParseProgressShare + (1.0 - kParseProgressShare) * p) * 100.0));
-    };
-    auto report = std::make_shared<osm::qa::TopologyReport>(
-        osm::qa::checkTopology(*data, m_options, checkProgress, &m_cancel));
-
-    // 报告已经装好了问题明细与计数，完整要素不再需要，尽早释放——省级数据下
-    // 这一份 OsmData 就是上 GB 的内存，留到线程结束时才放没有意义
-    data.reset();
-
-    if (!report->ok()) {
-        emit failed(report->error);
-        return;
-    }
-
-    const qint64 peakBytes = peakWorkingSetBytes();
-    const qint64 netPeakBytes = (baselineBytes >= 0 && peakBytes >= 0)
-                                    ? qMax<qint64>(0, peakBytes - baselineBytes)
-                                    : -1;
-    emit progressChanged(100);
-    emit finished(std::move(report), timer.elapsed(), netPeakBytes);
+    const auto fail = [this](const QString &message) { emit failed(m_cancel.load() ? tr("检查已取消") : message); };
+    try {
+        QElapsedTimer timer; timer.start();
+        const qint64 baseline = currentWorkingSetBytes();
+        int last = -1;
+        const auto progress = [this, &last](int p) { if (p > last) { last = p; emit progressChanged(p); } };
+        QString error;
+        auto data = m_data ? m_data : osm::io::loadAnalysisData(m_path, &error, [&](double p) { progress(int(p * 50)); }, &m_cancel,
+            [this](const QString &phase) { emit phaseChanged(phase); });
+        if (!data) { fail(error); return; }
+        emit phaseChanged(tr("检查悬挂边、孤立节点与重复节点"));
+        auto report = std::make_shared<osm::qa::TopologyReport>(osm::qa::checkTopology(*data, m_options,
+            [&](double p) { progress(50 + int(p * 49)); }, &m_cancel));
+        if (!report->ok() || m_cancel.load()) { fail(report->error); return; }
+        data.reset();
+        const auto peak = peakWorkingSetBytes();
+        const auto net = baseline >= 0 && peak >= 0 ? qMax<qint64>(0, peak - baseline) : -1;
+        progress(100); emit finished(std::move(report), timer.elapsed(), net);
+    } catch (const std::exception &e) { fail(tr("拓扑检查失败：%1").arg(QString::fromUtf8(e.what()))); }
 }
 
 void TopologyWorker::cancel()

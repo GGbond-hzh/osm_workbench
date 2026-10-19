@@ -19,6 +19,10 @@
 #include "appcontroller.h"
 #include "qa/topologycheck.h"
 #include "ui/docks/eventlogdock.h"
+#include "ui/docks/featureinfodock.h"
+#include "ui/docks/editordock.h"
+#include "ui/docks/attributedock.h"
+#include "ui/docks/allchecksdock.h"
 #include "ui/docks/layersdock.h"
 #include "ui/docks/overviewdock.h"
 #include "ui/docks/propertiesdock.h"
@@ -33,8 +37,10 @@
 #include "ui/widgets/mapcanvaswidget.h"
 
 #include <QAction>
+#include <QActionGroup>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QCursor>
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -53,11 +59,14 @@
 #include <QSet>
 #include <QSettings>
 #include <QStatusBar>
+#include <QTabBar>
+#include <QTabWidget>
 #include <QTimer>
 #include <QToolBar>
 #include <QUrl>
 
 #include <utility>
+#include <algorithm>
 
 namespace app {
 
@@ -76,11 +85,90 @@ constexpr qint64 kLargeFileConfirmBytes = 10 * 1024 * 1024;
 constexpr int kMarkerBudgetPerType = 2000;
 
 // 窗口最小尺寸。由各部分的最小宽度反推：
-//   左侧绘制工具栏 ~88 + 图层面板 200 + 中央画布 >=200 + 右侧面板 320 + 分隔条
+//   左侧工具栏 ~88 + 图层面板 200 + 画布 260 + 右侧内容 340 + 导航约104 + 分隔条
 // 这个值同时要能被停靠面板的 minimumWidth 容纳——窗口最小值小于面板最小值之和
 // 时，QMainWindow 不会自动放大窗口，而是让面板溢出到窗口边框之外。
-constexpr int kMinimumWidth = 900;
+constexpr int kMinimumWidth = 1024;
 constexpr int kMinimumHeight = 560;
+
+// Keep Qt's native dock tabs (including drag, keyboard navigation and raise()),
+// but display their names horizontally in a vertical navigation rail.
+// Only direct QMainWindow tab bars are affected; tabs inside reports stay intact.
+class DockPanelNavigation final : public QObject
+{
+public:
+    explicit DockPanelNavigation(QMainWindow *window) : QObject(window), m_window(window)
+    {
+        window->setTabPosition(Qt::RightDockWidgetArea, QTabWidget::West);
+        window->installEventFilter(this);
+        connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
+                [this] { refresh(); });
+        refresh();
+    }
+
+protected:
+    bool eventFilter(QObject *object, QEvent *event) override
+    {
+        if (object == m_window && (event->type() == QEvent::LayoutRequest ||
+                                  event->type() == QEvent::ChildAdded)) {
+            if (!m_refreshPending) {
+                m_refreshPending = true;
+                QTimer::singleShot(0, this, [this] { m_refreshPending = false; refresh(); });
+            }
+        }
+        auto *bar = qobject_cast<QTabBar *>(object);
+        if (!bar || event->type() != QEvent::Paint ||
+            (bar->shape() != QTabBar::RoundedWest && bar->shape() != QTabBar::TriangularWest))
+            return QObject::eventFilter(object, event);
+
+        const auto &theme = ThemeManager::instance().theme();
+        QPainter painter(bar);
+        painter.fillRect(bar->rect(), theme.bg2);
+        painter.setRenderHint(QPainter::Antialiasing);
+        for (int i = 0; i < bar->count(); ++i) {
+            const QRect rect = bar->tabRect(i).adjusted(3, 2, -3, -2);
+            if (!rect.intersects(bar->rect())) continue;
+            const bool selected = i == bar->currentIndex();
+            const bool hovered = rect.contains(bar->mapFromGlobal(QCursor::pos()));
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(selected ? theme.accentSoft : hovered ? theme.bg4 : theme.bg2);
+            painter.drawRoundedRect(rect, 4, 4);
+            if (selected) painter.fillRect(QRect(rect.left(), rect.top() + 6, 3, rect.height() - 12), theme.accent);
+            painter.setPen(selected ? theme.accent : theme.text1);
+            painter.drawText(rect.adjusted(12, 0, -8, 0), Qt::AlignVCenter | Qt::AlignLeft,
+                             bar->tabText(i));
+            if (bar->hasFocus() && selected) {
+                QPen pen(theme.accent); pen.setStyle(Qt::DotLine); painter.setPen(pen);
+                painter.setBrush(Qt::NoBrush); painter.drawRoundedRect(rect.adjusted(2, 2, -2, -2), 3, 3);
+            }
+        }
+        return true;
+    }
+
+private:
+    void refresh()
+    {
+        for (auto *bar : m_window->findChildren<QTabBar *>(QString(), Qt::FindDirectChildrenOnly)) {
+            if (bar->shape() != QTabBar::RoundedWest && bar->shape() != QTabBar::TriangularWest) continue;
+            int width = 0;
+            for (int i = 0; i < bar->count(); ++i) {
+                width = qMax(width, bar->fontMetrics().horizontalAdvance(bar->tabText(i)));
+                bar->setTabToolTip(i, bar->tabText(i));
+            }
+            const int height = qMax(34, bar->fontMetrics().height() + 16);
+            const QString style = QStringLiteral("QTabBar::tab { width: %1px; height: %2px; padding: 0px; margin: 0px; border: none; }")
+                                      .arg(width + 28).arg(height);
+            if (bar->styleSheet() != style) bar->setStyleSheet(style);
+            bar->setElideMode(Qt::ElideNone);
+            bar->setExpanding(false);
+            bar->setUsesScrollButtons(true);
+            bar->installEventFilter(this);
+            bar->update();
+        }
+    }
+    QMainWindow *m_window;
+    bool m_refreshPending = false;
+};
 
 // 工具栏上需要在其「之前」插入分隔线的功能 id。
 // 之所以写成显式清单而不是从 order 推导：工具栏分组是视觉决策，与功能目录的
@@ -220,6 +308,7 @@ MainWindow::MainWindow(AppController *ctrl, QWidget *parent)
     connectController();
 
     readSettings();   // 恢复几何/布局/主题/最近文件（会覆盖默认可见性）
+    new DockPanelNavigation(this);
     refreshIcons();
     updateActionStates();
     updateWindowTitle();
@@ -258,6 +347,14 @@ void MainWindow::buildActions()
         const QString id = spec.id;
         connect(action, &QAction::triggered, this, [this, id] { triggerFeature(id); });
     }
+    auto *mapTools = new QActionGroup(this);
+    mapTools->setExclusive(true);
+    for (const auto &id : {"tool.select", "tool.pan", "tool.zoomin", "tool.zoomout", "tool.node", "tool.road", "tool.area"}) {
+        auto *action = m_actions.value(QString::fromLatin1(id));
+        action->setCheckable(true);
+        mapTools->addAction(action);
+    }
+    m_actions.value(QStringLiteral("tool.select"))->setChecked(true);
 }
 
 void MainWindow::buildMenus()
@@ -283,6 +380,8 @@ void MainWindow::buildMenus()
 
     // ---------------- 编辑 ----------------
     QMenu *editMenu = bar->addMenu(tr("编辑"));
+    editMenu->addAction(m_actions.value(QStringLiteral("edit.session")));
+    editMenu->addSeparator();
     editMenu->addAction(m_actions.value(QStringLiteral("edit.undo")));
     editMenu->addAction(m_actions.value(QStringLiteral("edit.redo")));
     editMenu->addSeparator();
@@ -311,6 +410,9 @@ void MainWindow::buildMenus()
 
     QMenu *dockMenu = viewMenu->addMenu(tr("面板"));
     const QStringList dockOrder = { QStringLiteral("LayersDock"), QStringLiteral("OverviewDock"),
+                                    QStringLiteral("FeatureInfoDock"), QStringLiteral("EditorDock"),
+                                    QStringLiteral("AttributeDock"),
+                                    QStringLiteral("AllChecksDock"),
                                     QStringLiteral("TagDistributionDock"),
                                     QStringLiteral("TopologyDock"),
                                     QStringLiteral("PropertiesDock"), QStringLiteral("EventLogDock"),
@@ -320,6 +422,11 @@ void MainWindow::buildMenus()
             dockMenu->addAction(dock->toggleViewAction());
     }
 
+    viewMenu->addSeparator();
+    viewMenu->addAction(m_actions.value(QStringLiteral("tool.select")));
+    viewMenu->addAction(m_actions.value(QStringLiteral("tool.pan")));
+    viewMenu->addAction(m_actions.value(QStringLiteral("tool.zoomin")));
+    viewMenu->addAction(m_actions.value(QStringLiteral("tool.zoomout")));
     viewMenu->addSeparator();
     viewMenu->addAction(m_actions.value(QStringLiteral("view.zoomin")));
     viewMenu->addAction(m_actions.value(QStringLiteral("view.zoomout")));
@@ -405,6 +512,7 @@ void MainWindow::buildToolBars()
             if (spec.toolbarGroup == QLatin1String(group.key))
                 specs.append(&spec);
         }
+        std::stable_sort(specs.begin(), specs.end(), [](const auto *a, const auto *b) { return a->order < b->order; });
         if (specs.isEmpty())
             continue;
 
@@ -449,8 +557,12 @@ void MainWindow::buildDocks()
     m_eventDock = new EventLogDock(this);
     m_roadmapDock = new RoadmapDock(this);
     m_topologyDock = new TopologyDock(m_ctrl, this);
+    m_featureInfoDock = new FeatureInfoDock(m_canvas, this);
+    m_editorDock = new EditorDock(m_ctrl, m_canvas, this);
+    m_attributeDock = new AttributeDock(this);
+    m_allChecksDock = new AllChecksDock(m_ctrl, this);
 
-    // 右侧是 6 个面板堆叠成标签页，宽度不足时标签与内容都会省略号化。
+    // 右侧共享同一块内容区域，面板入口由纵向导航完整展示。
     // 拓扑检查排在标签分布之后：作业2 的截图主角是它，但不该在一启动就顶掉
     // 概览面板——tabifyDockWidget 是追加，所以顺序即下面的调用顺序。
     m_overviewDock->setMinimumWidth(320);
@@ -464,12 +576,21 @@ void MainWindow::buildDocks()
     tabifyDockWidget(m_topologyDock, m_propertiesDock);
     tabifyDockWidget(m_propertiesDock, m_eventDock);
     tabifyDockWidget(m_eventDock, m_roadmapDock);
+    tabifyDockWidget(m_overviewDock, m_featureInfoDock);
+    tabifyDockWidget(m_overviewDock, m_attributeDock);
+    tabifyDockWidget(m_overviewDock, m_allChecksDock);
+    tabifyDockWidget(m_overviewDock, m_editorDock);
+    m_editorDock->hide();
     m_overviewDock->raise();
     m_roadmapDock->hide(); // 路线图按需由「帮助 → 功能路线图」唤出
 
     for (QDockWidget *dock : { static_cast<QDockWidget *>(m_layersDock),
                                static_cast<QDockWidget *>(m_overviewDock),
                                static_cast<QDockWidget *>(m_tagsDock),
+                               static_cast<QDockWidget *>(m_featureInfoDock),
+                               static_cast<QDockWidget *>(m_editorDock),
+                               static_cast<QDockWidget *>(m_attributeDock),
+                               static_cast<QDockWidget *>(m_allChecksDock),
                                static_cast<QDockWidget *>(m_topologyDock),
                                static_cast<QDockWidget *>(m_propertiesDock),
                                static_cast<QDockWidget *>(m_eventDock),
@@ -479,15 +600,49 @@ void MainWindow::buildDocks()
 
     // 面板只负责展示与交互，动作（导出、定位）一律交给主窗口：文件对话框与
     // 事件日志都在这一层，面板重复实现一遍只会多出两份日志口径
+    connect(m_allChecksDock, &AllChecksDock::runRequested, this, &MainWindow::actAllChecks);
+    connect(m_allChecksDock, &AllChecksDock::detailsRequested, this, [this](int check) {
+        if (check < 3) actTopology(check == 0 ? QStringLiteral("dangling") : check == 1 ? QStringLiteral("isolated") : QStringLiteral("duplicate"));
+        else actAttributes(check - 3);
+    });
+    connect(m_attributeDock, &AttributeDock::issueActivated, this, &MainWindow::onIssueActivated);
     connect(m_topologyDock, &TopologyDock::exportRequested, this, &MainWindow::actExportIssues);
     connect(m_topologyDock, &TopologyDock::issueActivated, this,
             &MainWindow::onIssueActivated);
 
-    // 图层开关转发给画布（画布记录状态，几何渲染接入后立即生效）
-    connect(m_layersDock, &LayersDock::layerVisibilityChanged,
-            m_canvas, &MapCanvasWidget::setLayerVisible);
-    // 画布内部拖放与主窗口拖放走到同一个加载入口
-    connect(m_canvas, &MapCanvasWidget::fileDropped, this, &MainWindow::loadFile);
+    connect(m_ctrl, &AppController::editFailed, this, [this](const QString &message) {
+        addEvent(message, EventKind::Error); setStatusText(message, QStringLiteral("red"));
+        showNotice(this, QMessageBox::Warning, tr("编辑提示"), message);
+    });
+    connect(m_ctrl, &AppController::editingChanged, this, [this] { updateActionStates(); updateWindowTitle(); });
+    connect(m_ctrl, &AppController::editedFeatureReady, m_canvas, &MapCanvasWidget::selectFeature);
+    connect(m_ctrl, &AppController::editApplied, this, [this](int, qint64 id) {
+        m_topologyDock->clear(); m_attributeDock->setReport({}, {}); m_allChecksDock->refresh();
+        m_canvas->clearIssueMarkers();
+        addEvent(tr("已应用要素 %1 的编辑；旧检测结果已失效，请重新检测。导出勾选图层将包含这些修改。").arg(id), EventKind::Success);
+        setStatusText(tr("编辑已应用到工作区，请导出保存；需要时重新运行检测。"), QStringLiteral("green"));
+    });
+    connect(m_editorDock, &EditorDock::drawRequested, this, [this](int type, bool area) {
+        const auto id = type==0 ? QStringLiteral("tool.node") : area ? QStringLiteral("tool.area") : QStringLiteral("tool.road");
+        m_canvas->setTool(type==0 ? MapCanvasWidget::Tool::Node : area ? MapCanvasWidget::Tool::Area : MapCanvasWidget::Tool::Road);
+        m_actions.value(id)->setChecked(true); m_canvas->setFocus();
+    });
+    connect(m_canvas, &MapCanvasWidget::drawingFinished, m_editorDock, &EditorDock::setDraftGeometry);
+    connect(m_layersDock, &LayersDock::removeLayerRequested, this, [this](const QString &id) {
+        if (confirmDiscardEdits(id)) m_ctrl->removeFileLayer(id, true);
+    });
+    connect(m_attributeDock, &AttributeDock::editFeatureRequested, m_editorDock, [this](int type,qint64 id) {m_editorDock->openFeature(type,id);});
+    connect(m_topologyDock, &TopologyDock::editFeatureRequested, m_editorDock, [this](int type,qint64 id) {m_editorDock->openFeature(type,id);});
+    connect(m_layersDock, &LayersDock::addFilesRequested, this, &MainWindow::actOpenFile);
+    connect(m_layersDock, &LayersDock::fitLayerRequested, this, [this](const QString &id) {
+        for (const auto &file : m_ctrl->fileLayers()) {
+            if (file.id == id && file.scene && file.scene->bounds.valid) {
+                m_canvas->setBounds(file.scene->bounds);
+                break;
+            }
+        }
+    });
+    connect(m_canvas, &MapCanvasWidget::filesDropped, this, &MainWindow::loadFiles);
     connect(m_canvas, &MapCanvasWidget::cursorMoved, this, [this](double lon, double lat) {
         Q_UNUSED(lon);
         Q_UNUSED(lat);
@@ -529,13 +684,47 @@ void MainWindow::connectController()
     connect(m_ctrl, &AppController::progressChanged, this, &MainWindow::onProgressChanged);
     connect(m_ctrl, &AppController::filePathChanged, this, &MainWindow::onFilePathChanged);
     connect(m_ctrl, &AppController::statsChanged, this, &MainWindow::onStatsChanged);
+    connect(m_ctrl, &AppController::layersChanged, this, &MainWindow::onLayersChanged);
+    connect(m_ctrl, &AppController::filesLoadFinished, this, [this] {
+        setStatusText(tr("文件图层加载完成"), QString());
+        updateActionStates();
+    });
     connect(m_ctrl, &AppController::boundsChanged, this, &MainWindow::onBoundsChanged);
     connect(m_ctrl, &AppController::parseFinished, this, &MainWindow::onParseFinished);
     connect(m_ctrl, &AppController::parseFailed, this, &MainWindow::onParseFailed);
     connect(m_ctrl, &AppController::exportFinished, this, &MainWindow::onExportFinished);
     connect(m_ctrl, &AppController::exportFailed, this, &MainWindow::onExportFailed);
     connect(m_ctrl, &AppController::topologyFinished, this, &MainWindow::onTopologyFinished);
+    connect(m_ctrl, &AppController::attributesFinished, this, [this] {
+        m_allChecksDock->refresh();
+        m_attributeDock->setReport(m_ctrl->attributeReport(), m_ctrl->filePath(), m_ctrl->attributesElapsedMs());
+        m_attributeDock->showType(static_cast<osm::qa::AttributeType>(m_attributeRequestedType));
+        m_attributeDock->show(); m_attributeDock->raise();
+        const auto report = m_ctrl->attributeReport();
+        if (report) addEvent(tr("属性分析完成：%1；名称问题 %2，等级建议 %3，单行待核实 %4。")
+            .arg(m_ctrl->sourceFileName()).arg(report->counts[0]).arg(report->counts[1]).arg(report->counts[2]), EventKind::Success);
+        setStatusText(tr("道路属性分析完成"), QStringLiteral("green")); updateActionStates();
+    });
+    connect(m_ctrl, &AppController::attributesFailed, this, [this](const QString &message) {
+        m_attributeDock->setReport(m_ctrl->attributeReport(), m_ctrl->filePath(), m_ctrl->attributesElapsedMs());
+        addEvent(tr("属性分析未完成：%1").arg(message), EventKind::Error);
+        setStatusText(tr("属性分析未完成"), QStringLiteral("red")); updateActionStates();
+        showNotice(this, QMessageBox::Information, tr("属性分析未完成"), message);
+    });
     connect(m_ctrl, &AppController::topologyFailed, this, &MainWindow::onTopologyFailed);
+    connect(m_ctrl, &AppController::allChecksFinished, this, [this] {
+        refreshTopologyView();
+        m_attributeDock->setReport(m_ctrl->attributeReport(), m_ctrl->filePath(), m_ctrl->attributesElapsedMs());
+        m_allChecksDock->refresh(); m_allChecksDock->show(); m_allChecksDock->raise();
+        addEvent(tr("一键六项检查完成：%1；结果已缓存，右侧可查看各项明细。").arg(m_ctrl->sourceFileName()), EventKind::Success);
+        setStatusText(tr("六项检查完成"), QStringLiteral("green")); updateActionStates();
+    });
+    connect(m_ctrl, &AppController::allChecksFailed, this, [this](const QString &message) {
+        m_allChecksDock->refresh();
+        addEvent(tr("一键检查未完成：%1").arg(message), EventKind::Error);
+        setStatusText(tr("一键检查未完成"), QStringLiteral("red")); updateActionStates();
+        showNotice(this, QMessageBox::Information, tr("一键检查未完成"), message);
+    });
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged,
             this, &MainWindow::onThemeChanged);
 }
@@ -545,6 +734,30 @@ void MainWindow::registerHandlers()
     // 约定：功能目录中标为 Implemented 的条目必须在此登记处理器，
     //       triggerFeature() 找不到处理器时会打印 qWarning 以便及早发现漏登记。
     m_handlers = {
+        { QStringLiteral("edit.delete"), [this] { m_editorDock->deleteCurrentNode(); } },
+        { QStringLiteral("job2.allchecks"), [this] { actAllChecks(); } },
+        { QStringLiteral("job2.attr.roadname"), [this] { actAttributes(0); } },
+        { QStringLiteral("job2.attr.roadclass"), [this] { actAttributes(1); } },
+        { QStringLiteral("job2.attr.oneway"), [this] { actAttributes(2); } },
+        { QStringLiteral("edit.session"), [this] {
+            if (m_ctrl->editing()) {
+                if (!m_editorDock->canLeave()) return;
+                m_canvas->cancelDrawing(); m_ctrl->stopEditing(); m_editorDock->finishSession();
+            } else {
+                m_editorDock->show(); m_editorDock->raise();
+                const auto selected=m_canvas->selectedElement();
+                if (selected.valid()&&selected.layer<=2&&selected.fileId==m_ctrl->activeLayerId())
+                    m_editorDock->openFeature(selected.layer,selected.id());
+                else m_ctrl->beginEditing();
+            }
+        } },
+        { QStringLiteral("tool.node"), [this] { if(!m_editorDock->canLeave()){updateActionStates();return;} m_editorDock->newFeature(0); m_canvas->setTool(MapCanvasWidget::Tool::Node); } },
+        { QStringLiteral("tool.road"), [this] { if(!m_editorDock->canLeave()){updateActionStates();return;} m_editorDock->newFeature(1); m_canvas->setTool(MapCanvasWidget::Tool::Road); } },
+        { QStringLiteral("tool.area"), [this] { if(!m_editorDock->canLeave()){updateActionStates();return;} m_editorDock->newFeature(1,true); m_canvas->setTool(MapCanvasWidget::Tool::Area); } },
+        { QStringLiteral("tool.select"), [this] { m_canvas->setTool(MapCanvasWidget::Tool::Select); } },
+        { QStringLiteral("tool.pan"), [this] { m_canvas->setTool(MapCanvasWidget::Tool::Pan); } },
+        { QStringLiteral("tool.zoomin"), [this] { m_canvas->setTool(MapCanvasWidget::Tool::ZoomIn); } },
+        { QStringLiteral("tool.zoomout"), [this] { m_canvas->setTool(MapCanvasWidget::Tool::ZoomOut); } },
         { QStringLiteral("file.new"), [this] { actNewWorkspace(); } },
         { QStringLiteral("file.open"), [this] { actOpenFile(); } },
         { QStringLiteral("file.close"), [this] { actCloseFile(); } },
@@ -606,9 +819,19 @@ void MainWindow::triggerFeature(const QString &id)
 // 已实现功能的处理器
 // ============================================================================
 
+bool MainWindow::confirmDiscardEdits(const QString &id)
+{
+    if (!m_editorDock->canLeave()) return false;
+    if (!m_ctrl->hasUnsavedEdits(id)) return true;
+    return askConfirm(this, tr("尚未导出的编辑"),
+        tr("存在尚未导出的修改。关闭或移除会丢失这些修改。请返回后导出左侧勾选文件保存。\n仍然放弃修改吗？"),
+        tr("放弃修改"), tr("返回"));
+}
 void MainWindow::actNewWorkspace()
 {
-    m_ctrl->clearFile();
+    if (!confirmDiscardEdits()) return;
+    m_ctrl->clearWorkspace(true);
+    m_editorDock->finishSession();
     m_eventDock->clearEvents();
     addEvent(tr("已新建工作区"), EventKind::Info);
     setStatusText(tr("就绪"), QString());
@@ -620,22 +843,24 @@ void MainWindow::actOpenFile()
     const QString current = m_ctrl->filePath();
     const QString startDir = current.isEmpty() ? QDir::homePath()
                                                : QFileInfo(current).absolutePath();
-    const QString path = QFileDialog::getOpenFileName(
-        this, tr("打开 OSM 文件"), startDir,
+    const QStringList paths = QFileDialog::getOpenFileNames(
+        this, tr("添加 OSM 文件图层（可多选）"), startDir,
         tr("OSM 数据文件 (*.osm *.pbf *.osmx *.xml);;"
            "OSM XML (*.osm *.xml);;"
            "OSM PBF 二进制 (*.pbf);;"
            "OSMX 中间格式 (*.osmx);;"
            "所有文件 (*)"));
-    if (!path.isEmpty())
-        loadFile(path);
+    if (!paths.isEmpty())
+        loadFiles(paths);
 }
 
 void MainWindow::actCloseFile()
 {
     if (m_ctrl->filePath().isEmpty())
         return;
-    m_ctrl->clearFile();
+    if (!confirmDiscardEdits(m_ctrl->activeLayerId())) return;
+    m_ctrl->removeFileLayer(m_ctrl->activeLayerId(), true);
+    m_editorDock->finishSession();
     addEvent(tr("已关闭当前文件"), EventKind::Info);
     setStatusText(tr("就绪"), QString());
 }
@@ -675,9 +900,14 @@ void MainWindow::actCancel()
 
 void MainWindow::actExport(const QString &format)
 {
-    if (!m_ctrl->hasStats()) {
+    if (m_editorDock->hasPendingChanges()) {
+        m_editorDock->show();m_editorDock->raise();
+        showNotice(this,QMessageBox::Information,tr("请先应用属性"),tr("右侧表单中还有尚未应用的内容。请先点击“应用到工作区”，再导出左侧勾选文件。"));return;
+    }
+    const auto sources = m_ctrl->checkedExportFiles();
+    if (sources.isEmpty()) {
         showNotice(this, QMessageBox::Information, tr("尚无数据"),
-                   tr("请先解析一个文件，再导出解析结果。"));
+                   tr("请先在左侧勾选需要导出的文件图层。"));
         return;
     }
 
@@ -702,9 +932,11 @@ void MainWindow::actExport(const QString &format)
         caption = tr("导出为 %1").arg(asJson ? tr("JSON") : tr("OSMX"));
     }
 
-    const QFileInfo source(m_ctrl->filePath());
+    caption = tr("导出左侧勾选的 %1 个文件图层（合并为一个文件）").arg(sources.size());
+    const QFileInfo source(sources.first());
     const QString suggested = source.absolutePath() + QLatin1Char('/')
-                              + source.completeBaseName() + QLatin1Char('.') + defaultSuffix;
+                              + (sources.size() > 1 ? QStringLiteral("merged_layers") : source.completeBaseName())
+                              + QLatin1Char('.') + defaultSuffix;
 
     QString selectedFilter;
     QString path = QFileDialog::getSaveFileName(this, caption, suggested, filter,
@@ -725,7 +957,8 @@ void MainWindow::actExport(const QString &format)
         path += QLatin1Char('.') + suffix;
 
     const QString formatName = (suffix == QLatin1String("json")) ? tr("JSON") : tr("OSMX");
-    addEvent(tr("开始导出 %1 → %2").arg(formatName, QFileInfo(path).fileName()),
+    addEvent(tr("导出左侧勾选的 %1 个完整文件图层，合并为 %2 → %3")
+                 .arg(sources.size()).arg(formatName, QFileInfo(path).fileName()),
              EventKind::Info);
     m_ctrl->exportTo(QUrl::fromLocalFile(path));
 }
@@ -749,7 +982,11 @@ void MainWindow::actZoomOut()
 
 void MainWindow::actZoomFit()
 {
-    m_canvas->fitToBounds();
+    const auto bounds = m_ctrl->workspaceBounds(true);
+    if (bounds.valid)
+        m_canvas->setBounds(bounds);
+    else
+        m_canvas->fitToBounds();
 }
 
 void MainWindow::actTopology(const QString &which)
@@ -785,6 +1022,31 @@ void MainWindow::actTopology(const QString &which)
              EventKind::Info);
     setStatusText(tr("正在做拓扑检查…"), QString());
     m_ctrl->runTopology();
+}
+
+void MainWindow::actAllChecks()
+{
+    if (m_ctrl->busy()) return;
+    m_allChecksDock->show(); m_allChecksDock->raise();
+    m_ctrl->runAllChecks();
+}
+
+void MainWindow::actAttributes(int type)
+{
+    if (m_ctrl->busy()) return;
+    if (!m_ctrl->hasStats()) {
+        showNotice(this, QMessageBox::Information, tr("尚无数据"), tr("请先选中并成功解析一个文件图层。")); return;
+    }
+    m_attributeRequestedType = type;
+    m_attributeDock->showType(static_cast<osm::qa::AttributeType>(type));
+    m_attributeDock->show(); m_attributeDock->raise();
+    if (m_ctrl->attributeReport()) {
+        m_attributeDock->setReport(m_ctrl->attributeReport(), m_ctrl->filePath(), m_ctrl->attributesElapsedMs());
+        setStatusText(tr("已显示当前文件的属性分析结果（已缓存）"), QString()); return;
+    }
+    m_attributeDock->showRunning(m_ctrl->sourceFileName());
+    addEvent(tr("开始道路属性分析：%1（完整读取后一次完成三项检查，不修改源文件）").arg(m_ctrl->sourceFileName()), EventKind::Info);
+    m_ctrl->runAttributes();
 }
 
 void MainWindow::actExportIssues()
@@ -849,16 +1111,18 @@ void MainWindow::actShowManual()
         "<ol>"
         "<li><b>打开文件</b>：菜单「文件 → 打开 OSM 文件…」（Ctrl+O），"
         "或把 .osm / .pbf / .osmx 文件直接拖进窗口。</li>"
-        "<li><b>开始解析</b>：按 F5 或点工具栏的「开始解析」。解析在后台线程进行，"
+        "<li><b>文件图层</b>：可多选文件添加，系统逐个后台解析；勾选文件控制显示，双击定位。"
+        "选中文件后按 F5 可重新解析，拓扑检查针对当前选中的文件；导出针对左侧勾选的文件图层。"
         "可随时按 Shift+F5 取消。大文件会先弹确认框。</li>"
+        "<li><b>地图操作</b>：顶部箭头单击选择要素，小手拖动地图；放大镜单击或拖框放大，缩小镜单击缩小。滚轮缩放、中键平移。右侧「要素信息」显示节点、路径或面状关系的 ID、坐标和标签；重叠要素可在候选列表中切换，Esc 清除选择。</li>"
         "<li><b>查看结果</b>：右侧「概览」显示要素计数与耗时，"
         "「标签分布」显示出现次数最多的标签键，「解析信息」汇总文件与范围信息，"
         "「事件日志」记录每一步操作。</li>"
         "<li><b>导出结果</b>：点工具栏的「导出…」，在保存对话框里选择格式"
         "（OSMX 二进制中间格式 / JSON）；菜单「文件 → 导出为 OSMX…/导出为 JSON…」"
-        "可直接指定格式。"
-        "中央画布会按数据的地理范围绘制经纬度网格——范围取自源文件的声明，"
-        "PBF 这类不含范围声明的数据则按节点经纬度极值推算。</li>"
+        "可直接指定格式。导出左侧勾选的完整文件图层，多个文件合并为一个；节点、路径、关系子项仅控制显示。"
+        "中央画布按实际经纬度叠加多个文件的道路、建筑、水域等要素，"
+        "图层面板还可分别控制每个文件的节点、路径和关系。</li>"
         "<li><b>拓扑检查（作业2）</b>：菜单「工具 → 数据清洗与质检（作业2）」下的"
         "「悬挂边检测」「孤立节点检测」「重复节点检测」三项。第一次点击会完整读取"
         "源文件并一次算完三项，结果缓存下来，因此再点另外两项只是切换标签页，不会"
@@ -917,20 +1181,22 @@ void MainWindow::actShowAbout()
 
 void MainWindow::onBusyChanged()
 {
+    m_allChecksDock->refresh();
     updateActionStates();
     if (m_ctrl->busy())
-        setStatusText(tr("正在处理…"), QString());
+        setStatusText(m_ctrl->taskPhase().isEmpty() ? tr("正在处理…") : m_ctrl->taskPhase(), QString());
     updateWindowTitle();
 }
 
 void MainWindow::onProgressChanged()
 {
+    if (m_allChecksDock->isVisible()) m_allChecksDock->updateSummary();
     const int value = m_ctrl->progress();
     m_progressBar->setValue(value);
     m_progressBar->setVisible(m_ctrl->busy() && value < 100);
 
     if (m_ctrl->busy())
-        setStatusText(tr("正在处理… %1%").arg(value), QString());
+        setStatusText(tr("%1… %2%").arg(m_ctrl->taskPhase().isEmpty() ? tr("正在处理") : m_ctrl->taskPhase()).arg(value), QString());
     else if (value == 100 && m_ctrl->hasStats())
         setStatusText(tr("解析完成"), QString());
 }
@@ -947,29 +1213,47 @@ void MainWindow::onFilePathChanged()
 
 void MainWindow::onStatsChanged()
 {
-    // 画布要区分「未加载数据」与「已加载但源文件没带范围信息」两种空态，
-    // 所以计数与范围分两个信号分别通知，画布各自持有独立状态。
-    m_canvas->setDataSummary(m_ctrl->hasStats(), m_ctrl->nodeCount(), m_ctrl->wayCount(),
-                             m_ctrl->relationCount());
-
-    // 统计消失（关文件、新建工作区、换文件）时拓扑结果也已作废，界面必须同步
-    // 清空，否则会拿上一个文件的问题点继续标在新文件上
-    if (!m_ctrl->hasStats()) {
-        m_topologyDock->clear();
-        m_canvas->clearIssueMarkers();
-    }
-
-    // hasStats 是三个拓扑命令的启用条件之一，而清空统计时 busy 可能没有任何
-    // 变化（onBusyChanged 不会来），不在这里补一次就会出现「没有数据但按钮还亮着」
+    m_allChecksDock->refresh();
+    refreshTopologyView();
+    m_attributeDock->setReport(m_ctrl->attributeReport(), m_ctrl->filePath(), m_ctrl->attributesElapsedMs());
     updateActionStates();
 }
 
 void MainWindow::onBoundsChanged()
 {
-    if (m_ctrl->boundsValid())
-        m_canvas->setBounds(m_ctrl->bounds());
-    else
-        m_canvas->clearBounds();
+    onLayersChanged();
+}
+
+void MainWindow::onLayersChanged()
+{
+    m_canvas->setMapLayers(m_ctrl->visibleMapLayers());
+    bool loaded = false;
+    qint64 nodes = 0, ways = 0, relations = 0;
+    for (const auto &file : m_ctrl->fileLayers()) {
+        if (!file.data)
+            continue;
+        loaded = true;
+        if (file.visible) {
+            nodes += file.data->summaryNodeCount;
+            ways += file.data->summaryWayCount;
+            relations += file.data->summaryRelationCount;
+        }
+    }
+    m_canvas->setDataSummary(loaded, nodes, ways, relations);
+    const auto bounds = m_ctrl->workspaceBounds();
+    const bool changed = bounds.valid != m_workspaceBounds.valid
+        || bounds.minLat != m_workspaceBounds.minLat || bounds.maxLat != m_workspaceBounds.maxLat
+        || bounds.minLon != m_workspaceBounds.minLon || bounds.maxLon != m_workspaceBounds.maxLon;
+    if (changed) {
+        m_workspaceBounds = bounds;
+        if (bounds.valid)
+            m_canvas->setBounds(bounds);
+        else
+            m_canvas->clearBounds();
+    }
+    refreshTopologyView();
+    updateWindowTitle();
+    updateActionStates();
 }
 
 void MainWindow::onParseFinished()
@@ -1021,13 +1305,47 @@ void MainWindow::onExportFailed(const QString &message)
 
 void MainWindow::onTopologyFinished()
 {
+    m_allChecksDock->refresh();
     const osm::qa::TopologyReport *report = m_ctrl->topologyReport();
     if (!report)
         return;
 
-    m_topologyDock->refresh();
+    refreshTopologyView();
     m_topologyDock->show();
     m_topologyDock->raise();
+
+    addEvent(tr("拓扑检查完成：悬挂边 %1（确认断链 %2）、孤立节点 %3、重复节点 %4 组，"
+                "耗时 %5")
+                 .arg(formatCount(report->danglingCount), formatCount(report->danglingConfirmedCount),
+                      formatCount(report->isolatedCount),
+                      formatCount(report->duplicateGroupCount),
+                      formatElapsed(qint64(m_ctrl->topologyElapsedMs()))),
+             EventKind::Success);
+    addEvent(tr("画布已标注 %1 个问题点（每类最多 %2 个）")
+                 .arg(formatCount(m_canvas->issueMarkerCount()))
+                 .arg(kMarkerBudgetPerType),
+             EventKind::Info);
+    if (report->truncated) {
+        addEvent(tr("问题明细超过保存上限已截断，面板中的列表不完整（计数仍为全量真实值）；"
+                    "完整清单请用「导出清单…」或命令行的 --topology-csv"),
+                 EventKind::Warning);
+    }
+
+    setStatusText(tr("拓扑检查完成"), QString("green"));
+    updateActionStates();
+}
+
+void MainWindow::refreshTopologyView()
+{
+    m_topologyDock->clear();
+    m_canvas->clearIssueMarkers();
+    const auto *report = m_ctrl->topologyReport();
+    if (!report)
+        return;
+    m_topologyDock->refresh();
+    if (!m_ctrl->activeLayerVisible())
+        return;
+    m_topologyDock->refresh();
 
     // 画布标注：按类型各取一段（见 kMarkerBudgetPerType）。取的是各自的
     // 前若干个——报告明细已按 id 升序，所以同一文件每次标的是同一批点。
@@ -1056,25 +1374,6 @@ void MainWindow::onTopologyFinished()
         m_canvas->setBounds(report->issuesBounds);
     m_canvas->setIssueMarkers(markers);
 
-    addEvent(tr("拓扑检查完成：悬挂边 %1（确认断链 %2）、孤立节点 %3、重复节点 %4 组，"
-                "耗时 %5")
-                 .arg(formatCount(report->danglingCount), formatCount(report->danglingConfirmedCount),
-                      formatCount(report->isolatedCount),
-                      formatCount(report->duplicateGroupCount),
-                      formatElapsed(qint64(m_ctrl->topologyElapsedMs()))),
-             EventKind::Success);
-    addEvent(tr("画布已标注 %1 个问题点（每类最多 %2 个）")
-                 .arg(formatCount(markers.size()))
-                 .arg(kMarkerBudgetPerType),
-             EventKind::Info);
-    if (report->truncated) {
-        addEvent(tr("问题明细超过保存上限已截断，面板中的列表不完整（计数仍为全量真实值）；"
-                    "完整清单请用「导出清单…」或命令行的 --topology-csv"),
-                 EventKind::Warning);
-    }
-
-    setStatusText(tr("拓扑检查完成"), QString("green"));
-    updateActionStates();
 }
 
 void MainWindow::onTopologyFailed(const QString &message)
@@ -1118,22 +1417,38 @@ void MainWindow::openFileFromCommandLine(const QString &path)
 
 void MainWindow::loadFile(const QString &path)
 {
-    const QFileInfo info(path);
-    if (!info.exists() || !info.isFile()) {
-        showNotice(this, QMessageBox::Warning, tr("无法打开文件"),
-                   tr("文件不存在或不是普通文件：\n%1").arg(path));
+    loadFiles({path});
+}
+
+void MainWindow::loadFiles(const QStringList &paths)
+{
+    if (m_ctrl->busy())
         return;
+    QStringList valid;
+    qint64 totalBytes = 0;
+    for (const auto &path : paths) {
+        const QFileInfo info(path);
+        if (!info.exists() || !info.isFile()) {
+            showNotice(this, QMessageBox::Warning, tr("无法打开文件"),
+                       tr("文件不存在或不是普通文件：\n%1").arg(path));
+            continue;
+        }
+        valid.append(info.absoluteFilePath());
+        totalBytes += info.size();
     }
-
-    m_ctrl->setFilePath(path);
-    addRecentFile(path);
-    addEvent(tr("已选择文件：%1（%2）").arg(info.fileName(), formatBytes(info.size())),
-             EventKind::Info);
-
-    if (info.size() > kLargeFileConfirmBytes) {
-        addEvent(tr("该文件体积较大，解析前会再次确认"), EventKind::Warning);
+    if (valid.isEmpty())
+        return;
+    if (totalBytes > kLargeFileConfirmBytes && !askConfirm(
+            this, tr("添加大文件图层"),
+            tr("将添加 %1 个文件，共 %2。文件会逐个解析，地图几何会保留在内存中。\n是否继续？")
+                .arg(valid.size()).arg(formatBytes(totalBytes)), tr("继续解析"), tr("取消")))
+        return;
+    for (const auto &path : valid) {
+        addRecentFile(path);
+        addEvent(tr("添加文件图层：%1").arg(QFileInfo(path).fileName()), EventKind::Info);
     }
-    setStatusText(tr("已选择文件，按 F5 开始解析"), QString());
+    m_ctrl->addFiles(valid);
+    setStatusText(m_ctrl->busy() ? tr("正在逐个解析文件图层…") : tr("已选择文件图层"), QString());
 }
 
 void MainWindow::addEvent(const QString &message, EventKind kind)
@@ -1179,6 +1494,9 @@ void MainWindow::updateActionStates()
     const bool busy = m_ctrl->busy();
     const bool hasFile = !m_ctrl->filePath().isEmpty();
     const bool hasStats = m_ctrl->hasStats();
+    m_actions.value(QStringLiteral("file.export.choose"))->setText(tr("导出勾选图层…"));
+    m_actions.value(QStringLiteral("file.export.osmx"))->setText(tr("导出勾选图层为 OSMX…"));
+    m_actions.value(QStringLiteral("file.export.json"))->setText(tr("导出勾选图层为 JSON…"));
 
     auto setEnabled = [this](const char *id, bool enabled) {
         if (QAction *action = m_actions.value(QString::fromLatin1(id)))
@@ -1186,18 +1504,50 @@ void MainWindow::updateActionStates()
     };
 
     setEnabled("file.new", !busy);
-    setEnabled("file.open", !busy);
+    setEnabled("file.open", !busy && !m_ctrl->editing());
     setEnabled("file.close", !busy && hasFile);
-    setEnabled("file.parse", !busy && hasFile);
+    setEnabled("file.parse", !busy && hasFile && !m_ctrl->editing());
     setEnabled("file.cancel", busy);
-    setEnabled("file.export.choose", !busy && hasStats);
-    setEnabled("file.export.osmx", !busy && hasStats);
-    setEnabled("file.export.json", !busy && hasStats);
+    setEnabled("edit.session", !busy && hasStats);
+    setEnabled("edit.delete", !busy && m_ctrl->editing());
+    if (auto *action=m_actions.value(QStringLiteral("edit.session"))) {
+        action->setText(m_ctrl->editing()?tr("停止编辑"):tr("开始编辑")); action->setIconText(action->text());
+    }
+    m_canvas->setEditingEnabled(m_ctrl->editing()&&!busy);
+    m_featureInfoDock->setAutoRaiseEnabled(!m_ctrl->editing());
+    const QStringList toolIds={QStringLiteral("tool.select"),QStringLiteral("tool.pan"),QStringLiteral("tool.zoomin"),QStringLiteral("tool.zoomout"),QStringLiteral("tool.node"),QStringLiteral("tool.road"),QStringLiteral("tool.area")};
+    for (int i=0;i<toolIds.size();++i) {
+        auto *action=m_actions.value(toolIds[i]);
+        if(i>=4) action->setEnabled(m_ctrl->editing()&&!busy);
+        action->setChecked(int(m_canvas->tool())==i);
+    }
+    setEnabled("file.export.choose", !busy && !m_ctrl->checkedExportFiles().isEmpty());
+    if (auto *action = m_actions.value(QStringLiteral("file.export.choose"))) {
+        action->setToolTip(tr("导出左侧勾选的 %1 个完整文件图层；多个文件合并为一个。包含已应用的编辑；子项勾选仅控制地图显示。")
+                               .arg(m_ctrl->checkedExportFiles().size()));
+        action->setStatusTip(action->toolTip());
+    }
+    setEnabled("file.export.osmx", !busy && !m_ctrl->checkedExportFiles().isEmpty());
+    if (auto *action = m_actions.value(QStringLiteral("file.export.osmx"))) {
+        action->setToolTip(tr("导出左侧勾选的 %1 个完整文件图层；多个文件合并为一个。包含已应用的编辑；子项勾选仅控制地图显示。")
+                               .arg(m_ctrl->checkedExportFiles().size()));
+        action->setStatusTip(action->toolTip());
+    }
+    setEnabled("file.export.json", !busy && !m_ctrl->checkedExportFiles().isEmpty());
+    if (auto *action = m_actions.value(QStringLiteral("file.export.json"))) {
+        action->setToolTip(tr("导出左侧勾选的 %1 个完整文件图层；多个文件合并为一个。包含已应用的编辑；子项勾选仅控制地图显示。")
+                               .arg(m_ctrl->checkedExportFiles().size()));
+        action->setStatusTip(action->toolTip());
+    }
     // 拓扑检查必须先有数据——检查读的是文件本身而不是内存里的汇总数据，
     // 但没有解析过就点它，用户多半是搞错了顺序，直接禁用比弹提示更清楚
     setEnabled("job2.topology.dangling", !busy && hasStats);
     setEnabled("job2.topology.isolated", !busy && hasStats);
     setEnabled("job2.topology.duplicate", !busy && hasStats);
+    setEnabled("job2.allchecks", !busy && hasStats);
+    setEnabled("job2.attr.roadname", !busy && hasStats);
+    setEnabled("job2.attr.roadclass", !busy && hasStats);
+    setEnabled("job2.attr.oneway", !busy && hasStats);
     // 规划中的功能始终可点（需求：按钮先摆出来，点击查看规划说明），
     // 因此这里不把 busy 状态传播给它们。
 }
@@ -1208,6 +1558,10 @@ void MainWindow::updateWindowTitle()
     QString title = tr("OSM Workbench");
     if (!name.isEmpty())
         title = tr("%1 — OSM Workbench").arg(name);
+    if (m_ctrl->fileLayers().size() > 1)
+        title += tr("（%1 个文件图层）").arg(m_ctrl->fileLayers().size());
+    if (m_ctrl->hasUnsavedEdits()) title += QStringLiteral(" *");
+    if (m_ctrl->editing()) title += tr("（编辑中）");
     if (m_ctrl->busy())
         title = tr("%1（处理中…）").arg(title);
     setWindowTitle(title);
@@ -1280,7 +1634,7 @@ void MainWindow::resetLayout()
     // 面板：先全部摘下来，再按默认位置重新安放
     const QList<QDockWidget *> docks = { m_layersDock, m_overviewDock, m_tagsDock,
                                           m_topologyDock, m_propertiesDock, m_eventDock,
-                                          m_roadmapDock };
+                                          m_featureInfoDock, m_editorDock, m_attributeDock, m_allChecksDock, m_roadmapDock };
     for (QDockWidget *dock : docks) {
         dock->setFloating(false);
         removeDockWidget(dock);
@@ -1293,6 +1647,11 @@ void MainWindow::resetLayout()
     tabifyDockWidget(m_topologyDock, m_propertiesDock);
     tabifyDockWidget(m_propertiesDock, m_eventDock);
     tabifyDockWidget(m_eventDock, m_roadmapDock);
+    tabifyDockWidget(m_overviewDock, m_featureInfoDock);
+    tabifyDockWidget(m_overviewDock, m_attributeDock);
+    tabifyDockWidget(m_overviewDock, m_allChecksDock);
+    tabifyDockWidget(m_overviewDock, m_editorDock);
+    m_editorDock->hide();
     m_overviewDock->raise();
     m_roadmapDock->hide();
 
@@ -1402,6 +1761,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
         }
         m_ctrl->cancel();
     }
+    if (!confirmDiscardEdits()) {event->ignore();return;}
     writeSettings();
     event->accept();
 }
@@ -1414,13 +1774,11 @@ void MainWindow::dragEnterEvent(QDragEnterEvent *event)
 
 void MainWindow::dropEvent(QDropEvent *event)
 {
-    const QList<QUrl> urls = event->mimeData()->urls();
-    for (const QUrl &url : urls) {
-        if (url.isLocalFile()) {
-            loadFile(url.toLocalFile());
-            break;
-        }
-    }
+    QStringList paths;
+    for (const auto &url : event->mimeData()->urls())
+        if (url.isLocalFile())
+            paths.append(url.toLocalFile());
+    loadFiles(paths);
     event->acceptProposedAction();
     show();
     raise();

@@ -1,0 +1,31 @@
+#pragma once
+
+#include "mapscene.h"
+#include "qa/topologycheck.h"
+#include "qa/attributecheck.h"
+
+namespace app {
+// One file owns its geometry/statistics/report. OSM IDs are local to this file;
+// they are never merged into another file's node/way hash tables.
+struct FileLayer {
+    QString id;
+    QString path;
+    bool visible = true;
+    int elements = 7;
+    std::shared_ptr<osm::OsmData> data;
+    std::shared_ptr<const MapScene> scene;
+    double elapsedMs = 0;
+    qint64 peakMemoryBytes = -1;
+    QString error;
+    std::shared_ptr<const osm::OsmData> editedData;
+    bool modified = false; // working data differs from original source
+    bool unsaved = false; // changes since the last successful export
+    std::shared_ptr<osm::qa::TopologyReport> topology;
+    QString topologyText;
+    std::shared_ptr<osm::qa::AttributeReport> attributes;
+    double attributesElapsedMs = 0;
+    double allChecksElapsedMs = 0;
+    double topologyElapsedMs = 0;
+    qint64 topologyPeakMemoryBytes = -1;
+};
+}

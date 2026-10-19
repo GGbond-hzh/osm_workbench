@@ -1,141 +1,194 @@
-// ============================================================================
-// exportworker.cpp —— ExportWorker 实现：全量解析 + 原子写出
-// 所属：src/app（osm_workbench 可执行目标）
-//
-// 作用：run() 先判断导出源——.osmx 走 OsmBinaryReader（不重解析），其他格式
-//       经工厂全量解析；再按输出后缀选择 OsmBinaryWriter / OsmJsonExporter，
-//       经 QSaveFile 原子写并 commit()；取消统一归一化为"导出已取消"。
-// 思路：解析与写出都透传进度/取消；sourceFile 在解析之后回填（解析入口会
-//       clear()）；QSaveFile 保证失败/取消绝不留下半截目标文件。
-// 调用：由 QThread::started 触发 run()；结果经信号回 AppController。
-// ============================================================================
-
 #include "exportworker.h"
-
 #include "io/osmbinaryreader.h"
 #include "io/osmbinarywriter.h"
 #include "io/osmjsonexporter.h"
 #include "model/osmdata.h"
 #include "parser/osmparser.h"
-
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
+#include <QSet>
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
 
-using QL1S = QLatin1String;
-
-ExportWorker::ExportWorker(QObject *parent)
-    : QObject(parent)
+namespace {
+using IdMap = QHash<qint64, qint64>;
+qint64 mapped(const IdMap &map, qint64 id) { return map.value(id, id); }
+bool sameTags(const QVector<osm::Tag> &a, const QVector<osm::Tag> &b)
 {
+    if (a.size() != b.size()) return false;
+    QVector<QPair<QString, QString>> aa, bb;
+    for (const auto &t : a) aa.append({t.key, t.value});
+    for (const auto &t : b) bb.append({t.key, t.value});
+    std::sort(aa.begin(), aa.end()); std::sort(bb.begin(), bb.end());
+    return aa == bb;
+}
+void unite(osm::Bounds &a, const osm::Bounds &b)
+{
+    if (!b.valid) return;
+    if (!a.valid) { a = b; return; }
+    a.minLat = std::min(a.minLat, b.minLat); a.minLon = std::min(a.minLon, b.minLon);
+    a.maxLat = std::max(a.maxLat, b.maxLat); a.maxLon = std::max(a.maxLon, b.maxLon);
+}
+bool merge(osm::OsmData &out, osm::OsmData &in, std::atomic_bool &cancel)
+{
+    IdMap nodeIds, wayIds, relationIds;
+    QSet<qint64> reserved;
+    // Generated IDs must not capture dangling negative references.
+    const auto reserveRefs = [&reserved](const osm::OsmData &data) {
+        for (const auto &w : data.ways)
+            for (auto id : w.nodeIds) if (id < 0) reserved.insert(id);
+        for (const auto &r : data.relations)
+            for (const auto &m : r.members) if (m.ref < 0) reserved.insert(m.ref);
+    };
+    reserveRefs(out); reserveRefs(in);
+    qint64 next = -1;
+    const auto fresh = [&](const auto &existing, const auto &incoming) {
+        while (existing.contains(next) || incoming.contains(next) || reserved.contains(next)) {
+            if (next == std::numeric_limits<qint64>::min()) throw std::runtime_error("No free merge IDs");
+            --next;
+        }
+        reserved.insert(next);
+        return next;
+    };
+    for (auto &n : in.nodes) {
+        if (cancel.load()) return false;
+        const auto old = out.nodes.constFind(n.id);
+        if (old != out.nodes.cend() && (old->lat != n.lat || old->lon != n.lon || !sameTags(old->tags, n.tags))) {
+            const auto id = fresh(out.nodes, in.nodes); nodeIds.insert(n.id, id); n.id = id;
+        }
+    }
+    for (auto &w : in.ways) {
+        if (cancel.load()) return false;
+        for (auto &id : w.nodeIds) id = mapped(nodeIds, id);
+        const auto old = out.ways.constFind(w.id);
+        if (old != out.ways.cend() && (old->nodeIds != w.nodeIds || !sameTags(old->tags, w.tags))) {
+            const auto id = fresh(out.ways, in.ways); wayIds.insert(w.id, id); w.id = id;
+        }
+    }
+    // Resolve forward/cyclic relation references before inserting any relations.
+    QHash<qint64, QVector<qint64>> parents;
+    QVector<qint64> changed;
+    for (auto &r : in.relations) {
+        if (cancel.load()) return false;
+        for (auto &m : r.members) {
+            if (m.type == osm::RelationMember::Type::Node) m.ref = mapped(nodeIds, m.ref);
+            else if (m.type == osm::RelationMember::Type::Way) m.ref = mapped(wayIds, m.ref);
+            else parents[m.ref].append(r.id);
+        }
+        const auto old = out.relations.constFind(r.id);
+        if (old == out.relations.cend()) continue;
+        bool equal = sameTags(old->tags, r.tags) && old->members.size() == r.members.size();
+        for (qsizetype i = 0; equal && i < r.members.size(); ++i) {
+            const auto &a = old->members[i]; const auto &b = r.members[i];
+            equal = a.type == b.type && a.ref == b.ref && a.role == b.role;
+        }
+        if (!equal) { relationIds.insert(r.id, fresh(out.relations, in.relations)); changed.append(r.id); }
+    }
+    for (qsizetype i = 0; i < changed.size(); ++i) {
+        if (cancel.load()) return false;
+        for (auto parent : parents.value(changed[i])) {
+            if (out.relations.contains(parent) && !relationIds.contains(parent)) {
+                relationIds.insert(parent, fresh(out.relations, in.relations)); changed.append(parent);
+            }
+        }
+    }
+    for (auto &r : in.relations) {
+        r.id = mapped(relationIds, r.id);
+        for (auto &m : r.members)
+            if (m.type == osm::RelationMember::Type::Relation) m.ref = mapped(relationIds, m.ref);
+    }
+    const auto append = [&cancel](auto &target, auto &source) {
+        for (auto it = source.begin(); it != source.end();) {
+            if (cancel.load()) return false;
+            auto &element = it.value();
+            if (!target.contains(element.id)) target.insert(element.id, std::move(element));
+            it = source.erase(it);
+        }
+        return true;
+    };
+    if (!append(out.nodes, in.nodes) || !append(out.ways, in.ways) || !append(out.relations, in.relations)) return false;
+    unite(out.bounds, in.bounds); unite(out.nodeExtent, in.nodeExtent);
+    return true;
+}
 }
 
-void ExportWorker::setSourceFile(const QString &path)
-{
-    m_sourcePath = path;
-}
-
-void ExportWorker::setOutputFile(const QString &path)
-{
-    m_outputPath = path;
-}
-
+ExportWorker::ExportWorker(QObject *parent) : QObject(parent) {}
+void ExportWorker::setSourceFile(const QString &path) { m_sourcePaths = {path}; }
+void ExportWorker::setSourceFiles(const QStringList &paths) { m_sourcePaths = paths; }
+void ExportWorker::setOutputFile(const QString &path) { m_outputPath = path; }
+void ExportWorker::cancel() { m_cancel.store(true, std::memory_order_relaxed); }
 void ExportWorker::run()
 {
-    // 取消标志已在启动前置位：直接以统一文案失败
-    if (m_cancel.load(std::memory_order_relaxed)) {
-        emit exportFailed(tr("导出已取消"));
-        return;
+    QElapsedTimer timer; timer.start();
+    const auto fail = [this](const QString &message) {
+        emit exportFailed(m_cancel.load() ? tr("导出已取消") : message);
+    };
+    if (m_cancel.load()) { fail({}); return; }
+    if (m_sourcePaths.isEmpty()) { fail(tr("请先勾选左侧需要导出的文件图层。")); return; }
+    const QString suffix = QFileInfo(m_outputPath).suffix().toLower();
+    if (suffix != QLatin1String("osmx") && suffix != QLatin1String("json")) {
+        fail(tr("不支持的导出格式（支持 .osmx 与 .json）")); return;
     }
-
-    // 1. 读取源数据：.osmx 走二进制读取器，其余走解析器工厂（.osm/.pbf）
-    auto data = std::make_shared<osm::OsmData>();
-    QString error;
-
-    QFile file(m_sourcePath);
-    if (!file.open(QIODevice::ReadOnly)) {
-        emit exportFailed(tr("无法打开源文件: %1").arg(file.errorString()));
-        return;
+    const QFileInfo outputInfo(m_outputPath);
+    for (const auto &path : m_sourcePaths) {
+        const QFileInfo inputInfo(path);
+        if (inputInfo.absoluteFilePath().compare(outputInfo.absoluteFilePath(), Qt::CaseInsensitive) == 0 ||
+            (outputInfo.exists() && inputInfo.canonicalFilePath() == outputInfo.canonicalFilePath())) {
+            fail(tr("不能覆盖源文件，请选择其他导出文件名。")); return;
+        }
     }
-
-    const QString srcSuffix = QFileInfo(m_sourcePath).suffix().toLower();
-    QElapsedTimer timer;
-    timer.start();
-
-    if (srcSuffix == QL1S("osmx")) {
-        // .osmx 无需重新解析，直接读取（进度/取消语义与解析阶段一致）
-        osm::io::OsmBinaryReader reader;
-        if (!reader.read(file, *data, &error,
-                         [this](double p) { emit progressChanged(int(p * 100.0)); },
-                         &m_cancel)) {
-            // 读取阶段的取消同样归一化为导出文案
-            if (m_cancel.load(std::memory_order_relaxed)) {
-                emit exportFailed(tr("导出已取消"));
-                return;
+    try {
+        osm::OsmData data;
+        QString error;
+        for (qsizetype i = 0; i < m_sourcePaths.size(); ++i) {
+            if (m_cancel.load()) { fail({}); return; }
+            const auto &path = m_sourcePaths[i];
+            osm::OsmData incoming;
+            if (const auto snapshot = m_snapshots.value(path)) {
+                (i == 0 ? data : incoming) = *snapshot;
+            } else {
+                QFile file(path);
+                if (!file.open(QIODevice::ReadOnly)) { fail(tr("无法打开源文件 %1：%2").arg(path, file.errorString())); return; }
+                auto &destination = i == 0 ? data : incoming;
+                const auto progress = [this, i](double p) {
+                    emit progressChanged(int(70.0 * (i + std::clamp(p, 0.0, 1.0) * 0.9) / m_sourcePaths.size()));
+                };
+                bool read = false;
+                if (QFileInfo(path).suffix().compare(QLatin1String("osmx"), Qt::CaseInsensitive) == 0) {
+                    osm::io::OsmBinaryReader reader;
+                    read = reader.read(file, destination, &error, progress, &m_cancel);
+                } else {
+                    auto parser = osm::OsmParser::createForPath(path);
+                    if (!parser) { fail(tr("不支持的源文件格式：%1").arg(path)); return; }
+                    read = parser->parse(file, destination, &error, progress, &m_cancel);
+                }
+                if (!read) { fail(tr("读取 %1 失败：%2").arg(path, error)); return; }
             }
-            emit exportFailed(tr("读取中间格式失败: %1").arg(error));
-            return;
+            if (i && !merge(data, incoming, m_cancel)) { fail({}); return; }
+            emit progressChanged(int(70 * (i + 1) / m_sourcePaths.size()));
         }
-    } else {
-        auto parser = osm::OsmParser::createForPath(m_sourcePath);
-        if (!parser) {
-            emit exportFailed(tr("不支持的源文件格式（支持 .osm、.pbf 与 .osmx）"));
-            return;
+        data.sourceFile = m_sourcePaths.join(QLatin1Char('\n'));
+        if (m_cancel.load()) { fail({}); return; }
+        QSaveFile output(m_outputPath);
+        if (!output.open(QIODevice::WriteOnly)) { fail(tr("无法写入输出文件：%1").arg(output.errorString())); return; }
+        bool written;
+        if (suffix == QLatin1String("osmx")) {
+            osm::io::OsmBinaryWriter writer;
+            written = writer.write(output, data, &error);
+        } else {
+            osm::io::OsmJsonExporter writer;
+            written = writer.write(output, data, &error, [this](double p) {
+                emit progressChanged(70 + int(std::clamp(p, 0.0, 1.0) * 29));
+            }, &m_cancel);
         }
-        // 全量解析（summaryOnly 默认 false），进度与取消语义同 OsmParser 契约
-        const bool ok = parser->parse(file, *data, &error,
-                                      [this](double p) { emit progressChanged(int(p * 100.0)); },
-                                      &m_cancel);
-        if (!ok) {
-            // 解析器取消时错误为"解析已取消"，统一归一化为导出文案
-            if (m_cancel.load(std::memory_order_relaxed)) {
-                emit exportFailed(tr("导出已取消"));
-                return;
-            }
-            emit exportFailed(error.isEmpty() ? tr("导出失败") : error);
-            return;
-        }
+        if (!written || m_cancel.load()) { fail(tr("写入失败：%1").arg(error)); return; }
+        if (!output.commit()) { fail(tr("保存失败：%1").arg(output.errorString())); return; }
+        emit progressChanged(100);
+        emit exportFinished(m_outputPath, timer.elapsed());
+    } catch (const std::exception &e) {
+        fail(tr("导出失败（请检查可用内存与数据）：%1").arg(QString::fromUtf8(e.what())));
     }
-    // parse/read 内部会先 clear()，因此来源信息在读取成功后设置
-    data->sourceFile = m_sourcePath;
-
-    // 2. 按输出扩展名选择写入器，QSaveFile 原子写（失败不留半截文件）
-    QSaveFile outFile(m_outputPath);
-    if (!outFile.open(QIODevice::WriteOnly)) {
-        emit exportFailed(tr("无法写入输出文件: %1").arg(outFile.errorString()));
-        return;
-    }
-    const QString outSuffix = QFileInfo(m_outputPath).suffix().toLower();
-    bool written = false;
-    if (outSuffix == QL1S("osmx")) {
-        osm::io::OsmBinaryWriter writer;
-        written = writer.write(outFile, *data, &error);
-    } else if (outSuffix == QL1S("json")) {
-        osm::io::OsmJsonExporter exporter;
-        // 流式写入：progress/cancel 透传（写入阶段进度条继续走动、可取消）
-        written = exporter.write(outFile, *data, &error,
-                                 [this](double p) { emit progressChanged(int(p * 100.0)); },
-                                 &m_cancel);
-    } else {
-        emit exportFailed(tr("不支持的导出格式: .%1（支持 .osmx 与 .json）").arg(outSuffix));
-        return; // outFile 析构自动取消写入
-    }
-    if (!written) {
-        // 写入阶段的取消统一归一化为导出文案
-        if (m_cancel.load(std::memory_order_relaxed)) {
-            emit exportFailed(tr("导出已取消"));
-            return;
-        }
-        emit exportFailed(tr("写入失败: %1").arg(error));
-        return;
-    }
-    outFile.commit();
-
-    // 3. 完成。data 在 run() 返回时随 shared_ptr 释放（GB 级内存归还系统）
-    emit exportFinished(m_outputPath, timer.elapsed());
-}
-
-void ExportWorker::cancel()
-{
-    m_cancel.store(true, std::memory_order_relaxed);
 }

@@ -1,0 +1,112 @@
+#include "maprenderer.h"
+#include <QElapsedTimer>
+#include <QLineF>
+#include <QPainter>
+#include <algorithm>
+
+namespace app {
+MapRenderFrame renderMapOverview(const MapRenderRequest &request)
+{
+    auto obsolete = [&] {
+        return request.latestRevision && request.latestRevision->load(std::memory_order_relaxed) != request.revision;
+    };
+    if (obsolete() || request.size.isEmpty())
+        return {};
+    QElapsedTimer timer;
+    timer.start();
+    MapRenderFrame frame;
+    frame.complete = false;
+    frame.revision = request.revision;
+    frame.transform = request.transform;
+    frame.image = QImage(QSize(qRound(request.size.width() * request.devicePixelRatio),
+                               qRound(request.size.height() * request.devicePixelRatio)),
+                         QImage::Format_ARGB32_Premultiplied);
+    frame.image.setDevicePixelRatio(request.devicePixelRatio);
+    frame.image.fill(Qt::transparent);
+    auto files = request.fileLayers;
+    if (files.isEmpty() && request.scene)
+        files.append({QString(), request.scene, request.layers});
+    QPainter painter(&frame.image);
+    const QRectF screen(QPointF(), request.size);
+    const auto viewport = request.transform.inverted().mapRect(screen.adjusted(-4, -4, 4, 4));
+    QVector<QLineF> roads, water, other;
+    const auto color = [&](const char *light, const char *dark) { return QColor(request.dark ? dark : light); };
+    auto flush = [&] {
+        painter.setPen(QPen(color("#c4a269", "#d1b273"), 1));
+        painter.drawLines(roads.constData(), int(roads.size()));
+        painter.setPen(QPen(color("#78b8d5", "#4e9bc2"), 1));
+        painter.drawLines(water.constData(), int(water.size()));
+        painter.setPen(QPen(color("#9ba69c", "#7d9184"), 1));
+        painter.drawLines(other.constData(), int(other.size()));
+        roads.clear(); water.clear(); other.clear();
+    };
+    for (const auto &file : files) {
+        if (!file.scene || obsolete())
+            continue;
+        const auto &scene = *file.scene;
+        const int mask = file.elements & request.layers;
+        const auto &indices = scene.overviewFeatures;
+        const int count = indices.isEmpty() ? int(scene.features.size()) : int(indices.size());
+        // This is a bounded visual preview, never the source for QA or export.
+        // Even province-sized files show context before the full-detail frame.
+        const int step = std::max(1, (count + 11999) / 12000);
+        for (int i = 0; i < count; i += step) {
+            if (obsolete())
+                return {};
+            const auto &feature = scene.features[indices.isEmpty() ? i : indices[i]];
+            if (!(mask & (1 << feature.layer)))
+                continue;
+            const auto &b = feature.bounds;
+            if (b.right() < viewport.left() || b.left() > viewport.right()
+                || b.bottom() < viewport.top() || b.top() > viewport.bottom())
+                continue;
+            const auto &path = feature.overviewPaths[0].isEmpty() ? feature.path : feature.overviewPaths[0];
+            // Very complex relation outlines are deferred to the progressive
+            // detail pass; never draw their bounding boxes as invented geometry.
+            if (path.elementCount() > 20000)
+                continue;
+            auto &lines = feature.style == MapFeature::Water || feature.style == MapFeature::Waterway
+                ? water : (feature.style == MapFeature::Road || feature.style == MapFeature::MajorRoad ? roads : other);
+            QPointF previous;
+            bool connected = false;
+            for (int j = 0; j < path.elementCount(); ++j) {
+                const auto e = path.elementAt(j);
+                const auto pixel = request.transform.map(QPointF(e.x, e.y));
+                if (e.isMoveTo() || !connected) {
+                    previous = pixel;
+                    connected = true;
+                    continue;
+                }
+                const auto delta = pixel - previous;
+                if (delta.x() * delta.x() + delta.y() * delta.y() < 1 && j + 1 < path.elementCount()
+                    && !path.elementAt(j + 1).isMoveTo())
+                    continue;
+                // Liang clipping is left to QPainter; only viewport-near
+                // segments enter its rasterizer, including horizontal lines.
+                if (std::max(previous.x(), pixel.x()) >= -4 && std::min(previous.x(), pixel.x()) <= request.size.width()+4
+                    && std::max(previous.y(), pixel.y()) >= -4 && std::min(previous.y(), pixel.y()) <= request.size.height()+4)
+                    lines.append(QLineF(previous, pixel));
+                previous = pixel;
+            }
+            if (roads.size() + water.size() + other.size() > 4096)
+                flush();
+        }
+        flush();
+        if ((mask & 1) && (scene.points.size() < 2000 || request.zoom >= 8)) {
+            painter.setPen(QPen(color("#487c95", "#78b6cf"), 1));
+            const int step = std::max(1, int((scene.points.size() + 7999) / 8000));
+            for (int i = 0; i < scene.points.size(); i += step) {
+                if (obsolete())
+                    return {};
+                if (viewport.contains(scene.points[i]))
+                    painter.drawPoint(request.transform.map(scene.points[i]));
+            }
+        }
+    }
+    painter.end();
+    if (obsolete())
+        return {};
+    frame.elapsedNanoseconds = timer.nsecsElapsed();
+    return frame;
+}
+} // namespace app

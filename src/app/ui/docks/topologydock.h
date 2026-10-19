@@ -50,6 +50,7 @@ public:
     void showIssueType(osm::qa::IssueType type);
 
 signals:
+    void editFeatureRequested(int type, qint64 id);
     // 双击明细行：请求把画布定位到该问题点
     void issueActivated(double lon, double lat, const QString &label);
     // 点击「导出清单…」：文件对话框与写盘由 MainWindow 处理

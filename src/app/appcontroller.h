@@ -15,20 +15,28 @@
 #pragma once
 
 #include "model/osmdata.h"
+#include "mapscene.h"
+#include "filelayer.h"
+#include "editmodel.h"
 #include "qa/topologycheck.h"
 
 #include <QAbstractItemModel>
 #include <QObject>
+#include <QPointer>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
 
 #include <memory>
+#include <atomic>
 
 QT_BEGIN_NAMESPACE
 class QThread;
 QT_END_NAMESPACE
 
 class ExportWorker;
+class AttributeWorker;
+class AllChecksWorker;
 class ParseWorker;
 class TagCountModel;
 class TopologyWorker;
@@ -55,16 +63,38 @@ public:
     ~AppController() override;
 
     int progress() const { return m_progress; }
-    bool busy() const { return m_busy; }
+    bool busy() const { return m_busy || m_batchLoading; }
 
     QString filePath() const { return m_filePath; }
     void setFilePath(const QString &path);
+    const QVector<app::FileLayer> &fileLayers() const { return m_fileLayers; }
+    QString activeLayerId() const { return m_activeLayerId; }
+    bool filesLoading() const { return m_batchLoading; }
+    bool addFiles(const QStringList &paths);
+    bool activateLayer(const QString &id);
+    bool removeFileLayer(const QString &id, bool discardChanges = false);
+    void setFileLayerVisible(const QString &id, bool visible);
+    void setFileLayerElementVisible(const QString &id, int element, bool visible);
+    void moveFileLayer(const QString &id, int offset);
+    void clearWorkspace(bool discardChanges = false);
+    QVector<app::MapSceneLayer> visibleMapLayers() const;
+    osm::Bounds workspaceBounds(bool visibleOnly = false) const;
+    bool activeLayerVisible() const;
+    QStringList checkedExportFiles() const;
+
+    bool editing() const { return m_editing; }
+    std::shared_ptr<const osm::OsmData> editableData() const;
+    bool hasUnsavedEdits(const QString &id = {}) const;
+    bool beginEditing();
+    void stopEditing();
+    void submitEdit(const app::EditRequest &request);
 
     QString statsText() const { return m_statsText; }
     QAbstractItemModel *tagModel() const;
     qint64 fileSizeBytes() const { return m_fileSizeBytes; }
 
     // ---- 结构化统计（界面控件直接取值，不解析 statsText）----
+    std::shared_ptr<const app::MapScene> mapScene() const { return m_mapScene; }
     bool hasStats() const { return m_hasStats; }
     qint64 nodeCount() const { return m_nodeCount; }
     qint64 wayCount() const { return m_wayCount; }
@@ -85,7 +115,7 @@ public:
     Q_INVOKABLE void parse();
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void clearStatistics();
-    // 导出当前文件到目标路径（格式由目标扩展名决定：.osmx / .json）
+    // 合并导出左侧勾选的完整文件到目标路径（格式由目标扩展名决定：.osmx / .json）
     Q_INVOKABLE void exportTo(const QUrl &saveUrl);
     // 关闭当前文件：清空数据、统计、标签分布与进度（忙碌时不做任何事）
     Q_INVOKABLE void clearFile();
@@ -94,6 +124,12 @@ public:
     // 起后台任务：完整解析当前文件并跑三项检查。结果缓存到下一次解析/换文件
     // 为止，三个菜单命令共用同一份报告，只有第一个命令会付出解析代价
     Q_INVOKABLE void runTopology();
+    Q_INVOKABLE void runAttributes();
+    Q_INVOKABLE void runAllChecks();
+    double allChecksElapsedMs() const { return m_allChecksElapsedMs; }
+    QString taskPhase() const { return m_taskPhase; }
+    std::shared_ptr<const osm::qa::AttributeReport> attributeReport() const { return m_attributeReport; }
+    double attributesElapsedMs() const { return m_attributesElapsedMs; }
     bool hasTopologyReport() const { return m_topologyReport != nullptr; }
     // 报告所有权在控制器，返回的指针在下一次解析/换文件/清空之前有效
     const osm::qa::TopologyReport *topologyReport() const { return m_topologyReport.get(); }
@@ -103,9 +139,16 @@ public:
     qint64 topologyPeakMemoryBytes() const { return m_topologyPeakMemoryBytes; }
 
 signals:
+    void editingChanged();
+    void editApplied(int type, qint64 id);
+    void editedFeatureReady(const app::MapSelection &selection);
+    void editFailed(const QString &message);
     void progressChanged();
     void busyChanged();
     void filePathChanged();
+    void layersChanged();
+    void activeLayerChanged();
+    void filesLoadFinished();
     // 统计数据（计数/耗时/内存/statsText/标签模型）已更新
     void statsChanged();
     // 数据地理范围已更新或失效，地图画布据此重绘
@@ -115,12 +158,17 @@ signals:
     void exportFinished(const QString &path, double elapsedMs);
     void exportFailed(const QString &message);
     // 拓扑检查完成（报告可由 topologyReport() 取得）/ 失败
+    void allChecksFinished();
+    void allChecksFailed(const QString &message);
+    void attributesFinished();
+    void attributesFailed(const QString &message);
     void topologyFinished();
     void topologyFailed(const QString &message);
 
 private slots:
     void onProgress(int percent);
-    void onParseFinished(std::shared_ptr<osm::OsmData> data, double elapsedMs, qint64 peakMemoryBytes);
+    void onParseFinished(std::shared_ptr<osm::OsmData> data, std::shared_ptr<const app::MapScene> scene,
+                         double elapsedMs, qint64 peakMemoryBytes);
     void onParseFailed(const QString &message);
     void onExportFinished(const QString &path, double elapsedMs);
     void onExportFailed(const QString &message);
@@ -134,14 +182,33 @@ private:
     void finishThread();
     void finishExportThread();
     void finishTopologyThread();
+    void finishAttributesThread();
+    void finishAllChecksThread();
+    void setTaskPhase(const QString &phase);
+    void updateTopologyText();
+    void resetAttributes();
     void resetStats();
+    int layerIndex(const QString &id) const;
+    void saveActiveLayer();
+    void restoreActiveLayer();
+    void refreshStatistics();
+    void processNextFile();
     // 抛弃已缓存的拓扑报告。任何让「当前文件」发生变化的操作都必须调用它，
     // 否则界面会拿上一个文件的问题点去标新文件
     void resetTopology();
 
+    void startEditTask(bool prepare, const app::EditRequest &request = {});
+    void finishEditThread();
+    QThread *m_editThread = nullptr;
+    std::shared_ptr<std::atomic_bool> m_editCancel;
+    bool m_editing = false;
     int m_progress = 0;
     bool m_busy = false;
     QString m_filePath;
+    QVector<app::FileLayer> m_fileLayers;
+    QString m_activeLayerId;
+    QStringList m_pendingFiles;
+    bool m_batchLoading = false;
     QString m_statsText;
     qint64 m_fileSizeBytes = 0;
 
@@ -154,16 +221,26 @@ private:
     osm::Bounds m_bounds;
 
     std::shared_ptr<osm::OsmData> m_data;
+    std::shared_ptr<const app::MapScene> m_mapScene;
     TagCountModel *m_tagModel = nullptr;
     QThread *m_thread = nullptr;
     ParseWorker *m_worker = nullptr;
     QThread *m_exportThread = nullptr;
     ExportWorker *m_exportWorker = nullptr;
+    QStringList m_exportLayerIds;
 
     std::shared_ptr<osm::qa::TopologyReport> m_topologyReport;
     QString m_topologyText;
     double m_topologyElapsedMs = 0.0;
     qint64 m_topologyPeakMemoryBytes = -1;
+    QString m_taskPhase;
+    double m_allChecksElapsedMs = 0;
+    QThread *m_allChecksThread = nullptr;
+    QPointer<AllChecksWorker> m_allChecksWorker;
+    QThread *m_attributesThread = nullptr;
+    QPointer<AttributeWorker> m_attributeWorker;
+    std::shared_ptr<osm::qa::AttributeReport> m_attributeReport;
+    double m_attributesElapsedMs = 0;
     QThread *m_topologyThread = nullptr;
     TopologyWorker *m_topologyWorker = nullptr;
 };

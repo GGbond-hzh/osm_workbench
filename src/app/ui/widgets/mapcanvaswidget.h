@@ -1,35 +1,21 @@
 // ============================================================================
-// mapcanvaswidget.h —— 中央地图画布（本阶段为自绘占位实现）
-// 所属：src/app/ui/widgets（osm_workbench 可执行目标）
-//
-// 作用：占据主窗口中央区域，展示数据的地理范围——经纬度网格、边界矩形与
-//       四角坐标、当前工具与缩放级别；并叠加质检模块输出的问题点标注。
-// 思路：仿 merkaartor 的中央画布位置。要素几何渲染留待后续版本（见文件末尾
-//       的 TODO 标记），但拓扑检查的问题点已经先接进来：它们是点要素，标注
-//       不需要几何渲染能力，却能立刻把「哪条路断了」摆到用户眼前。
-//       所有坐标换算集中在 toPixel()/toGeo()，绘制与命中测试共用一套，标注
-//       因此只需给出经纬度，不必关心平移与缩放。
-//       画布自带平移量 m_pan：范围矩形不再总是居中，而是可以整体挪动，
-//       双击问题清单的某一行就能把该点「挪」到视野中央（focusOn）。
-// 注意：「是否已加载数据」与「是否有地理范围」是两件独立的事，因此这里维护
-//       两个标志位、画布有三种状态：
-//         · 未加载数据         → 引导用户打开文件的空态
-//         · 已加载但无范围     → 说明该源文件没带范围信息（PBF 解析器不产出
-//                                bounds，只有 XML 解析器与 .osmx 读取会设置），
-//                                并列出已解析的要素数，证明数据确实读进来了
-//         · 已加载且有范围     → 经纬度网格 + 范围矩形
-//       把前两者合并成一句话会让用户解析完上千万个节点后仍看到「尚未加载数据」。
-//       另：m_hasBounds 为 false 时绝不可进入坐标换算，否则会除零或得到 NaN。
-// 调用：MainWindow 作为 setCentralWidget()；「视图」菜单的缩放动作转发至此。
+// 中央地图画布
+// 显示后台生成的 OSM 线面几何和节点，支持图层开关、缩放和平移；
+// 拓扑问题标记与地图使用同一经纬度坐标变换。
 // ============================================================================
 
 #pragma once
 
 #include "model/osmdata.h"
+#include "mapscene.h"
+#include "maprenderer.h"
 
 #include <QString>
+#include <QPixmap>
 #include <QVector>
 #include <QWidget>
+#include <QThread>
+#include <QTimer>
 
 namespace app {
 
@@ -37,9 +23,12 @@ class MapCanvasWidget : public QWidget
 {
     Q_OBJECT
 public:
-    // 绘制工具：与功能目录中 tool.* 条目一一对应（目前仅影响光标与角标显示）
+    // 地图浏览工具与预留的绘制工具
     enum class Tool {
         Select,
+        Pan,
+        ZoomIn,
+        ZoomOut,
         Node,
         Road,
         Area,
@@ -71,7 +60,11 @@ public:
     };
 
     explicit MapCanvasWidget(QWidget *parent = nullptr);
+    ~MapCanvasWidget() override;
+    bool isMapRendering() const { return m_renderPending; }
 
+    void setMapScene(std::shared_ptr<const MapScene> scene);
+    void setMapLayers(const QVector<MapSceneLayer> &layers);
     void setBounds(const osm::Bounds &bounds);
     void clearBounds();
     bool hasBounds() const { return m_hasBounds; }
@@ -91,6 +84,8 @@ public:
     void setDataSummary(bool loaded, qint64 nodes, qint64 ways, qint64 relations);
     bool hasData() const { return m_hasData; }
 
+    void setEditingEnabled(bool enabled);
+    void cancelDrawing();
     void setTool(Tool tool);
     Tool tool() const { return m_tool; }
 
@@ -98,6 +93,11 @@ public:
     bool isLayerVisible(int layer) const;
 
     double zoom() const { return m_zoom; }
+    const QVector<MapSelection> &selectionCandidates() const { return m_candidates; }
+    MapSelection selectedElement() const { return m_selected; }
+    void selectCandidate(int index);
+    void selectFeature(const app::MapSelection &selection);
+    void clearSelection();
 
 public slots:
     void zoomIn();
@@ -106,14 +106,22 @@ public slots:
 
 signals:
     void fileDropped(const QString &localPath);
+    void filesDropped(const QStringList &paths);
     void cursorMoved(double lon, double lat);
     void zoomChanged(double zoom);
+    void renderRequested(app::MapRenderRequest request);
+    void mapFrameReady();
+    void selectionChanged();
+    void drawingFinished(int type, bool area, const QVector<QPointF> &coordinates);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
     void leaveEvent(QEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;
 
@@ -126,7 +134,33 @@ private:
     void paintCenteredMessage(QPainter &p, const QRectF &area, const QString &title,
                               const QString &hint, const QString &footer);
     void paintGrid(QPainter &p, const QRectF &plot);
-    void paintWatermark(QPainter &p, const QRectF &plot);
+    void paintMap(QPainter &p);
+    void invalidateMap();
+    QPixmap m_mapCache;
+    QTransform m_cachedTransform;
+    MapRenderRequest m_requestedFrame;
+    bool m_requestValid = false;
+    bool m_renderPending = false;
+    QTimer m_renderDelay;
+    QThread m_renderThread;
+    std::shared_ptr<std::atomic<quint64>> m_latestRevision =
+        std::make_shared<std::atomic<quint64>>(0);
+    std::shared_ptr<const MapScene> m_scene;
+    QVector<MapSceneLayer> m_fileLayers;
+    bool m_multiFileMode = false;
+    QVector<MapSelection> m_candidates;
+    MapSelection m_selected;
+    void pickElement(const QPointF &pixel);
+    void paintSelection(QPainter &p);
+    QTransform mapTransform() const;
+    void updateToolCursor();
+    void zoomAt(const QPointF &pixel, double factor);
+    bool m_zoomBox = false;
+    QPointF m_pressPosition;
+    QPointF m_boxEnd;
+    Qt::MouseButton m_dragButton = Qt::NoButton;
+    bool m_dragging = false;
+    QPointF m_dragPosition;
     void paintIssueMarkers(QPainter &p);
     void paintFocus(QPainter &p);
     void paintOverlay(QPainter &p);
@@ -150,6 +184,10 @@ private:
     double m_focusLat = 0.0;
     QString m_focusLabel;
     Tool m_tool = Tool::Select;
+    bool m_editingEnabled = false;
+    QVector<QPointF> m_draft;
+    void finishDrawing();
+    void paintDraft(QPainter &p);
     bool m_layers[LayerCount] = { true, true, true };
     bool m_cursorValid = false;
     double m_cursorLon = 0.0;

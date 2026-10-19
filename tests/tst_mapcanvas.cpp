@@ -1,0 +1,546 @@
+#include "mapscene.h"
+#include "mapscale.h"
+#include "stats/osmstats.h"
+#include "parseworker.h"
+#include "ui/widgets/mapcanvaswidget.h"
+#include "ui/thememanager.h"
+#include "ui/docks/featureinfodock.h"
+#include <QTreeWidget>
+#include <QTableWidget>
+#include <QImage>
+#include <QMouseEvent>
+#include <QSignalSpy>
+#include <QWheelEvent>
+#include <QtTest>
+
+class TstMapCanvas : public QObject {
+    Q_OBJECT
+private slots:
+    void geographicScaleAndSmallNodes();
+    void pickNodesWaysAndInspector();
+    void pickVisibleLayersAndPolygonHoles();
+    void zoomToolsAndSelectDoesNotPan();
+    void parallelGeometryAndFusedStatistics();
+    void geometryAndMissingReferences();
+    void multipolygonHoleAndReversedMembers();
+    void cancellation();
+    void renderingLayersAndClear();
+    void dragAndZoom();
+    void parsedFileProducesMapAndSummary();
+    void spatialIndexAndDetailLevels();
+    void rendererCancelsObsoleteFrames();
+    void rapidInteractionKeepsLatestView();
+    void overviewAcrossGreenwichAndLayerMasks();
+    void largeScenePublishesOverviewBeforeDetail();
+};
+
+void TstMapCanvas::geographicScaleAndSmallNodes()
+{
+    // One equatorial degree is about 111.2 km. At 60 degrees north its
+    // east-west ground distance halves; increasing zoom halves degrees/pixel.
+    const auto equator = app::mapScale(.001, 0, 140);
+    QCOMPARE(equator.meters, 10000.0);
+    QVERIFY(std::abs(equator.pixels - 89.932) < .01);
+    const auto north = app::mapScale(.001, 60, 140);
+    QCOMPARE(north.meters, 5000.0);
+    QVERIFY(std::abs(north.pixels - equator.pixels) < .001);
+    const auto zoomed = app::mapScale(.0005, 0, 140);
+    QCOMPARE(zoomed.meters, 5000.0);
+    QVERIFY(std::abs(zoomed.pixels - equator.pixels) < .001);
+    QCOMPARE(app::mapScale(0, 0, 140).pixels, 0.0);
+    QCOMPARE(app::mapScale(.001, 90, 140).pixels, 0.0);
+    const auto close = app::mapScale(.00000001, 30, 100);
+    QVERIFY(close.meters > 0 && close.meters < 1);
+    QVERIFY(close.pixels > 0 && close.pixels <= 100);
+
+    osm::OsmData data;
+    data.addNode({1, 0, 0, {}});
+    data.finalizeBounds();
+    app::MapRenderRequest request;
+    request.scene = app::buildMapScene(data);
+    request.size = QSize(100, 100);
+    request.layers = 1;
+    for (double dpi : {1.0, 2.0}) {
+        request.devicePixelRatio = dpi;
+        for (double zoom : {8.0, 128.0}) {
+            request.zoom = zoom;
+            request.transform = QTransform(zoom, 0, 0, -zoom, 50, 50);
+            const auto image = app::renderMapFrame(request).image;
+            QVERIFY(!image.isNull());
+            QVERIFY(image.pixelColor(int(50 * dpi), int(50 * dpi)).alpha() > 0);
+            // A zoomed node must remain a small symbol in logical pixels.
+            QVERIFY(image.pixelColor(int(52 * dpi), int(50 * dpi)).alpha() == 0);
+            QVERIFY(image.pixelColor(int(50 * dpi), int(52 * dpi)).alpha() == 0);
+        }
+    }
+}
+
+static osm::OsmData sample()
+{
+    osm::OsmData data;
+    data.addNode({1, 0, 0, {}});
+    data.addNode({2, 0, 1, {}});
+    data.addNode({3, 1, 1, {}});
+    data.addNode({4, 1, 0, {}});
+    data.addWay({10, {1, 2, 3, 4, 1}, {{"building", "yes"}}});
+    data.finalizeBounds();
+    return data;
+}
+
+void TstMapCanvas::geometryAndMissingReferences()
+{
+    auto data = sample();
+    data.addWay({11, {1, 2, 999, 3, 4}, {{"highway", "primary"}}});
+    auto scene = app::buildMapScene(data);
+    QVERIFY(scene);
+    QCOMPARE(scene->points.size(), 4);
+    QVERIFY(scene->bounds.valid);
+    QCOMPARE(scene->features.size(), 2);
+    QVERIFY(scene->features[0].area);
+    const auto &road = scene->features[1].path;
+    QCOMPARE(road.elementCount(), 4);
+    QCOMPARE(road.elementAt(2).type, QPainterPath::MoveToElement);
+    // An incomplete building must never fill across absent references.
+    data.ways[10].nodeIds = {1, 2, 999, 4, 1};
+    scene = app::buildMapScene(data);
+    QCOMPARE(scene->features.size(), 1);
+}
+
+void TstMapCanvas::multipolygonHoleAndReversedMembers()
+{
+    auto data = sample();
+    data.ways.clear();
+    data.addNode({5, .25, .25, {}});
+    data.addNode({6, .25, .75, {}});
+    data.addNode({7, .75, .75, {}});
+    data.addNode({8, .75, .25, {}});
+    data.addWay({10, {1, 2, 3}, {}});
+    data.addWay({11, {1, 4, 3}, {}}); // reversed to join the first way
+    data.addWay({12, {5, 6, 7, 8, 5}, {}});
+    osm::Relation relation;
+    relation.id = 20;
+    relation.tags = {{"type", "multipolygon"}, {"natural", "water"}};
+    relation.members = {{osm::RelationMember::Type::Way, 10, "outer"},
+                        {osm::RelationMember::Type::Way, 11, "outer"},
+                        {osm::RelationMember::Type::Way, 12, "inner"}};
+    data.addRelation(relation);
+    const auto scene = app::buildMapScene(data);
+    const auto &lake = scene->features.first();
+    QCOMPARE(lake.layer, 2);
+    QVERIFY(lake.area);
+    QVERIFY(lake.path.contains(QPointF(.1, .1)));
+    QVERIFY(!lake.path.contains(QPointF(.5, .5)));
+}
+
+void TstMapCanvas::cancellation()
+{
+    std::atomic_bool cancel{true};
+    QVERIFY(!app::buildMapScene(sample(), &cancel));
+}
+
+void TstMapCanvas::parsedFileProducesMapAndSummary()
+{
+    ParseWorker worker;
+    worker.setSourceFile(QString::fromUtf8(SAMPLE_OSM_PATH));
+    bool finished = false;
+    QString error;
+    connect(&worker, &ParseWorker::failed, this, [&](const QString &message) { error = message; });
+    connect(&worker, &ParseWorker::finished, this,
+            [&](std::shared_ptr<osm::OsmData> data, std::shared_ptr<const app::MapScene> scene,
+                double, qint64) {
+        finished = true;
+        QVERIFY(data->summaryOnly);
+        QVERIFY(data->nodes.isEmpty());
+        QCOMPARE(data->summaryNodeCount, 4);
+        QCOMPARE(data->summaryWayCount, 1);
+        QVERIFY(!scene->features.isEmpty());
+        QCOMPARE(scene->points.size(), 4);
+        QVERIFY(scene->bounds.valid);
+    }, Qt::QueuedConnection);
+    worker.run();
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QTRY_VERIFY(finished);
+}
+
+static QImage render(app::MapCanvasWidget &canvas)
+{
+    QImage image(canvas.size(), QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    canvas.render(&image);
+    return image;
+}
+
+void TstMapCanvas::renderingLayersAndClear()
+{
+    app::ThemeManager::instance().setMode(app::ThemeMode::Light);
+    app::MapCanvasWidget canvas;
+    canvas.resize(800, 600);
+    auto scene = app::buildMapScene(sample());
+    canvas.setMapScene(scene);
+    canvas.setBounds(scene->bounds);
+    canvas.setDataSummary(true, 4, 1, 0);
+    canvas.setLayerVisible(app::MapCanvasWidget::NodeLayer, false);
+    render(canvas);
+    QTRY_VERIFY(!canvas.isMapRendering());
+    const auto withBuilding = render(canvas);
+    canvas.setLayerVisible(app::MapCanvasWidget::WayLayer, false);
+    render(canvas);
+    QTRY_VERIFY(!canvas.isMapRendering());
+    const auto withoutBuilding = render(canvas);
+    QVERIFY(withBuilding.pixelColor(400, 300) != withoutBuilding.pixelColor(400, 300));
+    canvas.setMapScene({});
+    canvas.setLayerVisible(app::MapCanvasWidget::WayLayer, true);
+    QCOMPARE(render(canvas), withoutBuilding);
+}
+
+void TstMapCanvas::spatialIndexAndDetailLevels()
+{
+    app::MapScene scene;
+    scene.bounds = {true, 0, 0, 100, 100};
+    for (int y = 0; y < 100; ++y)
+        for (int x = 0; x < 100; ++x) {
+            app::MapFeature feature;
+            feature.path.moveTo(x, y);
+            feature.path.lineTo(x + .5, y); // zero-height bounds must be indexed
+            feature.bounds = feature.path.boundingRect();
+            scene.features.append(feature);
+            scene.points.append(QPointF(x, y));
+        }
+    app::MapFeature longRoad;
+    longRoad.path.moveTo(0, 50);
+    for (int i = 1; i <= 10000; ++i)
+        longRoad.path.lineTo(i / 100.0, 50);
+    longRoad.bounds = longRoad.path.boundingRect();
+    scene.features.append(longRoad);
+    QVERIFY(app::prepareMapScene(scene));
+    QVERIFY(scene.features.last().overviewPaths[0].elementCount() < 3000);
+    QCOMPARE(scene.features.last().path.elementCount(), 10001);
+    const QRectF viewport(40, 40, 2, 2);
+    const auto features = scene.queryFeatures(viewport);
+    const auto points = scene.queryPoints(viewport);
+    QVERIFY(features.size() < scene.features.size() / 20);
+    QVERIFY(points.size() < scene.points.size() / 20);
+    // Every intersecting feature must be among the candidates, including lines
+    // lying exactly on a grid boundary and the long-road shared list.
+    for (int i = 0; i < scene.features.size(); ++i) {
+        const auto &b = scene.features[i].bounds;
+        if (b.left() <= viewport.right() && b.right() >= viewport.left()
+            && b.top() <= viewport.bottom() && b.bottom() >= viewport.top())
+            QVERIFY(features.contains(i));
+    }
+    QVERIFY(scene.queryFeatures(QRectF(200, 200, 1, 1)).isEmpty());
+    QVERIFY(scene.queryPoints(QRectF(200, 200, 1, 1)).isEmpty());
+}
+
+void TstMapCanvas::rendererCancelsObsoleteFrames()
+{
+    app::MapRenderRequest request;
+    request.scene = app::buildMapScene(sample());
+    request.size = QSize(300, 300);
+    request.transform = QTransform(200, 0, 0, -200, 50, 250);
+    request.latestRevision = std::make_shared<std::atomic<quint64>>(2);
+    request.revision = 1;
+    QVERIFY(app::renderMapFrame(request).image.isNull());
+    request.revision = 2;
+    const auto frame = app::renderMapFrame(request);
+    QVERIFY(!frame.image.isNull());
+    QCOMPARE(frame.image.size(), request.size);
+    QCOMPARE(frame.revision, quint64(2));
+    QVERIFY(frame.image.pixelColor(150, 150).alpha() > 0);
+    request.devicePixelRatio = 2;
+    const auto highDpi = app::renderMapFrame(request);
+    QCOMPARE(highDpi.image.size(), QSize(600, 600));
+    QCOMPARE(highDpi.image.devicePixelRatio(), 2.0);
+}
+
+void TstMapCanvas::overviewAcrossGreenwichAndLayerMasks()
+{
+    auto scene = std::make_shared<app::MapScene>();
+    scene->bounds = {true, 51, -1, 52, 1};
+    app::MapFeature road;
+    road.style = app::MapFeature::MajorRoad;
+    road.path.moveTo(-.5, 51.5);
+    road.path.lineTo(.5, 51.5);
+    road.bounds = road.path.boundingRect();
+    scene->features.append(road);
+    QVERIFY(app::prepareMapScene(*scene));
+    QCOMPARE(scene->queryFeatures(QRectF(-1, 51, 2, 1)).size(), 1);
+    app::MapRenderRequest request;
+    request.scene = scene;
+    request.size = QSize(400, 300);
+    request.transform = QTransform(150, 0, 0, -200, 200, 10500);
+    const auto overview = app::renderMapOverview(request);
+    QVERIFY(!overview.complete);
+    QVERIFY(overview.image.pixelColor(200, 200).alpha() > 0);
+    request.layers = 1; // only nodes: a road must not leak into this layer
+    QCOMPARE(app::renderMapOverview(request).image.pixelColor(200, 200).alpha(), 0);
+    request.latestRevision = std::make_shared<std::atomic<quint64>>(2);
+    request.revision = 1;
+    QVERIFY(app::renderMapOverview(request).image.isNull());
+}
+
+void TstMapCanvas::largeScenePublishesOverviewBeforeDetail()
+{
+    auto scene = std::make_shared<app::MapScene>();
+    scene->bounds = {true, 0, 0, 1, 1};
+    app::MapFeature road;
+    road.style = app::MapFeature::MajorRoad;
+    road.path.moveTo(.25, .5);
+    road.path.lineTo(.75, .5);
+    road.bounds = road.path.boundingRect();
+    scene->features.append(road);
+    road.layer = 2; // hidden relation features still exercise a large scene
+    for (int i = 0; i < 21000; ++i)
+        scene->features.append(road);
+    QVERIFY(app::prepareMapScene(*scene));
+    app::MapRenderRequest request;
+    request.scene = scene;
+    request.layers = 2;
+    request.size = QSize(300, 300);
+    request.transform = QTransform(200, 0, 0, -200, 50, 250);
+    QVector<app::MapRenderFrame> frames;
+    app::MapRenderWorker worker;
+    connect(&worker, &app::MapRenderWorker::rendered, this,
+            [&](app::MapRenderFrame frame) { frames.append(std::move(frame)); });
+    worker.render(request);
+    QVERIFY(frames.size() >= 2);
+    QVERIFY(!frames.first().complete);
+    QVERIFY(frames.last().complete);
+    QVERIFY(frames.first().image.pixelColor(150, 150).alpha() > 0);
+    QVERIFY(frames.last().image.pixelColor(150, 150).alpha() > 0);
+}
+
+void TstMapCanvas::rapidInteractionKeepsLatestView()
+{
+    app::MapCanvasWidget canvas;
+    canvas.resize(800, 600);
+    const auto scene = app::buildMapScene(sample());
+    canvas.setMapScene(scene);
+    canvas.setBounds(scene->bounds);
+    canvas.setDataSummary(true, 4, 1, 0);
+    QSignalSpy requests(&canvas, &app::MapCanvasWidget::renderRequested);
+    QSignalSpy ready(&canvas, &app::MapCanvasWidget::mapFrameReady);
+    // A burst only schedules the final view. None of the paint calls rasterizes
+    // geometry or starts one worker job per mouse event.
+    for (int i = 0; i < 20; ++i) {
+        canvas.zoomIn();
+        render(canvas);
+    }
+    QCOMPARE(requests.size(), 0);
+    QTRY_VERIFY(!canvas.isMapRendering());
+    QCOMPARE(requests.size(), 1);
+    QCOMPARE(ready.size(), 1);
+    // Queue a render then switch files; an old result must never repopulate it.
+    canvas.zoomOut();
+    render(canvas);
+    canvas.setMapScene({});
+    canvas.clearBounds();
+    QTest::qWait(100);
+    QCOMPARE(ready.size(), 1);
+    QVERIFY(!canvas.isMapRendering());
+}
+
+void TstMapCanvas::dragAndZoom()
+{
+    app::MapCanvasWidget canvas;
+    canvas.resize(800, 600);
+    canvas.setBounds(sample().bounds);
+    QSignalSpy cursor(&canvas, &app::MapCanvasWidget::cursorMoved);
+    auto move = [&](const QPointF &position, Qt::MouseButtons buttons = Qt::NoButton) {
+        QMouseEvent event(QEvent::MouseMove, position, position, Qt::NoButton,
+                          buttons, Qt::NoModifier);
+        QApplication::sendEvent(&canvas, &event);
+    };
+    move(QPointF(400, 300));
+    QVERIFY(!cursor.isEmpty());
+    const double before = cursor.last()[0].toDouble();
+    canvas.setTool(app::MapCanvasWidget::Tool::Pan);
+    QTest::mousePress(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(400, 300));
+    move(QPointF(480, 300), Qt::LeftButton);
+    QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(480, 300));
+    move(QPointF(400, 300));
+    QVERIFY(cursor.last()[0].toDouble() < before);
+    canvas.zoomIn();
+    QVERIFY(canvas.zoom() > 1);
+    canvas.fitToBounds();
+    QCOMPARE(canvas.zoom(), 1.0);
+    const QPointF anchor(300, 220);
+    move(anchor);
+    const double anchorLon = cursor.last()[0].toDouble();
+    const double anchorLat = cursor.last()[1].toDouble();
+    QWheelEvent wheel(anchor, anchor, QPoint(), QPoint(0, 120), Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(&canvas, &wheel);
+    move(anchor);
+    QVERIFY(qAbs(cursor.last()[0].toDouble() - anchorLon) < 1e-9);
+    QVERIFY(qAbs(cursor.last()[1].toDouble() - anchorLat) < 1e-9);
+}
+
+
+void TstMapCanvas::pickNodesWaysAndInspector()
+{
+    osm::OsmData data;
+    data.addNode({1, 0, -.6, {}});
+    data.addNode({2, 0, .6, {}});
+    data.addNode({3, 0, 0, {{"name", "中心点"}}});
+    data.addWay({10, {1, 2}, {{"highway", "primary"}, {"name", "测试路"}}});
+    const auto scene = app::buildMapScene(data);
+    app::MapCanvasWidget canvas;
+    canvas.resize(800, 600);
+    canvas.setMapLayers({{"test.osm", scene, 7}});
+    canvas.setBounds({true, -1, -1, 1, 1});
+    app::FeatureInfoDock inspector(&canvas);
+    QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(400, 300));
+    QCOMPARE(canvas.selectedElement().layer, 0);
+    QCOMPARE(canvas.selectedElement().id(), qint64(3));
+    QCOMPARE(canvas.selectedElement().tags().first().value, QString("中心点"));
+    QCOMPARE(canvas.selectionCandidates().size(), 2);
+    auto *tree = inspector.findChild<QTreeWidget *>("PickedFeatures");
+    auto *details = inspector.findChild<QTableWidget *>("PickedFeatureDetails");
+    QVERIFY(tree && details);
+    QTRY_COMPARE(tree->topLevelItemCount(), 2);
+    tree->setCurrentItem(tree->topLevelItem(1)); // exercises queued tree refresh
+    QTRY_COMPARE(canvas.selectedElement().layer, 1);
+    QTRY_COMPARE(tree->currentItem()->text(1), QString("10"));
+    QCOMPARE(canvas.selectedElement().id(), qint64(10));
+    QTRY_COMPARE(details->item(2, 1)->text(), QString("10"));
+    bool foundName = false;
+    for (int i = 0; i < details->rowCount(); ++i)
+        if (details->item(i, 0)->text() == "name") {
+            QCOMPARE(details->item(i, 1)->text(), QString("测试路")); foundName = true;
+        }
+    QVERIFY(foundName);
+    QTest::keyClick(&canvas, Qt::Key_Escape);
+    QVERIFY(!canvas.selectedElement().valid());
+    QTRY_COMPARE(tree->topLevelItemCount(), 0);
+    QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(470, 304));
+    QCOMPARE(canvas.selectedElement().id(), qint64(10)); // pixel tolerance off line
+    QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(470, 325));
+    QVERIFY(!canvas.selectedElement().valid());
+}
+
+void TstMapCanvas::pickVisibleLayersAndPolygonHoles()
+{
+    auto data = sample();
+    const auto sceneA = app::buildMapScene(data);
+    data.ways[10].tags = {{"natural", "water"}};
+    const auto sceneB = app::buildMapScene(data);
+    app::MapCanvasWidget canvas;
+    canvas.resize(800, 600);
+    canvas.setBounds({true, -1, -1, 1, 1});
+    canvas.setMapLayers({{"a.osm", sceneA, 2}, {"b.osm", sceneB, 2}});
+    QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(500, 200));
+    QCOMPARE(canvas.selectionCandidates().size(), 2);
+    QCOMPARE(canvas.selectedElement().fileId, QString("b.osm"));
+    canvas.setMapLayers({{"a.osm", sceneA, 2}});
+    QVERIFY(!canvas.selectedElement().valid());
+    QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(500, 200));
+    QCOMPARE(canvas.selectedElement().fileId, QString("a.osm"));
+    canvas.setMapLayers({{"a.osm", sceneA, 1}});
+    QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(500, 200));
+    QVERIFY(!canvas.selectedElement().valid()); // hidden way cannot be picked
+    auto holeScene = std::make_shared<app::MapScene>();
+    holeScene->bounds = {true, -1, -1, 1, 1};
+    app::MapFeature feature;
+    feature.id = 20; feature.layer = 2; feature.area = true;
+    feature.path.setFillRule(Qt::OddEvenFill);
+    feature.path.addRect(QRectF(-.8, -.8, 1.6, 1.6));
+    feature.path.addRect(QRectF(-.3, -.3, .6, .6));
+    feature.bounds = feature.path.boundingRect();
+    holeScene->features.append(feature);
+    QVERIFY(app::prepareMapScene(*holeScene));
+    canvas.setMapLayers({{"lake.osm", holeScene, 4}});
+    QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(400, 300));
+    QVERIFY(!canvas.selectedElement().valid()); // hole is not filled/pickable
+    QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(550, 300));
+    QCOMPARE(canvas.selectedElement().layer, 2);
+    QCOMPARE(canvas.selectedElement().id(), qint64(20));
+    canvas.setMapLayers({});
+    QVERIFY(!canvas.selectedElement().valid());
+}
+
+void TstMapCanvas::zoomToolsAndSelectDoesNotPan()
+{
+    app::MapCanvasWidget canvas;
+    canvas.resize(800, 600);
+    canvas.setBounds({true, -1, -1, 1, 1});
+    QSignalSpy cursor(&canvas, &app::MapCanvasWidget::cursorMoved);
+    const auto move = [&](QPointF pos, Qt::MouseButtons buttons = Qt::NoButton) {
+        QMouseEvent event(QEvent::MouseMove, pos, pos, Qt::NoButton, buttons, Qt::NoModifier);
+        QApplication::sendEvent(&canvas, &event);
+    };
+    QTest::mousePress(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(400, 300));
+    move({480, 300}, Qt::LeftButton);
+    QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(480, 300));
+    move({400, 300}); QCOMPARE(cursor.last()[0].toDouble(), 0.0); // arrow does not pan
+    canvas.setTool(app::MapCanvasWidget::Tool::Pan);
+    QCOMPARE(canvas.cursor().shape(), Qt::OpenHandCursor);
+    QTest::mousePress(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(400, 300));
+    QCOMPARE(canvas.cursor().shape(), Qt::ClosedHandCursor);
+    move({480, 300}, Qt::LeftButton);
+    QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(480, 300));
+    QCOMPARE(canvas.cursor().shape(), Qt::OpenHandCursor);
+    move({400, 300}); QVERIFY(cursor.last()[0].toDouble() < 0);
+    canvas.fitToBounds();
+    const QPoint anchor(300, 220);
+    move(anchor); const auto lon = cursor.last()[0].toDouble(); const auto lat = cursor.last()[1].toDouble();
+    canvas.setTool(app::MapCanvasWidget::Tool::ZoomIn);
+    QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, anchor);
+    QCOMPARE(canvas.zoom(), 2.0);
+    move(anchor); QVERIFY(qAbs(cursor.last()[0].toDouble() - lon) < 1e-9);
+    QVERIFY(qAbs(cursor.last()[1].toDouble() - lat) < 1e-9);
+    canvas.setTool(app::MapCanvasWidget::Tool::ZoomOut);
+    QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, anchor);
+    QCOMPARE(canvas.zoom(), 1.0);
+    canvas.setTool(app::MapCanvasWidget::Tool::ZoomIn);
+    QTest::mousePress(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(300, 200));
+    move({500, 400}, Qt::LeftButton);
+    QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(500, 400));
+    QCOMPARE(canvas.zoom(), 3.0);
+    move({400, 300}); QVERIFY(qAbs(cursor.last()[0].toDouble()) < 1e-9);
+    // Zoom-out must draw the same rubber band, including reverse drags.
+    canvas.setTool(app::MapCanvasWidget::Tool::ZoomOut);
+    const auto beforeBox = canvas.grab().toImage();
+    QTest::mousePress(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(500, 400));
+    move({300, 200}, Qt::LeftButton);
+    const auto duringBox = canvas.grab().toImage();
+    QVERIFY(beforeBox.pixelColor(400, 200) != duringBox.pixelColor(400, 200));
+    QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(300, 200));
+    QCOMPARE(canvas.zoom(), 1.0);
+    move({400, 300}); QVERIFY(qAbs(cursor.last()[0].toDouble()) < 1e-9);
+    QVERIFY(qAbs(cursor.last()[1].toDouble()) < 1e-9);
+    // Escape cancels a pending zoom-out box, including its later mouse release.
+    QTest::mousePress(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(300, 200));
+    move({500, 400}, Qt::LeftButton);
+    QTest::keyClick(&canvas, Qt::Key_Escape);
+    QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(500, 400));
+    QCOMPARE(canvas.zoom(), 1.0);
+    // Middle-button panning remains available in zoom mode.
+    QTest::mousePress(&canvas, Qt::MiddleButton, Qt::NoModifier, QPoint(400, 300));
+    move({450, 300}, Qt::MiddleButton);
+    QTest::mouseRelease(&canvas, Qt::MiddleButton, Qt::NoModifier, QPoint(450, 300));
+    move({400, 300}); QVERIFY(cursor.last()[0].toDouble() < 0);
+}
+
+
+void TstMapCanvas::parallelGeometryAndFusedStatistics()
+{
+    auto data = sample();
+    for (int i = 0; i < 12000; ++i) data.addWay({100 + i, {1, 2, 3, 4, 1}, {{"building", "yes"}, {"name", QString::number(i)}}});
+    data.addNode({99, 1000, 1000, {{"invalid-coordinate-tag", "still counted"}}});
+    const auto serial = app::buildMapScene(data, nullptr, {}, 1);
+    double previous = -1;
+    const auto parallel = app::buildMapScene(data, nullptr, [&](double p) { QVERIFY(p >= previous); previous = p; }, 4);
+    QVERIFY(serial && parallel); QCOMPARE(serial->features.size(), parallel->features.size());
+    for (int i = 0; i < serial->features.size(); ++i) {
+        QCOMPARE(serial->features[i].id, parallel->features[i].id);
+        QCOMPARE(serial->features[i].path, parallel->features[i].path);
+    }
+    QHash<QString, qint64> expected;
+    for (const auto &tag : osm::computeStats(data).tagKeyCounts) expected.insert(tag.key, tag.count);
+    QCOMPARE(parallel->tagKeyCounts, expected); QCOMPARE(serial->tagKeyCounts, expected);
+    std::atomic_bool cancel{false};
+    QVERIFY(!app::buildMapScene(data, &cancel, [&](double p) { if (p > .36) cancel = true; }, 4));
+}
+QTEST_MAIN(TstMapCanvas)
+#include "tst_mapcanvas.moc"

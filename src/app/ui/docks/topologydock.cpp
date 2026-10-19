@@ -101,6 +101,14 @@ TopologyDock::TopologyDock(AppController *ctrl, QWidget *parent)
 
     auto *buttonRow = new QHBoxLayout;
     buttonRow->addWidget(exportButton);
+    auto *edit = new QPushButton(tr("编辑选中问题"),this);edit->setObjectName("EditTopologyIssue");buttonRow->addWidget(edit);
+    connect(edit,&QPushButton::clicked,this,[this] {
+        const int type=m_tabs->currentIndex();
+        const auto *view=type==0?m_danglingView:type==1?m_isolatedView:m_duplicateView;
+        const auto *model=type==0?m_danglingModel:type==1?m_isolatedModel:m_duplicateModel;
+        const auto index=view->currentIndex();if(!index.isValid())return;
+        if(const auto *issue=model->issueAt(index.row())) emit editFeatureRequested(type==0?1:0,issue->id);
+    });
     buttonRow->addStretch(1);
 
     m_content = new QWidget(this);

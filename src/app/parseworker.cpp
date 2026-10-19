@@ -1,23 +1,19 @@
 // ============================================================================
-// parseworker.cpp —— ParseWorker 实现：后台解析 + 峰值内存测量
-// 所属：src/app（osm_workbench 可执行目标）
-//
-// 作用：run() 打开文件 → .osmx 走 OsmBinaryReader、其余经工厂创建解析器 →
-//       summaryOnly 读取/解析（进度转信号）→ 用 psapi 计算"净峰值内存"
-//       （峰值 − 解析前基线）→ 发 finished。
-// 思路：内存测量限定 Windows（Q_OS_WIN），其他平台返回 -1 不影响功能；
-//       失败与取消路径都发 failed 信号，由控制器统一展示。
-// 调用：由 QThread::started 触发 run()；结果经信号回 AppController。
+// 后台解析与显示几何构建
+// 支持 OSM XML、PBF 和 OSMX；保留取消语义并测量解析峰值内存。
 // ============================================================================
 
 #include "parseworker.h"
 #include "io/osmbinaryreader.h"
+#include "io/datacache.h"
 #include "model/osmdata.h"
 #include "parser/osmparser.h"
 
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QDateTime>
+#include <exception>
 
 // ============ [改动] 新增：解析内存占用测量（Windows 用 psapi，其他平台返回 -1） ============
 #ifdef Q_OS_WIN
@@ -60,6 +56,12 @@ void ParseWorker::setSourceFile(const QString &path)
 
 void ParseWorker::run()
 {
+    try {
+    osm::io::discardParsedData();
+    const QFileInfo before(m_path);
+    const auto sourceSize = before.size();
+    const auto sourceModified = before.lastModified();
+    emit phaseChanged(tr("读取源文件"));
     QFile file(m_path);
     if (!file.open(QIODevice::ReadOnly)) {
         emit failed(tr("无法打开文件: %1").arg(file.errorString()));
@@ -78,8 +80,8 @@ void ParseWorker::run()
         }
     }
     auto data = std::make_shared<osm::OsmData>();
-    // 当前 QML 界面仅显示概览和标签分布，不需要持久化所有几何要素。
-    data->summaryOnly = true;
+    // Retain references while parsing to construct display geometry in this worker.
+    data->summaryOnly = false;
     QString error;
     QElapsedTimer timer;
     timer.start();
@@ -87,7 +89,11 @@ void ParseWorker::run()
     // [改动] 新增：解析前记录基线内存，用于计算本次解析的净增量（排除程序自身基线）
     const qint64 baselineBytes = currentWorkingSetBytes();
 
-    const auto onProgress = [this](double p) { emit progressChanged(int(p * 100.0)); };
+    int lastProgress = -1;
+    const auto progress = [this, &lastProgress](int value) {
+        if (value > lastProgress) { lastProgress = value; emit progressChanged(value); }
+    };
+    const auto onProgress = [&](double p) { progress(int(p * 55)); };
     bool ok = false;
     if (isOsmx) {
         // .osmx 无需"解析"，直接读取；进度/取消语义与解析器一致
@@ -101,6 +107,30 @@ void ParseWorker::run()
         return;
     }
 
+    emit phaseChanged(tr("准备地图显示"));
+    auto scene = app::buildMapScene(*data, &m_cancel, [&](double p) { progress(55 + int(p * 42)); });
+    if (!scene) {
+        emit failed(tr("解析已取消"));
+        return;
+    }
+    emit phaseChanged(tr("整理统计信息")); progress(98);
+    const QFileInfo after(m_path);
+    if (sourceSize != after.size() || sourceModified != after.lastModified()) {
+        emit failed(tr("读取期间源文件发生变化，请重新解析")); return;
+    }
+    auto summary = std::make_shared<osm::OsmData>();
+    summary->summaryOnly = true;
+    summary->summaryNodeCount = data->nodes.size();
+    summary->summaryWayCount = data->ways.size();
+    summary->summaryRelationCount = data->relations.size();
+    summary->summaryTagKeyCounts = scene->tagKeyCounts;
+    summary->nodeExtent = data->nodeExtent;
+    summary->sourceFile = m_path;
+    summary->bounds = scene->bounds.valid ? scene->bounds : data->bounds;
+    osm::io::retainParsedData(m_path, data);
+    data.reset();
+    if (m_cancel.load()) { emit failed(tr("解析已取消")); return; }
+    progress(100);
     // [改动] 新增：解析后计算本次解析的峰值内存净增量（峰值 - 基线，防止负数）
     const qint64 peakBytes = peakWorkingSetBytes();
     const qint64 netPeakBytes = (baselineBytes >= 0 && peakBytes >= 0)
@@ -108,7 +138,8 @@ void ParseWorker::run()
                                     : -1;
 
     // [改动] 修改：finished 信号多传一个参数 netPeakBytes（解析内存占用，字节；-1 表示不可用）
-    emit finished(std::move(data), timer.elapsed(), netPeakBytes);
+    emit finished(std::move(summary), std::move(scene), timer.elapsed(), netPeakBytes);
+    } catch (const std::exception &e) { emit failed(tr("解析或地图准备失败：%1").arg(QString::fromUtf8(e.what()))); }
 }
 
 void ParseWorker::cancel()

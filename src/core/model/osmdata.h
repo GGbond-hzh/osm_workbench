@@ -35,8 +35,11 @@ public:
     void clear();
     bool isEmpty() const;
     void addNode(const Node &node);
+    void addNode(Node &&node);
     void addWay(const Way &way);
+    void addWay(Way &&way);
     void addRelation(const Relation &relation);
+    void addRelation(Relation &&relation);
 
     // 解析结束（成功）时由解析器调用一次：若文件自身没有声明范围，就用解析
     // 过程中累计的节点范围补上。必须在解析末尾调用，不能提前，也不能省略——
@@ -64,6 +67,8 @@ public:
     // 中间状态搬来搬去。放在 addNode() 里累加则是零额外开销（每节点 4 次比较）。
     Bounds nodeExtent;
     QString sourceFile;
+private:
+    void extendBounds(const Node &node);
 };
 
 } // namespace osm

@@ -118,6 +118,7 @@ class TstTopology : public QObject
 {
     Q_OBJECT
 private slots:
+    void duplicateAcrossTightQueryBoundaries();
     void danglingNearOtherRoadIsConfirmed();
     void legalDeadEndIsUnconfirmed();
     void bothEndsDanglingReportedOnce();
@@ -433,6 +434,19 @@ void TstTopology::csvListsEveryIssueWithBom()
     QVERIFY(lines.at(1).contains(QStringLiteral("，附近无其他道路")));
     QVERIFY(lines.at(1).startsWith(QStringLiteral("\"悬挂边\",\"10\"")));
     QVERIFY(lines.at(2).startsWith(QStringLiteral("\"重复节点\",\"30\"")));
+}
+
+
+void TstTopology::duplicateAcrossTightQueryBoundaries()
+{
+    osm::OsmData data;
+    data.addNode({1, 51, .000099, {}}); data.addNode({2, 51, .000101, {}});
+    data.addNode({3, 51.000099, .01, {}}); data.addNode({4, 51.000101, .01, {}});
+    data.addNode({5, -51, -.000099, {}}); data.addNode({6, -51, -.000101, {}});
+    data.addNode({7, 85, .000099, {}}); data.addNode({8, 85, .000101, {}});
+    osm::qa::TopologyOptions options; options.dangling = false; options.isolated = false;
+    const auto report = osm::qa::checkTopology(data, options);
+    QVERIFY(report.ok()); QCOMPARE(report.duplicateGroupCount, qint64(4)); QCOMPARE(report.duplicateNodeCount, qint64(8));
 }
 
 QTEST_APPLESS_MAIN(TstTopology)

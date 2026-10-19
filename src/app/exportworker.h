@@ -13,8 +13,11 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 
 #include <atomic>
+#include "model/osmdata.h"
+#include <memory>
 
 // 导出工作对象：在后台线程全量解析源文件，并导出为 .osmx 或 .json。
 // 与 ParseWorker 的区别：不做 summaryOnly——导出需要完整要素数据。
@@ -26,6 +29,8 @@ public:
     explicit ExportWorker(QObject *parent = nullptr);
 
     void setSourceFile(const QString &path);
+    void setSourceFiles(const QStringList &paths);
+    void setSnapshots(const QHash<QString, std::shared_ptr<const osm::OsmData>> &data) { m_snapshots = data; }
     void setOutputFile(const QString &path);
 
 public slots:
@@ -38,7 +43,8 @@ signals:
     void exportFailed(const QString &message);
 
 private:
-    QString m_sourcePath;
+    QHash<QString, std::shared_ptr<const osm::OsmData>> m_snapshots;
+    QStringList m_sourcePaths;
     QString m_outputPath;
     std::atomic_bool m_cancel{false};
 };

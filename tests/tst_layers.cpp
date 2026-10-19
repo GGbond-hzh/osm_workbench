@@ -1,0 +1,465 @@
+#include "appcontroller.h"
+#include "io/datacache.h"
+#include "ui/docks/allchecksdock.h"
+#include <QPushButton>
+#include <QTableWidget>
+#include "maprenderer.h"
+#include "io/osmbinaryreader.h"
+#include "ui/docks/layersdock.h"
+#include "ui/widgets/mapcanvaswidget.h"
+#include <QDir>
+#include <QFile>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QToolButton>
+#include <QTreeWidget>
+#include <QtTest>
+
+class TstLayers : public QObject {
+    Q_OBJECT
+private slots:
+    void deleteNodeReferencesAndAtomicity();
+    void deletedNodeExport();
+    void editValidationAndAtomicity();
+    void editorReloadsFreshSource();
+    void editedDocumentChecksAndExport();
+    void independentFilesStatisticsReportsAndExport();
+    void attributeCacheAndInvalidation();
+    void oneClickSixChecks();
+    void duplicateFailureRetryAndCancel();
+    void treeCheckboxesSelectionAndRemoval();
+    void compositingOrderAndVisibility();
+};
+
+static QString writeSquare(const QString &path, double lon, bool water = false)
+{
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly))
+        return {};
+    const QString tags = water ? QStringLiteral("<tag k=\"natural\" v=\"water\"/>")
+                               : QStringLiteral("<tag k=\"building\" v=\"yes\"/>");
+    const QString xml = QStringLiteral(
+        "<osm version=\"0.6\"><node id=\"1\" lat=\"30\" lon=\"%1\"/>"
+        "<node id=\"2\" lat=\"30\" lon=\"%2\"/>"
+        "<node id=\"3\" lat=\"31\" lon=\"%2\"/>"
+        "<node id=\"4\" lat=\"31\" lon=\"%1\"/>"
+        "<way id=\"10\"><nd ref=\"1\"/><nd ref=\"2\"/><nd ref=\"3\"/>"
+        "<nd ref=\"4\"/><nd ref=\"1\"/>%3</way></osm>")
+        .arg(lon, 0, 'f', 5).arg(lon + 1, 0, 'f', 5).arg(tags);
+    file.write(xml.toUtf8());
+    return path;
+}
+
+void TstLayers::deleteNodeReferencesAndAtomicity()
+{
+    osm::OsmData source;
+    for (int i=1;i<=5;++i) source.addNode({i,30.0+i,110.0+i,{}});
+    source.addWay({10,{1,2,3,4,1},{{"building","yes"}}});
+    source.addWay({11,{2,1,3},{{"highway","residential"}}});
+    source.finalizeBounds();
+    app::EditRequest request;request.id=1;request.deleteNode=true;
+    auto result=app::applyEdit(source,request);
+    QVERIFY2(result.data,qPrintable(result.error));
+    QVERIFY(!result.data->nodes.contains(1));
+    QCOMPARE(result.data->ways[10].nodeIds,QVector<qint64>({2,3,4,2}));
+    QCOMPARE(result.data->ways[11].nodeIds,QVector<qint64>({2,3}));
+    QVERIFY(source.nodes.contains(1));QCOMPARE(source.ways[10].nodeIds.size(),5);
+    request.id=2;auto invalid=app::applyEdit(*result.data,request);
+    QVERIFY(!invalid.data);QVERIFY(!invalid.error.isEmpty());
+    QVERIFY(result.data->nodes.contains(2)); // short polygon/open way: all-or-nothing
+    request.id=5;auto isolated=app::applyEdit(source,request);
+    QVERIFY(isolated.data);QCOMPARE(isolated.data->bounds.maxLon,114.0);
+    osm::Relation relation;relation.id=20;relation.members={{osm::RelationMember::Type::Node,5,"via"}};
+    source.addRelation(relation);
+    auto referenced=app::applyEdit(source,request);
+    QVERIFY(!referenced.data);QVERIFY(referenced.error.contains("20"));
+    request.id=999;QVERIFY(!app::applyEdit(source,request).data);
+    request.id=0;QVERIFY(!app::applyEdit(source,request).data);
+    request.type=1;request.id=10;QVERIFY(!app::applyEdit(source,request).data);
+    osm::OsmData single;single.addNode({-1,30,110,{}});single.finalizeBounds();
+    request.type=0;request.id=-1;result=app::applyEdit(single,request);
+    QVERIFY(result.data);QVERIFY(result.data->nodes.isEmpty());QVERIFY(!result.data->bounds.valid);
+    QVERIFY(app::buildMapScene(*result.data));
+}
+
+void TstLayers::deletedNodeExport()
+{
+    QTemporaryDir dir;
+    const auto path=writeSquare(dir.filePath("original.osm"),110);
+    QFile original(path);QVERIFY(original.open(QIODevice::ReadOnly));const auto bytes=original.readAll();original.close();
+    AppController controller;QVERIFY(controller.addFiles({path}));QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);
+    QVERIFY(controller.beginEditing());QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);
+    QSignalSpy applied(&controller,&AppController::editApplied),errors(&controller,&AppController::editFailed);
+    app::EditRequest request;request.id=1;request.deleteNode=true;
+    controller.submitEdit(request);QTRY_COMPARE_WITH_TIMEOUT(applied.size(),1,10000);
+    QVERIFY(errors.isEmpty());QVERIFY(!controller.editableData()->nodes.contains(1));QVERIFY(controller.hasUnsavedEdits());
+    const auto snapshot=controller.editableData();request.id=2;controller.submitEdit(request);
+    QTRY_COMPARE_WITH_TIMEOUT(errors.size(),1,10000);QCOMPARE(controller.editableData(),snapshot);
+    const auto output=dir.filePath("deleted.osmx");
+    QSignalSpy exportedSignal(&controller,&AppController::exportFinished);
+    controller.exportTo(QUrl::fromLocalFile(output));QTRY_COMPARE_WITH_TIMEOUT(exportedSignal.size(),1,10000);
+    QString error;osm::OsmData exported;
+    QFile file(output);QVERIFY(file.open(QIODevice::ReadOnly));
+    QVERIFY2(osm::io::OsmBinaryReader().read(file,exported,&error),qPrintable(error));
+    QVERIFY(!exported.nodes.contains(1));QCOMPARE(exported.nodes.size(),3);
+    QCOMPARE(exported.ways[10].nodeIds,QVector<qint64>({2,3,4,2}));
+    QVERIFY(original.open(QIODevice::ReadOnly));QCOMPARE(original.readAll(),bytes);
+}
+
+void TstLayers::independentFilesStatisticsReportsAndExport()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    // Identical basenames and OSM IDs, different file contents and coordinates.
+    const auto a = writeSquare(dir.filePath("a/map.osm"), 110);
+    const auto b = writeSquare(dir.filePath("b/map.osm"), 114, true);
+    AppController controller;
+    QSignalSpy parsed(&controller, &AppController::parseFinished);
+    QVERIFY(controller.addFiles({a, b}));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    QCOMPARE(parsed.size(), 2);
+    QCOMPARE(controller.fileLayers().size(), 2);
+    const auto idA = controller.fileLayers()[0].id;
+    const auto idB = controller.fileLayers()[1].id;
+    QVERIFY(idA != idB);
+    const auto sceneA = controller.fileLayers()[0].scene;
+    const auto sceneB = controller.fileLayers()[1].scene;
+    QVERIFY(sceneA != sceneB);
+    QCOMPARE(sceneA->bounds.minLon, 110.0);
+    QCOMPARE(sceneB->bounds.minLon, 114.0);
+    QCOMPARE(controller.workspaceBounds().minLon, 110.0);
+    QCOMPARE(controller.workspaceBounds().maxLon, 115.0);
+    QVERIFY(controller.activateLayer(idA));
+    QCOMPARE(controller.filePath(), a);
+    QCOMPARE(controller.nodeCount(), qint64(4));
+    QSignalSpy topology(&controller, &AppController::topologyFinished);
+    controller.runTopology();
+    QTRY_COMPARE_WITH_TIMEOUT(topology.size(), 1, 10000);
+    const auto *report = controller.topologyReport();
+    QVERIFY(report);
+    QVERIFY(controller.activateLayer(idB));
+    QVERIFY(!controller.hasTopologyReport());
+    QVERIFY(controller.activateLayer(idA));
+    QCOMPARE(controller.topologyReport(), report);
+    QCOMPARE(parsed.size(), 2); // switching files never reparses them
+    QSignalSpy exported(&controller, &AppController::exportFinished);
+    const auto output = dir.filePath("export.osmx");
+    controller.exportTo(QUrl::fromLocalFile(output));
+    QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 10000);
+    QFile binary(output);
+    QVERIFY(binary.open(QIODevice::ReadOnly));
+    osm::OsmData restored;
+    osm::io::OsmBinaryReader reader;
+    QString error;
+    QVERIFY2(reader.read(binary, restored, &error), qPrintable(error));
+    QCOMPARE(restored.nodes[1].lon, 110.0);
+    QCOMPARE(restored.nodes.size(), 8);
+    QCOMPARE(restored.ways.size(), 2);
+    binary.close();
+    // Active A is hidden: export must contain checked B, including hidden children.
+    controller.setFileLayerVisible(idA, false);
+    controller.setFileLayerElementVisible(idB, 0, false);
+    controller.setFileLayerElementVisible(idB, 1, false);
+    QCOMPARE(controller.checkedExportFiles(), QStringList{b});
+    controller.exportTo(QUrl::fromLocalFile(output));
+    QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 2, 10000);
+    QVERIFY(binary.open(QIODevice::ReadOnly));
+    QVERIFY(reader.read(binary, restored, &error));
+    QCOMPARE(restored.nodes.size(), 4);
+    QCOMPARE(restored.ways.size(), 1);
+    QCOMPARE(restored.nodes[1].lon, 114.0);
+    binary.close();
+    controller.setFileLayerVisible(idB, false);
+    QSignalSpy failedExport(&controller, &AppController::exportFailed);
+    controller.exportTo(QUrl::fromLocalFile(output));
+    QCOMPARE(failedExport.size(), 1);
+    controller.setFileLayerVisible(idB, true);
+    controller.setFileLayerElementVisible(idB, 0, true);
+    controller.setFileLayerElementVisible(idB, 1, true);
+    controller.setFileLayerVisible(idA, false);
+    QCOMPARE(controller.visibleMapLayers().size(), 1);
+    QCOMPARE(controller.workspaceBounds(true).minLon, 114.0);
+    QCOMPARE(controller.fileLayers()[0].scene, sceneA);
+    QVERIFY(controller.removeFileLayer(idA));
+    QCOMPARE(controller.activeLayerId(), idB);
+    QCOMPARE(controller.mapScene(), sceneB);
+    controller.clearWorkspace();
+    QVERIFY(controller.fileLayers().isEmpty());
+    QVERIFY(!controller.hasStats());
+    QVERIFY(!controller.hasTopologyReport());
+}
+
+void TstLayers::duplicateFailureRetryAndCancel()
+{
+    QTemporaryDir dir;
+    const auto a = writeSquare(dir.filePath("a.osm"), 110);
+    const auto b = writeSquare(dir.filePath("b.osm"), 114);
+    const auto missing = dir.filePath("missing.osm");
+    AppController controller;
+    QSignalSpy failures(&controller, &AppController::parseFailed);
+    QSignalSpy parsed(&controller, &AppController::parseFinished);
+    QVERIFY(controller.addFiles({a, a, missing, b}));
+    QVERIFY(!controller.removeFileLayer(controller.activeLayerId()));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    QCOMPARE(failures.size(), 1);
+    QCOMPARE(parsed.size(), 2);
+    QCOMPARE(controller.fileLayers().size(), 3);
+    QVERIFY(!controller.fileLayers()[1].error.isEmpty());
+    auto sceneA = controller.fileLayers()[0].scene;
+    QVERIFY(controller.addFiles({a}));
+    QVERIFY(!controller.busy());
+    QCOMPARE(parsed.size(), 2);
+    QCOMPARE(controller.fileLayers()[0].scene, sceneA);
+    QVERIFY(!writeSquare(missing, 112).isEmpty());
+    QVERIFY(controller.addFiles({missing}));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    QVERIFY(controller.fileLayers()[1].error.isEmpty());
+    QVERIFY(controller.fileLayers()[1].scene);
+    controller.clearWorkspace();
+    QVERIFY(controller.addFiles({a, b}));
+    controller.cancel();
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    QVERIFY(!controller.fileLayers()[1].data); // cancelled queue does not start B
+}
+
+void TstLayers::treeCheckboxesSelectionAndRemoval()
+{
+    QTemporaryDir dir;
+    const auto a = writeSquare(dir.filePath("a.osm"), 110);
+    const auto b = writeSquare(dir.filePath("b.osm"), 114);
+    AppController controller;
+    app::LayersDock dock(&controller);
+    auto *tree = dock.findChild<QTreeWidget *>("FileLayerTree");
+    QVERIFY(tree);
+    QVERIFY(controller.addFiles({a, b}));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    QTRY_COMPARE(tree->topLevelItemCount(), 2);
+    QCOMPARE(tree->topLevelItem(0)->text(0), QString("b.osm"));
+    const auto idB = controller.fileLayers()[1].id;
+    tree->topLevelItem(0)->setCheckState(0, Qt::Unchecked);
+    QTRY_VERIFY(!controller.fileLayers()[1].visible);
+    QCoreApplication::processEvents();
+    tree->topLevelItem(0)->child(1)->setCheckState(0, Qt::Unchecked);
+    QTRY_VERIFY(!(controller.fileLayers()[1].elements & 2));
+    QCoreApplication::processEvents();
+    tree->setCurrentItem(tree->topLevelItem(1));
+    QCOMPARE(controller.activeLayerId(), controller.fileLayers()[0].id);
+    controller.moveFileLayer(idB, -1);
+    QTRY_COMPARE(tree->topLevelItem(0)->text(0), QString("a.osm"));
+    auto *remove = dock.findChild<QToolButton *>("RemoveFileLayer");
+    QVERIFY(remove && remove->isEnabled());
+    remove->click();
+    QTRY_COMPARE(tree->topLevelItemCount(), 1);
+    QCOMPARE(controller.activeLayerId(), idB);
+}
+
+void TstLayers::compositingOrderAndVisibility()
+{
+    QTemporaryDir dir;
+    const auto a = writeSquare(dir.filePath("a.osm"), 110);
+    const auto b = writeSquare(dir.filePath("b.osm"), 110, true);
+    AppController controller;
+    QVERIFY(controller.addFiles({a, b}));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    const auto idA = controller.fileLayers()[0].id;
+    const auto idB = controller.fileLayers()[1].id;
+    app::MapRenderRequest request;
+    request.size = QSize(300, 300);
+    request.transform = QTransform(200, 0, 0, -200, 50 - 110 * 200, 250 + 30 * 200);
+    request.fileLayers = controller.visibleMapLayers();
+    const auto both = app::renderMapFrame(request);
+    const auto water = both.image.pixelColor(150, 150);
+    QVERIFY(water.alpha() > 0);
+    controller.setFileLayerVisible(idB, false);
+    request.fileLayers = controller.visibleMapLayers();
+    const auto buildingFrame = app::renderMapFrame(request);
+    const auto building = buildingFrame.image.pixelColor(150, 150);
+    QVERIFY(building != water);
+    controller.setFileLayerVisible(idB, true);
+    controller.setFileLayerElementVisible(idB, 1, false);
+    request.fileLayers = controller.visibleMapLayers();
+    QCOMPARE(app::renderMapFrame(request).image.pixelColor(150, 150), building);
+    controller.setFileLayerElementVisible(idB, 1, true);
+    controller.moveFileLayer(idA, 1);
+    request.fileLayers = controller.visibleMapLayers();
+    QCOMPARE(app::renderMapFrame(request).image.pixelColor(150, 150), building);
+    controller.setFileLayerVisible(idA, false);
+    controller.setFileLayerVisible(idB, false);
+    request.fileLayers = controller.visibleMapLayers();
+    QCOMPARE(app::renderMapFrame(request).image.pixelColor(150, 150).alpha(), 0);
+}
+
+
+void TstLayers::attributeCacheAndInvalidation()
+{
+    QTemporaryDir dir;
+    const auto a = writeSquare(dir.filePath("a.osm"), 110);
+    const auto b = writeSquare(dir.filePath("b.osm"), 114);
+    AppController controller;
+    QVERIFY(controller.addFiles({a, b}));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    const auto idA = controller.fileLayers()[0].id;
+    const auto idB = controller.fileLayers()[1].id;
+    QVERIFY(controller.activateLayer(idA));
+    QSignalSpy finished(&controller, &AppController::attributesFinished);
+    QSignalSpy failed(&controller, &AppController::attributesFailed);
+    controller.runAttributes();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+    QVERIFY(!controller.busy());
+    const auto report = controller.attributeReport();
+    QVERIFY(report); QCOMPARE(report->scannedWays, qint64(1));
+    controller.runAttributes(); // cached result does not start a new worker
+    QCOMPARE(finished.size(), 2); QVERIFY(!controller.busy());
+    QCOMPARE(controller.attributeReport(), report);
+    QVERIFY(controller.activateLayer(idB)); QVERIFY(!controller.attributeReport());
+    controller.runAttributes();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 3, 10000);
+    QVERIFY(controller.attributeReport() != report);
+    QVERIFY(controller.activateLayer(idA)); QCOMPARE(controller.attributeReport(), report);
+    controller.clearStatistics(); QVERIFY(!controller.attributeReport());
+    controller.parse(); QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    QVERIFY(!controller.attributeReport());
+    controller.runAttributes(); controller.cancel();
+    QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, 10000);
+    QVERIFY(!controller.attributeReport()); QVERIFY(!controller.busy());
+    controller.clearWorkspace(); QVERIFY(!controller.attributeReport());
+}
+
+void TstLayers::oneClickSixChecks()
+{
+    QTemporaryDir dir;
+    const auto a = writeSquare(dir.filePath("all.osm"), 110);
+    QByteArray original;
+    { QFile file(a); QVERIFY(file.open(QIODevice::ReadOnly)); original = file.readAll(); }
+    original.replace("</osm>",
+        "<node id=\"5\" lat=\"30\" lon=\"110\"/>"
+        "<node id=\"6\" lat=\"31.5\" lon=\"111\"/>"
+        "<node id=\"7\" lat=\"30.2\" lon=\"110\"/>"
+        "<node id=\"8\" lat=\"30.2\" lon=\"110.2\"/>"
+        "<way id=\"20\"><nd ref=\"7\"/><nd ref=\"8\"/><tag k=\"highway\" v=\"primary\"/><tag k=\"oneway\" v=\"wrong\"/></way>"
+        "<way id=\"30\"><nd ref=\"8\"/><nd ref=\"2\"/><tag k=\"name\" v=\"Test Street\"/></way></osm>");
+    { QFile file(a); QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write(original), original.size()); }
+    AppController controller; QVERIFY(controller.addFiles({a}));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    const auto raw = osm::io::cachedParsedData(a); QVERIFY(raw);
+    app::AllChecksDock dock(&controller); dock.refresh();
+    auto *table = dock.findChild<QTableWidget *>("AllChecksResults");
+    auto *run = dock.findChild<QPushButton *>("RunAllChecks"); QVERIFY(table && run);
+    QCOMPARE(table->item(0, 2)->text(), QString("未检查"));
+    connect(&dock, &app::AllChecksDock::runRequested, &controller, &AppController::runAllChecks);
+    QSignalSpy done(&controller, &AppController::allChecksFinished), failed(&controller, &AppController::allChecksFailed);
+    run->click(); QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 10000);
+    QVERIFY(!controller.busy()); QVERIFY(controller.hasTopologyReport()); QVERIFY(controller.attributeReport());
+    const auto *topology = controller.topologyReport(); const auto attributes = controller.attributeReport();
+    QCOMPARE(topology->danglingCount, qint64(1)); QCOMPARE(topology->isolatedCount, qint64(2)); QCOMPARE(topology->duplicateGroupCount, qint64(1));
+    QCOMPARE(attributes->counts[0], qint64(1)); QCOMPARE(attributes->counts[1], qint64(1)); QCOMPARE(attributes->counts[2], qint64(1));
+    QCOMPARE(osm::io::cachedParsedData(a), raw); // no second parse
+    dock.refresh();
+    for (int i = 0; i < 6; ++i) QVERIFY(table->item(i, 1)->text() != "—");
+    QSignalSpy details(&dock, &app::AllChecksDock::detailsRequested);
+    qobject_cast<QPushButton *>(table->cellWidget(4, 3))->click();
+    QCOMPARE(details.size(), 1); QCOMPARE(details[0][0].toInt(), 4);
+    controller.runAllChecks(); QCOMPARE(done.size(), 2); QCOMPARE(controller.topologyReport(), topology); QCOMPARE(controller.attributeReport(), attributes);
+    { QFile file(a); QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(), original); }
+    controller.clearStatistics(); controller.parse(); QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    controller.runAllChecks(); controller.cancel(); QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, 10000);
+    QVERIFY(!controller.hasTopologyReport()); QVERIFY(!controller.attributeReport());
+    dock.refresh(); QCOMPARE(table->item(0, 2)->text(), QString("未检查"));
+    controller.clearWorkspace(); QVERIFY(!osm::io::cachedParsedData(a));
+}
+void TstLayers::editorReloadsFreshSource()
+{
+    QTemporaryDir dir;const auto path=writeSquare(dir.filePath("fresh.osm"),110);
+    AppController controller;controller.addFiles({path});QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);
+    QVERIFY(controller.beginEditing());QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);
+    const auto before=controller.editableData();QCOMPARE(before->nodes[1].lon,110.);controller.stopEditing();
+    QVERIFY(!writeSquare(path,114).isEmpty());controller.parse();QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);
+    QVERIFY(!controller.editableData());QVERIFY(controller.beginEditing());QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);
+    QCOMPARE(controller.editableData()->nodes[1].lon,114.);QCOMPARE(before->nodes[1].lon,110.);
+}
+void TstLayers::editValidationAndAtomicity()
+{
+    osm::OsmData source;
+    source.addNode(osm::Node{1,30,110,{}});source.addNode(osm::Node{2,31,111,{}});
+    source.addNode(osm::Node{-1,32,112,{}});
+    source.addWay(osm::Way{10,{1,2},{{"highway","residential"}}});
+    osm::Relation relation;relation.id=20;relation.members={{osm::RelationMember::Type::Way,10," outer  role "}};relation.tags={{"type","multipolygon"}};
+    source.addRelation(relation);
+    source.finalizeBounds();
+    app::EditRequest rr;rr.type=2;rr.id=20;rr.members=relation.members;rr.tags={{"type","multipolygon"},{"name","Edited Area"}};
+    auto changed=app::applyEdit(source,rr);QVERIFY(changed.data);QCOMPARE(changed.data->relations[20].members[0].role,QString(" outer  role "));
+    QCOMPARE(source.relations[20].tags.size(),1);QCOMPARE(changed.data->relations[20].tags.size(),2);
+    rr.members[0].ref=999;QVERIFY(!app::applyEdit(source,rr).data);
+    app::EditRequest request;request.type=0;request.id=1;request.lon=113;request.lat=33;request.tags={{"name","Moved"}};
+    auto moved=app::applyEdit(source,request);QVERIFY2(moved.data,qPrintable(moved.error));
+    QCOMPARE(source.nodes[1].lon,110.);QCOMPARE(moved.data->nodes[1].lon,113.);
+    QCOMPARE(moved.data->ways[10].nodeIds,QVector<qint64>({1,2}));QCOMPARE(moved.data->bounds.maxLon,113.);
+    request.lon=181;QVERIFY(!app::applyEdit(source,request).data);
+    request.lon=110;request.tags={{"name","A"},{"name","B"}};QVERIFY(!app::applyEdit(source,request).data);
+    request.tags={};request.id=0;auto added=app::applyEdit(source,request);QVERIFY(added.data);QCOMPARE(added.id,qint64(-2));
+    request={};request.type=1;request.area=true;request.coordinates={{114,30},{115,30},{115,31}};
+    auto area=app::applyEdit(source,request);QVERIFY2(area.data,qPrintable(area.error));
+    const auto way=area.data->ways[area.id];QCOMPARE(way.nodeIds.size(),4);QCOMPARE(way.nodeIds.first(),way.nodeIds.last());
+    QCOMPARE(area.data->nodes.size(),6);QCOMPARE(source.nodes.size(),3);QCOMPARE(source.ways.size(),1);
+    for(auto id:way.nodeIds)QVERIFY(area.data->nodes.contains(id));
+    request.coordinates.clear();request.nodeIds={1,999,2};QVERIFY(!app::applyEdit(source,request).data);
+    request.nodeIds={1,1,2};QVERIFY(!app::applyEdit(source,request).data);
+    request.area=false;request.nodeIds={1,2};auto line=app::applyEdit(source,request);QVERIFY(line.data);QCOMPARE(line.data->nodes.size(),3);
+}
+void TstLayers::editedDocumentChecksAndExport()
+{
+    QTemporaryDir dir;const auto path=writeSquare(dir.filePath("edit.osm"),110);
+    QByteArray original;{QFile f(path);QVERIFY(f.open(QIODevice::ReadOnly));original=f.readAll();}
+    AppController controller;QVERIFY(controller.addFiles({path}));QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);
+    const auto raw=osm::io::cachedParsedData(path);QVERIFY(raw);
+    QSignalSpy errors(&controller,&AppController::editFailed),applied(&controller,&AppController::editApplied);
+    app::EditRequest r;r.type=1;r.id=10;r.nodeIds={1,2,3,4,1};r.tags={{"highway","residential"}};
+    controller.submitEdit(r);QCOMPARE(errors.size(),1);QVERIFY(!controller.hasUnsavedEdits());
+    QVERIFY(controller.beginEditing());QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);QVERIFY(controller.editing());
+    controller.submitEdit(r);QTRY_COMPARE_WITH_TIMEOUT(applied.size(),1,10000);QVERIFY(!controller.busy());
+    QVERIFY(controller.hasUnsavedEdits());QVERIFY(controller.editableData()->ways[10].tags[0].key=="highway");
+    QCOMPARE(raw->ways[10].tags[0].key,QString("building")); // immutable disk snapshot
+    controller.runAttributes();QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);QVERIFY(controller.attributeReport());
+    QCOMPARE(controller.attributeReport()->counts[0],qint64(1)); // edited road, not source building
+    r.tags.append(osm::Tag{"name","Edited Street"});controller.submitEdit(r);QTRY_COMPARE_WITH_TIMEOUT(applied.size(),2,10000);
+    QVERIFY(!controller.attributeReport());QVERIFY(!controller.hasTopologyReport());
+    controller.runAllChecks();QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);QVERIFY(controller.attributeReport());
+    QCOMPARE(controller.attributeReport()->counts[0],qint64(0));
+    const auto snapshot=controller.editableData();r.nodeIds={1,999};controller.submitEdit(r);
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);QCOMPARE(controller.editableData(),snapshot);QCOMPARE(applied.size(),2);
+    r={};r.lon=111.5;r.lat=30.5;r.tags={{"name","Created Node"}};controller.submitEdit(r);
+    QTRY_COMPARE_WITH_TIMEOUT(applied.size(),3,10000);QCOMPARE(controller.nodeCount(),qint64(5));
+    // Cancellation is atomic even when a tiny edit finishes before the queued GUI completion.
+    const auto beforeCancel=controller.editableData();controller.submitEdit(r);controller.cancel();
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);QCOMPARE(controller.editableData(),beforeCancel);QCOMPARE(applied.size(),3);
+    controller.stopEditing();QVERIFY(!controller.editing());QVERIFY(!controller.removeFileLayer(controller.activeLayerId()));
+    const QString output=dir.filePath("edited.osmx");QSignalSpy exported(&controller,&AppController::exportFinished);
+    controller.exportTo(QUrl::fromLocalFile(output));
+    // Visibility may change while export is running; saved flags follow the captured export set.
+    controller.setFileLayerVisible(controller.activeLayerId(),false);
+    QTRY_COMPARE_WITH_TIMEOUT(exported.size(),1,10000);
+    osm::OsmData data;QString error;QFile f(output);QVERIFY(f.open(QIODevice::ReadOnly));
+    QVERIFY2(osm::io::OsmBinaryReader().read(f,data,&error),qPrintable(error));QCOMPARE(data.nodes.size(),5);
+    QCOMPARE(data.ways[10].tags[1].value,QString("Edited Street"));QVERIFY(!controller.hasUnsavedEdits());
+    QCOMPARE(controller.editableData()->nodes.size(),5); // export doesn't drop working document
+    {QFile source(path);QVERIFY(source.open(QIODevice::ReadOnly));QCOMPARE(source.readAll(),original);}
+    const auto idA=controller.activeLayerId();controller.setFileLayerVisible(idA,true);
+    const auto second=writeSquare(dir.filePath("other.osm"),114,true);
+    QVERIFY(controller.addFiles({second}));QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);
+    const auto idB=controller.activeLayerId();QVERIFY(controller.beginEditing());QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);
+    r={};r.lon=114.5;r.lat=30.5;r.tags={{"name","Other Node"}};controller.submitEdit(r);
+    QTRY_COMPARE_WITH_TIMEOUT(applied.size(),4,10000);controller.stopEditing();
+    const auto untouchedB=controller.editableData();QVERIFY(controller.activateLayer(idA));
+    QCOMPARE(controller.editableData()->nodes.size(),5);QCOMPARE(controller.editableData()->ways[10].tags[1].value,QString("Edited Street"));
+    const auto combined=dir.filePath("combined.osmx");controller.exportTo(QUrl::fromLocalFile(combined));
+    QTRY_COMPARE_WITH_TIMEOUT(exported.size(),2,10000);osm::OsmData merged;QFile both(combined);QVERIFY(both.open(QIODevice::ReadOnly));
+    QVERIFY(osm::io::OsmBinaryReader().read(both,merged,&error));QCOMPARE(merged.nodes.size(),10);QCOMPARE(merged.ways.size(),2);
+    QSet<QString> names;for(const auto &node:std::as_const(merged.nodes))for(const auto &tag:node.tags)if(tag.key=="name")names.insert(tag.value);
+    QVERIFY(names.contains("Created Node"));QVERIFY(names.contains("Other Node"));
+    for(const auto &way:std::as_const(merged.ways))for(auto ref:way.nodeIds)QVERIFY(merged.nodes.contains(ref));
+    QVERIFY(controller.activateLayer(idB));QCOMPARE(controller.editableData(),untouchedB);QVERIFY(!controller.hasUnsavedEdits());
+    controller.clearWorkspace();QVERIFY(controller.fileLayers().isEmpty());
+}
+QTEST_MAIN(TstLayers)
+#include "tst_layers.moc"

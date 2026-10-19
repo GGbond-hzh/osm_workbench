@@ -17,6 +17,7 @@
 
 #include <QIODevice>
 #include <QVector>
+#include <QByteArrayView>
 
 #include <zlib.h>
 
@@ -300,11 +301,12 @@ bool parseNode(const char *data, int len, const QVector<QString> &st,
     }
 
     const int tagCount = qMin(keys.size(), vals.size());
+    node.tags.reserve(tagCount);
     for (int i = 0; i < tagCount; ++i) {
         if (keys[i] < quint64(st.size()) && vals[i] < quint64(st.size()))
             node.tags.append(Tag{st[int(keys[i])], st[int(vals[i])]});
     }
-    out.addNode(node);
+    out.addNode(std::move(node));
     return true;
 }
 
@@ -344,20 +346,18 @@ bool parseDenseNodes(const char *data, int len, const QVector<QString> &st,
         }
     }
 
-    // delta 解码 id / lat / lon
-    qint64 acc = 0;
-    for (qint64 &v : ids) { acc += v; v = acc; }
-    acc = 0;
-    for (qint64 &v : lats) { acc += v; v = acc; }
-    acc = 0;
-    for (qint64 &v : lons) { acc += v; v = acc; }
-
+    if (ids.size() != lats.size() || ids.size() != lons.size()) return false;
+    qint64 id = 0, lat = 0, lon = 0;
+    const auto *idDeltas = ids.constData();
+    const auto *latDeltas = lats.constData();
+    const auto *lonDeltas = lons.constData();
     int kvIdx = 0;
     for (int i = 0; i < ids.size(); ++i) {
+        id += idDeltas[i]; lat += latDeltas[i]; lon += lonDeltas[i];
         Node node;
-        node.id = ids[i];
-        node.lat = double(latOffset + granularity * lats[i]) / 1e9;
-        node.lon = double(lonOffset + granularity * lons[i]) / 1e9;
+        node.id = id;
+        node.lat = double(latOffset + granularity * lat) / 1e9;
+        node.lon = double(lonOffset + granularity * lon) / 1e9;
 
         while (kvIdx < keysVals.size() && keysVals[kvIdx] != 0) {
             const quint32 k = quint32(keysVals[kvIdx++]);
@@ -370,7 +370,7 @@ bool parseDenseNodes(const char *data, int len, const QVector<QString> &st,
         if (kvIdx < keysVals.size())
             ++kvIdx; // 跳过节点分隔符 0
 
-        out.addNode(node);
+        out.addNode(std::move(node));
     }
     return true;
 }
@@ -409,16 +409,15 @@ bool parseWay(const char *data, int len, const QVector<QString> &st, OsmData &ou
     }
 
     const int tagCount = qMin(keys.size(), vals.size());
+    way.tags.reserve(tagCount);
     for (int i = 0; i < tagCount; ++i) {
         if (keys[i] < quint64(st.size()) && vals[i] < quint64(st.size()))
             way.tags.append(Tag{st[int(keys[i])], st[int(vals[i])]});
     }
     qint64 ref = 0;
-    for (const qint64 delta : refs) {
-        ref += delta;
-        way.nodeIds.append(ref);
-    }
-    out.addWay(way);
+    for (auto &delta : refs) { ref += delta; delta = ref; }
+    way.nodeIds = std::move(refs);
+    out.addWay(std::move(way));
     return true;
 }
 
@@ -471,6 +470,7 @@ bool parseRelation(const char *data, int len, const QVector<QString> &st, OsmDat
     }
 
     const int tagCount = qMin(keys.size(), vals.size());
+    rel.tags.reserve(tagCount);
     for (int i = 0; i < tagCount; ++i) {
         if (keys[i] < quint64(st.size()) && vals[i] < quint64(st.size()))
             rel.tags.append(Tag{st[int(keys[i])], st[int(vals[i])]});
@@ -478,6 +478,7 @@ bool parseRelation(const char *data, int len, const QVector<QString> &st, OsmDat
 
     qint64 mid = 0;
     const int memberCount = qMin(qMin(memids.size(), rolesSid.size()), types.size());
+    rel.members.reserve(memberCount);
     for (int i = 0; i < memberCount; ++i) {
         RelationMember m;
         switch (types[i]) {
@@ -491,7 +492,7 @@ bool parseRelation(const char *data, int len, const QVector<QString> &st, OsmDat
             m.role = st[rolesSid[i]];
         rel.members.append(m);
     }
-    out.addRelation(rel);
+    out.addRelation(std::move(rel));
     return true;
 }
 
@@ -537,7 +538,7 @@ bool parsePrimitiveBlock(const QByteArray &data, OsmData &out, QString *error)
 {
     Cursor c{data.constData(), int(data.size()), 0};
     QVector<QString> stringTable;
-    QVector<QByteArray> groups;
+    QVector<QByteArrayView> groups;
     qint64 granularity = 100;
     qint64 latOffset = 0;
     qint64 lonOffset = 0;
@@ -556,7 +557,7 @@ bool parsePrimitiveBlock(const QByteArray &data, OsmData &out, QString *error)
             const char *p = nullptr; int n = 0;
             if (!c.readBytes(p, n))
                 return fail(error, QStringLiteral("PrimitiveBlock.primitivegroup 解析失败"));
-            groups.append(QByteArray(p, n));
+            groups.append(QByteArrayView(p, n));
         } else if (field == 17 && wire == 0) {
             quint64 v = 0;
             if (!c.readVarint(v)) return false;
@@ -577,8 +578,8 @@ bool parsePrimitiveBlock(const QByteArray &data, OsmData &out, QString *error)
         }
     }
 
-    for (const QByteArray &g : groups) {
-        if (!parsePrimitiveGroup(g.constData(), g.size(), stringTable,
+    for (QByteArrayView g : groups) {
+        if (!parsePrimitiveGroup(g.data(), int(g.size()), stringTable,
                                  granularity, latOffset, lonOffset, out, error))
             return false;
     }

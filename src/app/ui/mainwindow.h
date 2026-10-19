@@ -19,6 +19,7 @@
 #include <QHash>
 #include <QMainWindow>
 #include <QStringList>
+#include "model/osmdata.h"
 
 #include <functional>
 
@@ -38,6 +39,10 @@ namespace app {
 enum class EventKind;
 
 class EventLogDock;
+class EditorDock;
+class FeatureInfoDock;
+class AttributeDock;
+class AllChecksDock;
 class LayersDock;
 class MapCanvasWidget;
 class OverviewDock;
@@ -53,8 +58,7 @@ public:
     explicit MainWindow(AppController *ctrl, QWidget *parent = nullptr);
     ~MainWindow() override;
 
-    // 命令行/文件关联入口：把指定文件设为当前工作文件（不自动解析，
-    // 由用户按 F5 决定何时开始，避免双击大文件时程序一启动就卡住）
+    // 命令行/文件关联入口：添加文件图层，在后台解析并叠加显示。
     void openFileFromCommandLine(const QString &path);
 
 protected:
@@ -74,6 +78,7 @@ private slots:
     void onExportFailed(const QString &message);
     void onStatsChanged();
     void onBoundsChanged();
+    void onLayersChanged();
     void onThemeChanged();
     void onTopologyFinished();
     void onTopologyFailed(const QString &message);
@@ -116,6 +121,8 @@ private:
     // 拓扑检查：which = "dangling" | "isolated" | "duplicate"。有缓存则直接切
     // 标签页，无缓存才起后台任务（三项一次算完并缓存，见 AppController::runTopology）
     void actTopology(const QString &which);
+    void actAttributes(int type);
+    void actAllChecks();
     // 把问题清单导出成 CSV（面板底部按钮与作业要求的「数据质量报告」共用）
     void actExportIssues();
     void actShowShortcuts();
@@ -123,6 +130,9 @@ private:
 
     // 辅助
     void loadFile(const QString &path);
+    void loadFiles(const QStringList &paths);
+    void refreshTopologyView();
+    osm::Bounds m_workspaceBounds;
     void addEvent(const QString &message, EventKind kind);
     void setStatusText(const QString &text, const QString &colorName);
     void addRecentFile(const QString &path);
@@ -140,6 +150,12 @@ private:
 
     // 停靠面板
     MapCanvasWidget *m_canvas = nullptr;
+    EditorDock *m_editorDock = nullptr;
+    bool confirmDiscardEdits(const QString &id = {});
+    FeatureInfoDock *m_featureInfoDock = nullptr;
+    AttributeDock *m_attributeDock = nullptr;
+    AllChecksDock *m_allChecksDock = nullptr;
+    int m_attributeRequestedType = 0;
     OverviewDock *m_overviewDock = nullptr;
     TagDistributionDock *m_tagsDock = nullptr;
     PropertiesDock *m_propertiesDock = nullptr;

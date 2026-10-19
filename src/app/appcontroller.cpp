@@ -21,9 +21,13 @@
 #include "stats/osmstats.h"
 #include "tagcountmodel.h"
 #include "topologyworker.h"
+#include "attributeworker.h"
+#include "allchecksworker.h"
+#include "io/datacache.h"
 
 #include <QFileInfo>
 #include <QThread>
+#include <QTimer>
 
 AppController::AppController(QObject *parent)
     : QObject(parent)
@@ -34,6 +38,13 @@ AppController::AppController(QObject *parent)
 
 AppController::~AppController()
 {
+    if (m_editCancel) m_editCancel->store(true);
+    finishEditThread();
+    if (m_allChecksWorker) m_allChecksWorker->cancel();
+    finishAllChecksThread();
+    osm::io::discardParsedData();
+    if (m_attributeWorker) m_attributeWorker->cancel();
+    finishAttributesThread();
     finishThread();
     finishExportThread();
     finishTopologyThread();
@@ -47,41 +58,13 @@ void AppController::resetTopology()
     m_topologyPeakMemoryBytes = -1;
 }
 
-void AppController::setFilePath(const QString &path)
-{
-    if (m_filePath == path)
-        return;
-    m_filePath = path;
-    m_fileSizeBytes = QFileInfo(path).size();
-    // 换了文件，旧的统计数据即失效：先清空再通知，避免界面短暂显示上一个文件
-    // 的计数与范围。
-    resetStats();
-    emit filePathChanged();
-    emit statsChanged();
-    emit boundsChanged();
-}
-
-void AppController::clearFile()
-{
-    if (m_busy)
-        return; // 解析/导出进行中，界面侧已禁用该动作，此处再防御一次
-    if (!m_filePath.isEmpty()) {
-        m_filePath.clear();
-        m_fileSizeBytes = 0;
-        emit filePathChanged();
-    }
-    resetStats();
-    m_progress = 0;
-    emit progressChanged();
-    emit statsChanged();
-    emit boundsChanged();
-}
-
 void AppController::resetStats()
 {
+    m_mapScene.reset();
     // 拓扑报告描述的是「当前文件」，统计数据被清空意味着当前文件变了或没了，
     // 报告必须一起失效
     resetTopology();
+    resetAttributes();
     m_data.reset();
     m_hasStats = false;
     m_nodeCount = 0;
@@ -126,11 +109,17 @@ void AppController::parse()
 {
     if (m_busy)
         return;
+    const int editIndex = layerIndex(m_activeLayerId);
+    if (editIndex >= 0 && m_fileLayers[editIndex].modified) {
+        emit parseFailed(tr("该图层含工作区编辑；重新解析会丢失这些修改。请先导出，再移除图层并打开源文件。")); return;
+    }
+    stopEditing();
     if (m_filePath.isEmpty() || !QFileInfo::exists(m_filePath)) {
-        emit parseFailed(tr("请先选择有效的 OSM 文件"));
+        onParseFailed(tr("请先选择有效的 OSM 文件"));
         return;
     }
 
+    setTaskPhase(tr("读取源文件"));
     m_busy = true;
     emit busyChanged();
     m_progress = 0;
@@ -141,6 +130,7 @@ void AppController::parse()
     m_thread = new QThread(this);
     m_worker->moveToThread(m_thread);
     connect(m_thread, &QThread::started, m_worker, &ParseWorker::run);
+    connect(m_worker, &ParseWorker::phaseChanged, this, &AppController::setTaskPhase);
     connect(m_worker, &ParseWorker::progressChanged, this, &AppController::onProgress);
     connect(m_worker, &ParseWorker::finished, this, &AppController::onParseFinished);
     connect(m_worker, &ParseWorker::failed, this, &AppController::onParseFailed);
@@ -155,6 +145,8 @@ void AppController::parse()
 
 void AppController::cancel()
 {
+    if (m_editCancel) m_editCancel->store(true);
+    m_pendingFiles.clear();
     // run() 执行期间工作线程的事件循环尚未运行，QueuedConnection 永远
     // 无法及时执行。cancel() 只写原子标志，跨线程直接调用是安全的。
     if (m_worker)
@@ -163,6 +155,10 @@ void AppController::cancel()
         m_exportWorker->cancel();
     if (m_topologyWorker)
         m_topologyWorker->cancel();
+    if (m_attributeWorker)
+        m_attributeWorker->cancel();
+    if (m_allChecksWorker)
+        m_allChecksWorker->cancel();
 }
 
 void AppController::runTopology()
@@ -174,6 +170,7 @@ void AppController::runTopology()
         return;
     }
 
+    setTaskPhase(tr("拓扑检查准备"));
     m_busy = true;
     emit busyChanged();
     m_progress = 0;
@@ -181,9 +178,11 @@ void AppController::runTopology()
 
     m_topologyWorker = new TopologyWorker;
     m_topologyWorker->setSourceFile(m_filePath);
+    m_topologyWorker->setData(editableData());
     m_topologyThread = new QThread(this);
     m_topologyWorker->moveToThread(m_topologyThread);
     connect(m_topologyThread, &QThread::started, m_topologyWorker, &TopologyWorker::run);
+    connect(m_topologyWorker, &TopologyWorker::phaseChanged, this, &AppController::setTaskPhase);
     connect(m_topologyWorker, &TopologyWorker::progressChanged, this,
             &AppController::onTopologyProgress);
     connect(m_topologyWorker, &TopologyWorker::finished, this,
@@ -212,24 +211,13 @@ void AppController::onTopologyFinished(std::shared_ptr<osm::qa::TopologyReport> 
     m_topologyReport = std::move(report);
     m_topologyElapsedMs = elapsedMs;
     m_topologyPeakMemoryBytes = peakMemoryBytes;
-    m_topologyText = tr("悬挂边 %1（其中确认断链 %2） · 孤立节点 %3 · 重复节点 %4 组（涉及 %5 个节点）"
-                        "\n扫描：节点 %6 / 路径 %7 / 关系 %8，检查耗时 %9 ms")
-                         .arg(m_topologyReport->danglingCount)
-                         .arg(m_topologyReport->danglingConfirmedCount)
-                         .arg(m_topologyReport->isolatedCount)
-                         .arg(m_topologyReport->duplicateGroupCount)
-                         .arg(m_topologyReport->duplicateNodeCount)
-                         .arg(m_topologyReport->scannedNodes)
-                         .arg(m_topologyReport->scannedWays)
-                         .arg(m_topologyReport->scannedRelations)
-                         .arg(m_topologyElapsedMs, 0, 'f', 0);
-    if (m_topologyReport->truncated)
-        m_topologyText += tr("\n注意：问题明细超过上限已截断，上面的计数仍是全量真实值");
+    updateTopologyText();
 
     m_busy = false;
     emit busyChanged();
     m_progress = 100;
     emit progressChanged();
+    saveActiveLayer();
     emit topologyFinished();
 }
 
@@ -256,23 +244,57 @@ void AppController::finishTopologyThread()
     }
 }
 
+QStringList AppController::checkedExportFiles() const
+{
+    QStringList paths;
+    for (const auto &layer : m_fileLayers)
+        if (layer.visible)
+            paths.append(layer.path);
+    return paths;
+}
+
 void AppController::exportTo(const QUrl &saveUrl)
 {
-    if (m_busy)
+    if (busy())
         return;
+    const auto sources = checkedExportFiles();
+    if (sources.isEmpty()) {
+        emit exportFailed(tr("请先勾选左侧需要导出的文件图层。"));
+        return;
+    }
+    for (const auto &layer : m_fileLayers) {
+        if (layer.visible && (!layer.data || !layer.error.isEmpty())) {
+            emit exportFailed(tr("勾选的文件尚未成功解析：%1。请重新解析或取消勾选。").arg(layer.path));
+            return;
+        }
+    }
     const QString outputPath = saveUrl.isLocalFile() ? saveUrl.toLocalFile() : saveUrl.toString();
     if (outputPath.isEmpty()) {
         emit exportFailed(tr("未选择导出文件"));
         return;
     }
 
+    for (const auto &layer : m_fileLayers) {
+        const QFileInfo source(layer.path), output(outputPath);
+        if (source.absoluteFilePath().compare(output.absoluteFilePath(),Qt::CaseInsensitive)==0 ||
+            (output.exists()&&source.canonicalFilePath()==output.canonicalFilePath())) {
+            emit exportFailed(tr("不能覆盖工作区中的源文件，请选择新的导出文件名。"));return;
+        }
+    }
+    m_exportLayerIds.clear();
+    for (const auto &layer : m_fileLayers) if (layer.visible) m_exportLayerIds.append(layer.id);
+    setTaskPhase(tr("导出文件"));
     m_busy = true;
     emit busyChanged();
     m_progress = 0;
     emit progressChanged();
 
     m_exportWorker = new ExportWorker;
-    m_exportWorker->setSourceFile(m_filePath);
+    m_exportWorker->setSourceFiles(sources);
+    QHash<QString, std::shared_ptr<const osm::OsmData>> snapshots;
+    for (const auto &layer : m_fileLayers)
+        if (layer.visible && layer.editedData) snapshots.insert(layer.path, layer.editedData);
+    m_exportWorker->setSnapshots(snapshots);
     m_exportWorker->setOutputFile(outputPath);
     m_exportThread = new QThread(this);
     m_exportWorker->moveToThread(m_exportThread);
@@ -296,6 +318,9 @@ void AppController::onExportProgress(int percent)
 
 void AppController::onExportFinished(const QString &path, double elapsedMs)
 {
+    for (auto &layer : m_fileLayers) if (m_exportLayerIds.contains(layer.id)) layer.unsaved = false;
+    emit layersChanged();
+    emit editingChanged();
     finishExportThread();
     m_busy = false;
     emit busyChanged();
@@ -335,6 +360,8 @@ void AppController::clearStatistics()
         return;
 
     resetStats();
+    saveActiveLayer();
+    emit layersChanged();
     m_progress = 0;
     emit progressChanged();
     emit statsChanged();
@@ -347,55 +374,34 @@ void AppController::onProgress(int percent)
     emit progressChanged();
 }
 
-void AppController::onParseFinished(std::shared_ptr<osm::OsmData> data, double elapsedMs, qint64 peakMemoryBytes)
+void AppController::onParseFinished(std::shared_ptr<osm::OsmData> data,
+                                    std::shared_ptr<const app::MapScene> scene,
+                                    double elapsedMs, qint64 peakMemoryBytes)
 {
     finishThread();
-
-    // 重新解析等于换了一份数据：旧的拓扑报告可能对应文件在磁盘上的上一版内容，
-    // 直接作废，让用户重新点检查
     resetTopology();
-
+    resetAttributes();
     m_data = std::move(data);
-    m_busy = false;
-    emit busyChanged();
-    m_progress = 100;
-    emit progressChanged();
-
-    const osm::OsmStats stats = osm::computeStats(*m_data);
-
-    // 结构化统计：界面控件直接取值，不解析下面这段本地化文本
-    m_hasStats = true;
-    m_nodeCount = stats.nodeCount;
-    m_wayCount = stats.wayCount;
-    m_relationCount = stats.relationCount;
+    m_mapScene = std::move(scene);
     m_elapsedMs = elapsedMs;
     m_peakMemoryBytes = peakMemoryBytes;
-    m_bounds = m_data->bounds;
-
-    // 概览文本与原 UI 保持一致（5 项，含解析内存占用）
-    QString statsText = tr("节点数: %1\n路径数: %2\n关系数: %3\n解析耗时: %4 ms")
-                            .arg(stats.nodeCount)
-                            .arg(stats.wayCount)
-                            .arg(stats.relationCount)
-                            .arg(elapsedMs, 0, 'f', 0);
-    if (peakMemoryBytes >= 0)
-        statsText += tr("\n解析内存占用: %1 MB").arg(peakMemoryBytes / 1048576.0, 0, 'f', 2);
-    else
-        statsText += tr("\n解析内存占用: 不可用");
-    m_statsText = statsText;
+    refreshStatistics();
+    saveActiveLayer();
+    const int index = layerIndex(m_activeLayerId);
+    if (index >= 0) {
+        auto &layer=m_fileLayers[index];layer.error.clear();
+        layer.editedData.reset();layer.modified=false;layer.unsaved=false;
+    }
+    m_busy = false;
+    m_progress = 100;
+    emit busyChanged();
+    emit progressChanged();
     emit statsChanged();
-
-    // 标签 Top 20（与原 UI 一致：count 降序，最多 20 行）
-    const int top = qMin(20, stats.tagKeyCounts.size());
-    QList<QPair<QString, qint64>> rows;
-    rows.reserve(top);
-    for (int i = 0; i < top; ++i)
-        rows.append({ stats.tagKeyCounts[i].key, stats.tagKeyCounts[i].count });
-    m_tagModel->setRows(rows);
-
-    // 范围信息供地图画布使用（PBF 源不产出 bounds，画布需走空态分支）
     emit boundsChanged();
+    emit layersChanged();
     emit parseFinished();
+    if (m_batchLoading)
+        QTimer::singleShot(0, this, &AppController::processNextFile);
 }
 
 void AppController::onParseFailed(const QString &message)
@@ -404,7 +410,13 @@ void AppController::onParseFailed(const QString &message)
 
     m_busy = false;
     emit busyChanged();
+    const int index = layerIndex(m_activeLayerId);
+    if (index >= 0)
+        m_fileLayers[index].error = message;
+    emit layersChanged();
     emit parseFailed(message);
+    if (m_batchLoading)
+        QTimer::singleShot(0, this, &AppController::processNextFile);
 }
 
 void AppController::finishThread()
@@ -421,3 +433,122 @@ void AppController::finishThread()
     }
 }
 
+
+void AppController::resetAttributes()
+{
+    m_attributeReport.reset();
+    m_attributesElapsedMs = 0;
+    m_allChecksElapsedMs = 0;
+}
+
+void AppController::runAttributes()
+{
+    if (busy()) return;
+    if (!hasStats() || m_filePath.isEmpty() || !QFileInfo::exists(m_filePath)) {
+        emit attributesFailed(tr("请先选中并成功解析一个文件图层。")); return;
+    }
+    if (m_attributeReport) { emit attributesFinished(); return; }
+    setTaskPhase(tr("属性分析准备"));
+    m_busy = true; m_progress = 0;
+    emit busyChanged(); emit progressChanged();
+    auto *worker = new AttributeWorker;
+    m_attributeWorker = worker;
+    worker->setSourceFile(m_filePath);
+    worker->setData(editableData());
+    m_attributesThread = new QThread(this);
+    worker->moveToThread(m_attributesThread);
+    connect(m_attributesThread, &QThread::started, worker, &AttributeWorker::run);
+    connect(worker, &AttributeWorker::phaseChanged, this, &AppController::setTaskPhase);
+    connect(worker, &AttributeWorker::progressChanged, this, &AppController::onProgress);
+    connect(worker, &AttributeWorker::finished, this,
+            [this](std::shared_ptr<osm::qa::AttributeReport> report, double elapsed) {
+        finishAttributesThread();
+        m_attributeReport = std::move(report); m_attributesElapsedMs = elapsed;
+        saveActiveLayer(); m_busy = false; m_progress = 100;
+        emit busyChanged(); emit progressChanged(); emit attributesFinished();
+    });
+    connect(worker, &AttributeWorker::failed, this, [this](const QString &message) {
+        finishAttributesThread(); m_busy = false;
+        emit busyChanged(); emit attributesFailed(message);
+    });
+    connect(worker, &AttributeWorker::finished, worker, &QObject::deleteLater);
+    connect(worker, &AttributeWorker::failed, worker, &QObject::deleteLater);
+    connect(worker, &AttributeWorker::finished, m_attributesThread, &QThread::quit);
+    connect(worker, &AttributeWorker::failed, m_attributesThread, &QThread::quit);
+    m_attributesThread->start();
+}
+
+void AppController::finishAttributesThread()
+{
+    if (m_attributesThread && m_attributesThread->isRunning()) {
+        m_attributesThread->quit(); m_attributesThread->wait();
+    }
+    m_attributeWorker = nullptr;
+    if (m_attributesThread) { m_attributesThread->deleteLater(); m_attributesThread = nullptr; }
+}
+
+void AppController::updateTopologyText()
+{
+    m_topologyText = tr("悬挂边 %1（其中确认断链 %2） · 孤立节点 %3 · 重复节点 %4 组（涉及 %5 个节点）"
+                        "\n扫描：节点 %6 / 路径 %7 / 关系 %8，检查耗时 %9 ms")
+                         .arg(m_topologyReport->danglingCount)
+                         .arg(m_topologyReport->danglingConfirmedCount)
+                         .arg(m_topologyReport->isolatedCount)
+                         .arg(m_topologyReport->duplicateGroupCount)
+                         .arg(m_topologyReport->duplicateNodeCount)
+                         .arg(m_topologyReport->scannedNodes)
+                         .arg(m_topologyReport->scannedWays)
+                         .arg(m_topologyReport->scannedRelations)
+                         .arg(m_topologyElapsedMs, 0, 'f', 0);
+    if (m_topologyReport->truncated)
+        m_topologyText += tr("\n注意：问题明细超过上限已截断，上面的计数仍是全量真实值");
+
+}
+
+void AppController::setTaskPhase(const QString &phase)
+{
+    if (m_taskPhase == phase) return;
+    m_taskPhase = phase; emit progressChanged();
+}
+
+void AppController::runAllChecks()
+{
+    if (busy()) return;
+    if (!hasStats() || m_filePath.isEmpty()) {
+        emit allChecksFailed(tr("请先选中并解析一个文件图层。")); return;
+    }
+    if (m_topologyReport && m_attributeReport) { emit allChecksFinished(); return; }
+    setTaskPhase(tr("准备一键运行六项检查"));
+    m_busy = true; m_progress = 0; emit busyChanged(); emit progressChanged();
+    auto *worker = new AllChecksWorker;
+    worker->setSourceFile(m_filePath);
+    worker->setData(editableData());
+    worker->setExisting(m_topologyReport, m_attributeReport);
+    m_allChecksWorker = worker;
+    m_allChecksThread = new QThread(this); worker->moveToThread(m_allChecksThread);
+    connect(m_allChecksThread, &QThread::started, worker, &AllChecksWorker::run);
+    connect(worker, &AllChecksWorker::progressChanged, this, &AppController::onProgress);
+    connect(worker, &AllChecksWorker::phaseChanged, this, &AppController::setTaskPhase);
+    connect(worker, &AllChecksWorker::finished, this, [this](std::shared_ptr<AllChecksResult> result) {
+        finishAllChecksThread();
+        if (!m_topologyReport) { m_topologyElapsedMs = result->topologyMs; m_topologyPeakMemoryBytes = -1; }
+        if (!m_attributeReport) m_attributesElapsedMs = result->attributesMs;
+        m_topologyReport = std::move(result->topology); m_attributeReport = std::move(result->attributes);
+        m_allChecksElapsedMs = result->totalMs; updateTopologyText(); saveActiveLayer();
+        m_busy = false; m_progress = 100; emit busyChanged(); emit progressChanged(); emit allChecksFinished();
+    });
+    connect(worker, &AllChecksWorker::failed, this, [this](const QString &message) {
+        finishAllChecksThread(); m_busy = false; emit busyChanged(); emit allChecksFailed(message);
+    });
+    connect(worker, &AllChecksWorker::finished, worker, &QObject::deleteLater);
+    connect(worker, &AllChecksWorker::failed, worker, &QObject::deleteLater);
+    connect(worker, &AllChecksWorker::finished, m_allChecksThread, &QThread::quit);
+    connect(worker, &AllChecksWorker::failed, m_allChecksThread, &QThread::quit);
+    m_allChecksThread->start();
+}
+void AppController::finishAllChecksThread()
+{
+    if (m_allChecksThread && m_allChecksThread->isRunning()) { m_allChecksThread->quit(); m_allChecksThread->wait(); }
+    m_allChecksWorker = nullptr;
+    if (m_allChecksThread) { m_allChecksThread->deleteLater(); m_allChecksThread = nullptr; }
+}

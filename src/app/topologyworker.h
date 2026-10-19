@@ -32,6 +32,7 @@ class TopologyWorker : public QObject
 public:
     explicit TopologyWorker(QObject *parent = nullptr);
 
+    void setData(std::shared_ptr<const osm::OsmData> data) { m_data = std::move(data); }
     void setSourceFile(const QString &path);
     void setOptions(const osm::qa::TopologyOptions &options);
 
@@ -41,12 +42,14 @@ public slots:
 
 signals:
     void progressChanged(int percent);
+    void phaseChanged(const QString &phase);
     // [改动] 新增：拓扑检查完成，report 为三项检查的全量结果
     void finished(std::shared_ptr<osm::qa::TopologyReport> report, double elapsedMs,
                   qint64 peakMemoryBytes);
     void failed(const QString &message);
 
 private:
+    std::shared_ptr<const osm::OsmData> m_data;
     QString m_path;
     osm::qa::TopologyOptions m_options;
     std::atomic_bool m_cancel{false};

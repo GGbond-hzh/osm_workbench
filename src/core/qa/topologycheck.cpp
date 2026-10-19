@@ -112,8 +112,8 @@ struct WayEnds {
 // 线段：一条路径里相邻两个节点的引用，另带所属路径 id 供查询时排除自身
 struct SegmentRef {
     qint64 wayId = 0;
-    qint64 a = 0;
-    qint64 b = 0;
+    const Node *a = nullptr;
+    const Node *b = nullptr;
 };
 
 // refs 已排序；返回 id 在其中出现的次数
@@ -322,7 +322,7 @@ TopologyReport checkTopology(const OsmData &data, const TopologyOptions &options
                     const Node &na = *ia;
                     const Node &nb = *ib;
                     const quint32 ordinal = static_cast<quint32>(segments.size());
-                    segments.append({ way.id, na.id, nb.id });
+                    segments.append({ way.id, &na, &nb });
 
                     const qint64 ix0 = cellIndex(std::min(na.lon, nb.lon), nearbyCell);
                     const qint64 ix1 = cellIndex(std::max(na.lon, nb.lon), nearbyCell);
@@ -418,12 +418,11 @@ TopologyReport checkTopology(const OsmData &data, const TopologyOptions &options
                             const SegmentRef &seg = segments.at(ordinal);
                             if (seg.wayId == ends.wayId)
                                 continue; // 自己不算「别的道路」
-                            const auto ia = data.nodes.constFind(seg.a);
-                            const auto ib = data.nodes.constFind(seg.b);
-                            if (ia == data.nodes.constEnd() || ib == data.nodes.constEnd())
-                                continue;
-                            if (squaredMetersToSegment(endNode.lon, endNode.lat, ia->lon,
-                                                       ia->lat, ib->lon, ib->lat) <= radius2)
+                            // Node storage is immutable throughout this check.
+                            const auto &a = *seg.a; const auto &b = *seg.b;
+                            if (endNode.lon < std::min(a.lon, b.lon) - dLon || endNode.lon > std::max(a.lon, b.lon) + dLon ||
+                                endNode.lat < std::min(a.lat, b.lat) - dLat || endNode.lat > std::max(a.lat, b.lat) + dLat) continue;
+                            if (squaredMetersToSegment(endNode.lon, endNode.lat, a.lon, a.lat, b.lon, b.lat) <= radius2)
                                 return true;
                         }
                     }
@@ -546,7 +545,7 @@ TopologyReport checkTopology(const OsmData &data, const TopologyOptions &options
         // 4 倍余量是为了抵消经度方向按 cos(lat) 收窄的影响（纬度 75° 以内都够）
         const double cell = std::max(tolerance * 4.0 / kMetersPerDegreeLat,
                                      kMinDuplicateCell);
-        QHash<quint64, QVector<qint64>> buckets;
+        QHash<quint64, QVector<const Node *>> buckets;
         // 并查集（按节点 id 作键，只在真的发现重复时才建条目）。用并查集而不是
         // 两两记录：A≈B、B≈C 时 A 与 C 可能超出阈值，只有并查集能把它们归成
         // 同一组，否则同一处重复会被拆成多条问题
@@ -599,24 +598,28 @@ TopologyReport checkTopology(const OsmData &data, const TopologyOptions &options
             const Node &node = it.value();
             const qint64 ix = cellIndex(node.lon, cell);
             const qint64 iy = cellIndex(node.lat, cell);
+            const double deltaLat = std::abs(tolerance) / kMetersPerDegreeLat + 1e-12;
+            const double deltaLon = std::abs(tolerance) / metersPerDegreeLon(std::min(90.0, std::abs(node.lat) + deltaLat)) + 1e-12;
+            const qint64 left = std::max(ix - 1, cellIndex(node.lon - deltaLon, cell));
+            const qint64 right = std::min(ix + 1, cellIndex(node.lon + deltaLon, cell));
+            const qint64 top = std::max(iy - 1, cellIndex(node.lat - deltaLat, cell));
+            const qint64 bottom = std::min(iy + 1, cellIndex(node.lat + deltaLat, cell));
             // 只与已入桶的节点比较，因此每一对只被比较一次
-            for (qint64 dx = -1; dx <= 1; ++dx) {
-                for (qint64 dy = -1; dy <= 1; ++dy) {
-                    const auto bucket = buckets.constFind(cellKey(ix + dx, iy + dy));
+            for (qint64 x = left; x <= right; ++x) {
+                for (qint64 y = top; y <= bottom; ++y) {
+                    const auto bucket = buckets.constFind(cellKey(x, y));
                     if (bucket == buckets.constEnd())
                         continue;
-                    for (qint64 otherId : *bucket) {
-                        const auto other = data.nodes.constFind(otherId);
-                        if (other == data.nodes.constEnd())
-                            continue;
+                    for (const Node *other : *bucket) {
+                        if (std::abs(node.lat - other->lat) * kMetersPerDegreeLat > std::abs(tolerance) + 1e-9) continue;
                         if (squaredMeters(node.lon, node.lat, other->lon, other->lat)
                             <= tolerance2) {
-                            unite(node.id, otherId);
+                            unite(node.id, other->id);
                         }
                     }
                 }
             }
-            buckets[cellKey(ix, iy)].append(node.id);
+            buckets[cellKey(ix, iy)].append(&node);
         }
 
         // 按根归组。只有发生过合并的节点才会出现在 parent 里，所以这里遍历到的

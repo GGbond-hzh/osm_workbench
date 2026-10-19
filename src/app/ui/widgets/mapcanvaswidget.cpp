@@ -1,17 +1,10 @@
 // ============================================================================
-// mapcanvaswidget.cpp —— 中央地图画布实现（自绘占位）
-// 所属：src/app/ui/widgets（osm_workbench 可执行目标）
-//
-// 作用：绘制空态提示、经纬度网格、范围矩形与四角坐标、水印与状态角标；
-//       处理滚轮缩放、鼠标经纬度跟踪与文件拖放。
-// 思路：把「经纬度 → 像素」统一在 toPixel() 里，绘制与命中测试共用同一套
-//       换算，避免两处各写一遍导致对不齐。范围矩形按 cos(中纬度) 修正经度
-//       跨度以保持视觉比例不失真。
-//       网格步长用「1/2/5 × 10^n」的 nice number 选取，保证标签是整数好读。
-// 调用：MainWindow 装配；zoomIn/zoomOut/fitToBounds 由视图菜单与工具栏触发。
+// 中央地图画布实现
+// 自绘矢量地图，按视野过滤要素并缓存地图图像；鼠标移动只更新坐标与叠加层。
 // ============================================================================
 
 #include "mapcanvaswidget.h"
+#include "mapscale.h"
 
 #include "ui/thememanager.h"
 
@@ -20,6 +13,9 @@
 #include <QFontMetrics>
 #include <QLocale>
 #include <QMouseEvent>
+#include <QKeyEvent>
+#include <algorithm>
+#include <limits>
 #include <QMimeData>
 #include <QPainter>
 #include <QPainterPath>
@@ -36,7 +32,7 @@ namespace {
 
 constexpr double kMinSpan = 1e-7;   // 范围退化为一个点时使用的最小跨度，避免除零
 constexpr double kMinZoom = 0.25;
-constexpr double kMaxZoom = 64.0;
+constexpr double kMaxZoom = 65536.0;
 constexpr double kPad = 46.0;       // 范围矩形四周留白（像素）
 
 // 问题点标注
@@ -108,6 +104,12 @@ QString formatDeg(double value, double step)
 QString toolName(MapCanvasWidget::Tool tool)
 {
     switch (tool) {
+    case MapCanvasWidget::Tool::Pan:
+        return QCoreApplication::translate("MapCanvasWidget", "平移工具：按住左键拖动地图");
+    case MapCanvasWidget::Tool::ZoomIn:
+        return QCoreApplication::translate("MapCanvasWidget", "放大工具：单击放大，拖框放大区域");
+    case MapCanvasWidget::Tool::ZoomOut:
+        return QCoreApplication::translate("MapCanvasWidget", "缩小工具：单击或拖框缩小");
     case MapCanvasWidget::Tool::Node:
         return QCoreApplication::translate("MapCanvasWidget", "节点工具");
     case MapCanvasWidget::Tool::Road:
@@ -117,7 +119,7 @@ QString toolName(MapCanvasWidget::Tool tool)
     case MapCanvasWidget::Tool::Select:
         break;
     }
-    return QCoreApplication::translate("MapCanvasWidget", "选择工具");
+    return QCoreApplication::translate("MapCanvasWidget", "选择工具：单击查看要素，中键拖动，Esc 清除选择");
 }
 
 } // namespace
@@ -136,11 +138,79 @@ MapCanvasWidget::MapCanvasWidget(QWidget *parent)
     setFocusPolicy(Qt::StrongFocus);
 
     // 自绘控件不会随 QApplication::setPalette 自动重绘，必须显式刷新
-    connect(&ThemeManager::instance(), &ThemeManager::themeChanged,
-            this, qOverload<>(&QWidget::update));
+    qRegisterMetaType<MapRenderRequest>();
+    qRegisterMetaType<MapRenderFrame>();
+    auto *renderer = new MapRenderWorker;
+    renderer->moveToThread(&m_renderThread);
+    connect(&m_renderThread, &QThread::finished, renderer, &QObject::deleteLater);
+    connect(this, &MapCanvasWidget::renderRequested, renderer, &MapRenderWorker::render,
+            Qt::QueuedConnection);
+    connect(renderer, &MapRenderWorker::rendered, this, [this](MapRenderFrame frame) {
+        if (frame.revision != m_latestRevision->load(std::memory_order_relaxed))
+            return;
+        m_mapCache = QPixmap::fromImage(std::move(frame.image));
+        m_cachedTransform = frame.transform;
+        m_renderPending = !frame.complete;
+        if (frame.complete)
+            emit mapFrameReady();
+        update();
+    });
+    m_renderDelay.setSingleShot(true);
+    m_renderDelay.setInterval(70);
+    connect(&m_renderDelay, &QTimer::timeout, this, [this] {
+        if (m_requestValid)
+            emit renderRequested(m_requestedFrame);
+    });
+    m_renderThread.start();
+    connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [this] {
+        invalidateMap();
+        update();
+    });
+}
+
+MapCanvasWidget::~MapCanvasWidget()
+{
+    m_renderDelay.stop();
+    m_latestRevision->fetch_add(1, std::memory_order_relaxed);
+    m_renderThread.quit();
+    m_renderThread.wait();
+}
+
+void MapCanvasWidget::invalidateMap()
+{
+    m_renderDelay.stop();
+    m_latestRevision->fetch_add(1, std::memory_order_relaxed);
+    m_requestValid = false;
+    m_renderPending = false;
+    m_requestedFrame = {};
+    m_mapCache = QPixmap();
 }
 
 // ---------------------------------------------------------------- 状态设置
+
+void MapCanvasWidget::setMapScene(std::shared_ptr<const MapScene> scene)
+{
+    if (!m_multiFileMode && m_scene == scene)
+        return;
+    invalidateMap();
+    m_multiFileMode = false;
+    m_fileLayers.clear();
+    clearSelection();
+    m_scene = std::move(scene);
+    update();
+}
+
+void MapCanvasWidget::setMapLayers(const QVector<MapSceneLayer> &layers)
+{
+    if (m_multiFileMode && m_fileLayers == layers)
+        return;
+    invalidateMap();
+    m_multiFileMode = true;
+    m_scene.reset();
+    clearSelection();
+    m_fileLayers = layers;
+    update();
+}
 
 void MapCanvasWidget::setBounds(const osm::Bounds &bounds)
 {
@@ -154,6 +224,8 @@ void MapCanvasWidget::setBounds(const osm::Bounds &bounds)
 
 void MapCanvasWidget::clearBounds()
 {
+    clearSelection();
+    invalidateMap();
     m_bounds = osm::Bounds{};
     m_hasBounds = false;
     m_zoom = 1.0;
@@ -178,12 +250,44 @@ void MapCanvasWidget::setDataSummary(bool loaded, qint64 nodes, qint64 ways, qin
     update();
 }
 
+void MapCanvasWidget::setEditingEnabled(bool enabled)
+{
+    if (m_editingEnabled == enabled) return;
+    m_editingEnabled = enabled;
+    if (!enabled) { cancelDrawing(); if (m_tool==Tool::Node||m_tool==Tool::Road||m_tool==Tool::Area) setTool(Tool::Select); }
+}
+void MapCanvasWidget::cancelDrawing() { m_draft.clear(); update(); }
+void MapCanvasWidget::finishDrawing()
+{
+    if (m_draft.size() < (m_tool==Tool::Area?3:2)) return;
+    auto points=m_draft; const bool area=m_tool==Tool::Area; m_draft.clear();
+    emit drawingFinished(1,area,points); update();
+}
+void MapCanvasWidget::paintDraft(QPainter &p)
+{
+    if (m_draft.isEmpty())return;
+    const auto &t=ThemeManager::instance().theme(); QPolygonF points;
+    for (const auto &point:m_draft) points << toPixel(point.x(),point.y());
+    p.save();p.setRenderHint(QPainter::Antialiasing);p.setPen(QPen(t.accent,2,Qt::DashLine));
+    if (m_tool==Tool::Area&&points.size()>=3) {auto fill=t.accentSoft;fill.setAlpha(80);p.setBrush(fill);p.drawPolygon(points);}
+    else p.drawPolyline(points);
+    if (m_cursorValid) p.drawLine(points.last(),toPixel(m_cursorLon,m_cursorLat));
+    p.setBrush(t.bg1);for(const auto &point:points)p.drawEllipse(point,4,4);
+    const QString hint=tr("草稿 %1 点 · Enter/右键完成 · Backspace 撤回 · Esc 取消").arg(points.size());
+    const QRect rect(12,12,qMin(width()-24,p.fontMetrics().horizontalAdvance(hint)+20),30);
+    p.fillRect(rect,t.bg1);p.setPen(t.text0);p.drawText(rect.adjusted(8,0,-8,0),Qt::AlignVCenter,hint);p.restore();
+}
 void MapCanvasWidget::setTool(Tool tool)
 {
+    if (!m_editingEnabled&&(tool==Tool::Node||tool==Tool::Road||tool==Tool::Area)) return;
     if (m_tool == tool)
         return;
+    m_draft.clear();
     m_tool = tool;
-    setCursor(tool == Tool::Select ? Qt::ArrowCursor : Qt::CrossCursor);
+    m_dragging = false;
+    m_dragButton = Qt::NoButton;
+    m_zoomBox = false;
+    updateToolCursor();
     update();
 }
 
@@ -191,7 +295,9 @@ void MapCanvasWidget::setLayerVisible(int layer, bool visible)
 {
     if (layer < 0 || layer >= LayerCount || m_layers[layer] == visible)
         return;
+    clearSelection();
     m_layers[layer] = visible;
+    invalidateMap();
     update();
 }
 
@@ -247,14 +353,22 @@ void MapCanvasWidget::focusOn(double lon, double lat, const QString &label)
 
 void MapCanvasWidget::zoomIn()
 {
+    double lon = 0, lat = 0;
+    const bool anchored = toGeo(canvasArea().center(), &lon, &lat);
     m_zoom = qMin(m_zoom * 1.35, kMaxZoom);
+    if (anchored)
+        m_pan += canvasArea().center() - toPixel(lon, lat);
     emit zoomChanged(m_zoom);
     update();
 }
 
 void MapCanvasWidget::zoomOut()
 {
+    double lon = 0, lat = 0;
+    const bool anchored = toGeo(canvasArea().center(), &lon, &lat);
     m_zoom = qMax(m_zoom / 1.35, kMinZoom);
+    if (anchored)
+        m_pan += canvasArea().center() - toPixel(lon, lat);
     emit zoomChanged(m_zoom);
     update();
 }
@@ -342,13 +456,17 @@ void MapCanvasWidget::paintEvent(QPaintEvent *event)
 
     const QRectF area = QRectF(rect()).adjusted(kPad, kPad, -kPad, -kPad);
 
-    if (m_hasBounds) {
+    if (m_multiFileMode && m_fileLayers.isEmpty() && m_hasData) {
+        paintCenteredMessage(p, area, tr("没有可见图层"),
+                             tr("在左侧图层面板勾选文件及其要素类型，即可恢复显示。"), QString());
+    } else if (m_hasBounds) {
         const QRectF plot = plotRect();
         paintGrid(p, plot);
-        paintWatermark(p, plot);
+        paintMap(p);
         // 问题点画在网格之上、说明文字之下：标注是这层最需要看见的东西
         paintIssueMarkers(p);
         paintFocus(p);
+        paintSelection(p);
     } else if (m_hasData) {
         // 数据已解析进来，只是源文件没带范围信息（PBF 的常见情况）。
         // 这里不能沿用「尚未加载数据」，那会让用户以为解析没成功。
@@ -358,15 +476,21 @@ void MapCanvasWidget::paintEvent(QPaintEvent *event)
                "范围。已解析 %1 个节点、%2 条路径、%3 个关系。")
                 .arg(QLocale().toString(m_nodeCount), QLocale().toString(m_wayCount),
                      QLocale().toString(m_relationCount)),
-            tr("后续版本接入要素几何渲染后，画布将直接从要素坐标自行推算显示范围。"));
+            tr("请检查文件是否包含有效的节点坐标。"));
     } else {
         paintCenteredMessage(
             p, area, tr("尚未加载数据"),
             tr("用「文件 → 打开 OSM 文件…」选择 .osm / .pbf / .osmx，"
                "或把文件直接拖到本窗口，然后按 F5 开始解析。"),
-            tr("解析完成后这里会显示数据的地理范围与经纬度网格。"));
+            tr("解析后显示道路、建筑与水域；箭头选择要素，小手平移，放大工具可拖框；滚轮缩放，中键拖动。"));
+    }
+    if (m_zoomBox) {
+        p.setPen(QPen(t.blue, 1.5, Qt::DashLine));
+        QColor fill = t.blue; fill.setAlpha(35); p.setBrush(fill);
+        p.drawRect(QRectF(m_pressPosition, m_boxEnd).normalized());
     }
     paintOverlay(p);
+    paintDraft(p);
 }
 
 // 三种画布状态里有两种是「居中一段说明文字」，量算与排布逻辑完全一致，
@@ -480,27 +604,51 @@ void MapCanvasWidget::paintGrid(QPainter &p, const QRectF &plot)
                                      formatDeg(m_bounds.maxLon, stepLon)));
 }
 
-void MapCanvasWidget::paintWatermark(QPainter &p, const QRectF &plot)
+void MapCanvasWidget::paintMap(QPainter &p)
 {
+    if ((!m_scene && m_fileLayers.isEmpty()) || !m_hasBounds)
+        return;
+    const auto plot = plotRect();
     if (plot.isEmpty())
         return;
-    const Theme &t = ThemeManager::instance().theme();
-
-    QFont big = font();
-    big.setPointSizeF(font().pointSizeF() * 1.2);
-    big.setBold(true);
-    p.setFont(big);
-    p.setPen(t.text3);
-
-    const QRectF center(plot.center().x() - 240, plot.center().y() - 28, 480, 28);
-    p.drawText(center, Qt::AlignCenter, tr("地图画布占位"));
-
-    QFont small = font();
-    small.setPointSizeF(font().pointSizeF() * 0.9);
-    p.setFont(small);
-    p.setPen(t.text3);
-    p.drawText(QRectF(plot.center().x() - 260, plot.center().y() + 2, 520, 20), Qt::AlignCenter,
-               tr("要素几何渲染将在后续版本接入（问题点标注见下方图例）"));
+    const double sx = plot.width() / qMax(m_bounds.maxLon - m_bounds.minLon, kMinSpan);
+    const double sy = plot.height() / qMax(m_bounds.maxLat - m_bounds.minLat, kMinSpan);
+    const QTransform transform(sx, 0, 0, -sy,
+                               plot.left() - m_bounds.minLon * sx,
+                               plot.bottom() + m_bounds.minLat * sy);
+    int layers = 0;
+    for (int i = 0; i < LayerCount; ++i)
+        if (m_layers[i])
+            layers |= 1 << i;
+    const bool dark = ThemeManager::instance().mode() == ThemeMode::Dark;
+    if (!m_requestValid || m_requestedFrame.transform != transform
+        || m_requestedFrame.size != size() || m_requestedFrame.layers != layers
+        || m_requestedFrame.dark != dark
+        || m_requestedFrame.devicePixelRatio != devicePixelRatioF()) {
+        m_requestedFrame.scene = m_scene;
+        m_requestedFrame.fileLayers = m_fileLayers;
+        m_requestedFrame.latestRevision = m_latestRevision;
+        m_requestedFrame.revision = m_latestRevision->fetch_add(1, std::memory_order_relaxed) + 1;
+        m_requestedFrame.transform = transform;
+        m_requestedFrame.size = size();
+        m_requestedFrame.layers = layers;
+        m_requestedFrame.dark = dark;
+        m_requestedFrame.zoom = m_zoom;
+        m_requestedFrame.devicePixelRatio = devicePixelRatioF();
+        m_requestValid = true;
+        m_renderPending = true;
+        // Coalesce rapid wheel/drag events. The UI paints a cheap transformed
+        // preview immediately; expensive geometry stays on the render thread.
+        m_renderDelay.start();
+    }
+    if (!m_mapCache.isNull()) {
+        p.save();
+        const auto previewTransform = m_cachedTransform.inverted() * transform;
+        p.setWorldTransform(previewTransform);
+        p.setRenderHint(QPainter::SmoothPixmapTransform, !m_dragging);
+        p.drawPixmap(0, 0, m_mapCache);
+        p.restore();
+    }
 }
 
 void MapCanvasWidget::paintIssueMarkers(QPainter &p)
@@ -589,14 +737,26 @@ void MapCanvasWidget::paintOverlay(QPainter &p)
 
     // 左上角：当前工具（仅非选择工具时提示，避免占用视觉）
     if (m_tool != Tool::Select) {
-        const QString text = tr("当前工具：%1（该工具尚未实现）").arg(toolName(m_tool));
+        const QString text = tr("当前工具：%1").arg(toolName(m_tool));
         const QFontMetrics fm(meta);
-        const QRectF box(10, 10, fm.horizontalAdvance(text) + 18, fm.height() + 8);
+        const QRectF box(10, 10, std::min(width() - 20, fm.horizontalAdvance(text) + 18), fm.height() + 8);
         p.setPen(Qt::NoPen);
         p.setBrush(t.accentSoft);
         p.drawRoundedRect(box, 4, 4);
         p.setPen(t.accent);
-        p.drawText(box, Qt::AlignCenter, text);
+        p.drawText(box, Qt::AlignCenter, fm.elidedText(text, Qt::ElideRight, int(box.width()) - 12));
+    }
+
+    if (m_renderPending) {
+        const QString message = m_mapCache.isNull() ? tr("正在生成地图概览…") : tr("正在绘制地图细节…");
+        const QFontMetrics metrics(meta);
+        const QRectF box(12, m_tool == Tool::Select ? 12 : metrics.height() + 28,
+                         metrics.horizontalAdvance(message) + 20, metrics.height() + 12);
+        p.setPen(Qt::NoPen);
+        p.setBrush(t.bg2);
+        p.drawRoundedRect(box, 4, 4);
+        p.setPen(t.text0);
+        p.drawText(box, Qt::AlignCenter, message);
     }
 
     // 右下角：缩放级别
@@ -606,6 +766,34 @@ void MapCanvasWidget::paintOverlay(QPainter &p)
     p.drawText(QRectF(width() - fm2.horizontalAdvance(zoomText) - 14, height() - 26,
                       fm2.horizontalAdvance(zoomText), 18),
                Qt::AlignRight | Qt::AlignVCenter, zoomText);
+
+    // Place the ground-distance scale above the coordinate readout. Calculate
+    // it from the current view, even while the background map is rendering.
+    double scaleLatitude = 0;
+    const QRectF plot = plotRect();
+    if (!plot.isEmpty() && toGeo(QPointF(width() * .5, height() - 45), nullptr, &scaleLatitude)) {
+        const auto scale = mapScale(qMax(m_bounds.maxLon - m_bounds.minLon, kMinSpan)
+                                        / plot.width(), scaleLatitude,
+                                    std::min(140.0, width() * .32));
+        if (scale.pixels > 0) {
+            const QString label = scale.meters >= 1000
+                ? tr("%1 千米").arg(QLocale().toString(scale.meters / 1000, 'g', 4))
+                : tr("%1 米").arg(QLocale().toString(scale.meters, 'g', 4));
+            const double boxWidth = std::max(scale.pixels, double(fm2.horizontalAdvance(label))) + 20;
+            const QRectF box(12, height() - 36 - fm2.height() - 20, boxWidth, fm2.height() + 20);
+            p.setPen(Qt::NoPen);
+            p.setBrush(t.bg1);
+            p.drawRoundedRect(box, 4, 4);
+            p.setPen(t.text0);
+            p.drawText(box.adjusted(10, 2, -10, -12), Qt::AlignLeft | Qt::AlignVCenter, label);
+            const double x = box.left() + 10, y = box.bottom() - 7;
+            p.setPen(QPen(t.text0, 1.5));
+            p.drawLine(QPointF(x, y), QPointF(x + scale.pixels, y));
+            for (double part : {0.0, .5, 1.0})
+                p.drawLine(QPointF(x + scale.pixels * part, y - 4),
+                           QPointF(x + scale.pixels * part, y + 1));
+        }
+    }
 
     // 左下角：光标经纬度
     if (m_cursorValid) {
@@ -659,8 +847,248 @@ void MapCanvasWidget::paintOverlay(QPainter &p)
 
 // ---------------------------------------------------------------- 交互
 
+QTransform MapCanvasWidget::mapTransform() const
+{
+    const auto plot = plotRect();
+    if (plot.isEmpty()) return {};
+    const double sx = plot.width() / qMax(m_bounds.maxLon - m_bounds.minLon, kMinSpan);
+    const double sy = plot.height() / qMax(m_bounds.maxLat - m_bounds.minLat, kMinSpan);
+    return QTransform(sx, 0, 0, -sy, plot.left() - m_bounds.minLon * sx,
+                      plot.bottom() + m_bounds.minLat * sy);
+}
+
+void MapCanvasWidget::updateToolCursor()
+{
+    if (m_tool == Tool::Select) setCursor(Qt::ArrowCursor);
+    else if (m_tool == Tool::Pan) setCursor(Qt::OpenHandCursor);
+    else if (m_tool == Tool::ZoomIn || m_tool == Tool::ZoomOut) {
+        QPixmap cursor(28, 28); cursor.fill(Qt::transparent);
+        QPainter painter(&cursor);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(QPen(Qt::black, 2)); painter.setBrush(Qt::white);
+        painter.drawEllipse(QRectF(2, 2, 16, 16));
+        painter.drawLine(16, 16, 24, 24); painter.drawLine(6, 10, 14, 10);
+        if (m_tool == Tool::ZoomIn) painter.drawLine(10, 6, 10, 14);
+        painter.end(); setCursor(QCursor(cursor, 10, 10));
+    } else setCursor(Qt::CrossCursor);
+}
+
+void MapCanvasWidget::zoomAt(const QPointF &pixel, double factor)
+{
+    if (!m_hasBounds) return;
+    double lon, lat;
+    toGeo(pixel, &lon, &lat);
+    m_zoom = qBound(kMinZoom, m_zoom * factor, kMaxZoom);
+    m_pan += pixel - toPixel(lon, lat);
+    emit zoomChanged(m_zoom);
+    update();
+}
+
+void MapCanvasWidget::clearSelection()
+{
+    if (m_candidates.isEmpty() && !m_selected.valid()) return;
+    m_candidates.clear(); m_selected = {};
+    emit selectionChanged(); update();
+}
+
+void MapCanvasWidget::selectFeature(const MapSelection &selection)
+{
+    if(!selection.valid())return;
+    if(m_multiFileMode) {
+        bool visible=false;
+        for(const auto &layer:m_fileLayers) if(layer.id==selection.fileId&&layer.scene==selection.scene&&
+            (layer.elements&(1<<selection.layer))) {visible=true;break;}
+        if(!visible)return;
+    }
+    m_candidates={selection};m_selected=selection;emit selectionChanged();update();
+}
+void MapCanvasWidget::selectCandidate(int index)
+{
+    if (index < 0 || index >= m_candidates.size()) return;
+    const auto &hit = m_candidates[index];
+    if (hit.scene == m_selected.scene && hit.layer == m_selected.layer &&
+        hit.index == m_selected.index && hit.fileId == m_selected.fileId) return;
+    m_selected = hit; emit selectionChanged(); update();
+}
+
+void MapCanvasWidget::pickElement(const QPointF &pixel)
+{
+    clearSelection();
+    const auto transform = mapTransform();
+    bool invertible = false;
+    const auto inverse = transform.inverted(&invertible);
+    if (!invertible) return;
+    constexpr double tolerance = 7.0;
+    const auto query = inverse.mapRect(QRectF(pixel - QPointF(tolerance, tolerance), QSizeF(14, 14)));
+    const auto geo = inverse.map(pixel);
+    struct Hit { MapSelection selection; double score; int order; };
+    QVector<Hit> hits;
+    const auto less = [](const Hit &a, const Hit &b) {
+        if (a.score != b.score) return a.score < b.score;
+        if (a.order != b.order) return a.order > b.order;
+        return a.selection.id() < b.selection.id();
+    };
+    const auto add = [&](MapSelection selection, double score, int order) {
+        Hit hit{std::move(selection), score, order};
+        const auto pos = std::lower_bound(hits.begin(), hits.end(), hit, less);
+        if (pos == hits.end() && hits.size() >= 32) return;
+        hits.insert(pos, std::move(hit));
+        if (hits.size() > 32) hits.removeLast();
+    };
+    auto layers = m_fileLayers;
+    if (!m_multiFileMode && m_scene) layers = {{QString(), m_scene, 7}};
+    for (int order = int(layers.size()) - 1; order >= 0; --order) {
+        const auto &layer = layers[order];
+        if (!layer.scene) continue;
+        const auto &scene = *layer.scene;
+        if ((layer.elements & 1) && m_layers[0] && (scene.points.size() < 2000 || m_zoom >= 8)) {
+            for (int index : scene.queryPoints(query)) {
+                if (index >= scene.pointIds.size()) continue;
+                const auto delta = transform.map(scene.points[index]) - pixel;
+                const double distance = std::hypot(delta.x(), delta.y());
+                if (distance <= tolerance) add({layer.id, layer.scene, 0, index}, distance, order);
+            }
+        }
+        for (int index : scene.queryFeatures(query)) {
+            const auto &feature = scene.features[index];
+            if (!(layer.elements & (1 << feature.layer)) || !m_layers[feature.layer]) continue;
+            const auto &b = feature.bounds;
+            if (b.left() > query.right() || b.right() < query.left() ||
+                b.top() > query.bottom() || b.bottom() < query.top()) continue;
+            const auto screen = transform.mapRect(b);
+            const double minimumSize = feature.area ? (feature.style == MapFeature::Building ? 1.5 : .7) : .7;
+            if (screen.width() < minimumSize && screen.height() < minimumSize &&
+                feature.style != MapFeature::MajorRoad && feature.style != MapFeature::Waterway) continue;
+            double distance = std::numeric_limits<double>::max();
+            QPointF previous;
+            for (int i = 0; i < feature.path.elementCount(); ++i) {
+                const auto e = feature.path.elementAt(i);
+                const auto current = transform.map(QPointF(e.x, e.y));
+                if (!e.isMoveTo()) {
+                    const auto segment = current - previous;
+                    const double length = segment.x() * segment.x() + segment.y() * segment.y();
+                    const auto offset = pixel - previous;
+                    const double t = length > 0 ? std::clamp((offset.x() * segment.x() + offset.y() * segment.y()) / length, 0.0, 1.0) : 0;
+                    const auto delta = offset - segment * t;
+                    distance = std::min(distance, std::hypot(delta.x(), delta.y()));
+                }
+                previous = current;
+            }
+            if (distance <= tolerance) add({layer.id, layer.scene, feature.layer, index}, 10 + distance, order);
+            else if (feature.area && feature.path.contains(geo))
+                add({layer.id, layer.scene, feature.layer, index}, 100, order);
+        }
+    }
+    for (const auto &hit : hits) m_candidates.append(hit.selection);
+    if (!m_candidates.isEmpty()) m_selected = m_candidates.first();
+    emit selectionChanged(); update();
+}
+
+void MapCanvasWidget::paintSelection(QPainter &p)
+{
+    if (!m_selected.valid()) return;
+    p.save();
+    const QColor color("#00a6e8");
+    if (m_selected.layer == 0) {
+        const auto point = mapTransform().map(m_selected.scene->points[m_selected.index]);
+        p.setPen(QPen(Qt::white, 5)); p.setBrush(Qt::NoBrush); p.drawEllipse(point, 7, 7);
+        p.setPen(QPen(color, 2.5)); p.drawEllipse(point, 7, 7);
+        p.drawLine(point + QPointF(-10, 0), point + QPointF(10, 0));
+        p.drawLine(point + QPointF(0, -10), point + QPointF(0, 10));
+    } else {
+        const auto &feature = m_selected.scene->features[m_selected.index];
+        p.setWorldTransform(mapTransform());
+        QPen halo(Qt::white, 6); halo.setCosmetic(true);
+        p.setPen(halo); p.setBrush(Qt::NoBrush); p.drawPath(feature.path);
+        QPen outline(color, 3); outline.setCosmetic(true); p.setPen(outline);
+        QColor fill = color; fill.setAlpha(45);
+        if (feature.area) p.setBrush(fill);
+        p.drawPath(feature.path);
+    }
+    p.restore();
+}
+
+void MapCanvasWidget::keyPressEvent(QKeyEvent *event)
+{
+    if (m_editingEnabled && (m_tool==Tool::Road||m_tool==Tool::Area)) {
+        if (event->key()==Qt::Key_Return||event->key()==Qt::Key_Enter) {finishDrawing();event->accept();return;}
+        if (event->key()==Qt::Key_Backspace) {if(!m_draft.isEmpty())m_draft.removeLast();update();event->accept();return;}
+    }
+    if (event->key() == Qt::Key_Escape) {
+        cancelDrawing();
+        m_zoomBox = false; m_dragging = false; m_dragButton = Qt::NoButton;
+        clearSelection(); updateToolCursor(); update(); event->accept(); return;
+    }
+    QWidget::keyPressEvent(event);
+}
+
+void MapCanvasWidget::mousePressEvent(QMouseEvent *event)
+{
+    setFocus();
+    if (m_editingEnabled && event->button()==Qt::RightButton && (m_tool==Tool::Road||m_tool==Tool::Area)) {
+        finishDrawing();event->accept();return;
+    }
+    if (!m_hasBounds) { QWidget::mousePressEvent(event); return; }
+    m_pressPosition = event->position();
+    if (event->button() == Qt::MiddleButton ||
+        (event->button() == Qt::LeftButton && m_tool == Tool::Pan)) {
+        m_zoomBox = false;
+        m_dragging = true;
+        m_dragButton = event->button();
+        m_dragPosition = event->position();
+        setCursor(Qt::ClosedHandCursor);
+    } else if (event->button() == Qt::LeftButton && (m_tool == Tool::ZoomIn || m_tool == Tool::ZoomOut)) {
+        m_zoomBox = true;
+        m_boxEnd = event->position();
+    }
+    event->accept();
+}
+
+void MapCanvasWidget::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (m_editingEnabled && event->button()==Qt::LeftButton && !m_dragging && m_hasBounds &&
+        (m_tool==Tool::Node||m_tool==Tool::Road||m_tool==Tool::Area) &&
+        (event->position()-m_pressPosition).manhattanLength()<6) {
+        double lon=0,lat=0;
+        if (toGeo(event->position(),&lon,&lat) && lon>=-180&&lon<=180&&lat>=-90&&lat<=90) {
+            if (m_tool==Tool::Node) emit drawingFinished(0,false,QVector<QPointF>{{lon,lat}});
+            else if (m_draft.isEmpty()||m_draft.last()!=QPointF(lon,lat)) m_draft.append({lon,lat});
+        }
+        update();event->accept();return;
+    }
+    if (m_dragging && event->button() == m_dragButton) {
+        m_pan += event->position() - m_dragPosition;
+        m_dragging = false;
+        m_dragButton = Qt::NoButton;
+        updateToolCursor();
+    } else if (event->button() == Qt::LeftButton && m_hasBounds) {
+        if (m_zoomBox) {
+            m_zoomBox = false;
+            const auto box = QRectF(m_pressPosition, event->position()).normalized();
+            if (box.width() >= 6 && box.height() >= 6) {
+                double lon, lat;
+                toGeo(box.center(), &lon, &lat);
+                const double ratio = std::max(1.0, std::min(width() / box.width(), height() / box.height()));
+                const double factor = m_tool == Tool::ZoomOut ? 1.0 / ratio : ratio;
+                m_zoom = qBound(kMinZoom, m_zoom * factor, kMaxZoom);
+                m_pan += QPointF(width() / 2.0, height() / 2.0) - toPixel(lon, lat);
+                emit zoomChanged(m_zoom);
+            } else zoomAt(event->position(), m_tool == Tool::ZoomOut ? .5 : 2.0);
+        }
+        else if (m_tool == Tool::Select && (event->position() - m_pressPosition).manhattanLength() < 6)
+            pickElement(event->position());
+    }
+    update();
+    event->accept();
+}
+
 void MapCanvasWidget::mouseMoveEvent(QMouseEvent *event)
 {
+    if (m_zoomBox) m_boxEnd = event->position();
+    if (m_dragging) {
+        m_pan += event->position() - m_dragPosition;
+        m_dragPosition = event->position();
+    }
     double lon = 0.0;
     double lat = 0.0;
     if (toGeo(QPointF(event->pos()), &lon, &lat)) {
@@ -689,8 +1117,11 @@ void MapCanvasWidget::wheelEvent(QWheelEvent *event)
         return;
     }
     // 以 1.2 为底按滚轮步数连续缩放，避免一次滚动跳变过大
+    double anchorLon = 0, anchorLat = 0;
+    toGeo(event->position(), &anchorLon, &anchorLat);
     const double steps = event->angleDelta().y() / 120.0;
     m_zoom = qBound(kMinZoom, m_zoom * std::pow(1.2, steps), kMaxZoom);
+    m_pan += event->position() - toPixel(anchorLon, anchorLat);
     emit zoomChanged(m_zoom);
     update();
     event->accept();
@@ -704,18 +1135,13 @@ void MapCanvasWidget::dragEnterEvent(QDragEnterEvent *event)
 
 void MapCanvasWidget::dropEvent(QDropEvent *event)
 {
-    const QList<QUrl> urls = event->mimeData()->urls();
-    for (const QUrl &url : urls) {
-        if (url.isLocalFile()) {
-            emit fileDropped(url.toLocalFile());
-            break; // 一次只接受一个文件作为当前工作文件
-        }
-    }
+    QStringList paths;
+    for (const auto &url : event->mimeData()->urls())
+        if (url.isLocalFile())
+            paths.append(url.toLocalFile());
+    if (!paths.isEmpty())
+        emit filesDropped(paths);
     event->acceptProposedAction();
 }
-
-// TODO(后续版本)：新增 setOsmData(std::shared_ptr<osm::OsmData>)，在 paintEvent
-// 中按 m_layers 开关绘制节点/路径/关系几何。质检模块的问题点标注已在此实现
-// （见 setIssueMarkers/focusOn），要素几何到位后只须把线段一并画在网格层。
 
 } // namespace app

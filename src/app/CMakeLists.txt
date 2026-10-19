@@ -15,9 +15,19 @@
 
 qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     main.cpp
+    mapscene.cpp
+    mapindex.cpp
+    maprenderer.cpp
+    mapoverview.cpp
+    mapscene.h
 
     # ---- 非界面部分 ----
+    editing.cpp
+    editmodel.cpp
+    editmodel.h
     appcontroller.cpp
+    filelayers.cpp
+    filelayer.h
     appcontroller.h
     exportworker.cpp
     exportworker.h
@@ -25,6 +35,10 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     tagcountmodel.h
     parseworker.cpp
     parseworker.h
+    allchecksworker.cpp
+    allchecksworker.h
+    attributeworker.cpp
+    attributeworker.h
     topologyworker.cpp
     topologyworker.h
 
@@ -58,6 +72,14 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/docks/tagdistributiondock.h
     ui/docks/propertiesdock.cpp
     ui/docks/propertiesdock.h
+    ui/docks/allchecksdock.cpp
+    ui/docks/allchecksdock.h
+    ui/docks/attributedock.cpp
+    ui/docks/attributedock.h
+    ui/docks/editordock.cpp
+    ui/docks/editordock.h
+    ui/docks/featureinfodock.cpp
+    ui/docks/featureinfodock.h
     ui/docks/layersdock.cpp
     ui/docks/layersdock.h
     ui/docks/roadmapdock.cpp

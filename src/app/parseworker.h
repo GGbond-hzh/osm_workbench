@@ -1,15 +1,11 @@
 // ============================================================================
-// parseworker.h —— GUI 后台解析任务 ParseWorker
-// 所属：src/app（osm_workbench 可执行目标）
-//
-// 作用：声明 run()（在子线程执行解析并回报进度/结果）与 cancel()（置原子
-//       取消标志）；finished 信号携带 shared_ptr<OsmData>、耗时与净峰值内存。
-// 思路：QObject 工作对象模式——由控制器 moveToThread 后经 started 信号触发；
-//       为了只做概览，解析时强制 summaryOnly（不保留要素，内存与数据量解耦）。
-// 调用：AppController::parse() 创建并管理生命周期。
+// 后台解析任务
+// 完整解析后分批构建显示几何和统计；界面接收汇总数据，最近的完整数据按内存预算缓存供检查复用。
 // ============================================================================
 
 #pragma once
+
+#include "mapscene.h"
 
 #include <QObject>
 #include <QString>
@@ -35,8 +31,10 @@ public slots:
 
 signals:
     void progressChanged(int percent);
+    void phaseChanged(const QString &phase);
     // [改动] 修改：finished 信号新增参数 peakMemoryBytes（本次解析内存占用，字节；-1 表示不可用）
-    void finished(std::shared_ptr<osm::OsmData> data, double elapsedMs, qint64 peakMemoryBytes);
+    void finished(std::shared_ptr<osm::OsmData> data, std::shared_ptr<const app::MapScene> scene,
+                  double elapsedMs, qint64 peakMemoryBytes);
     void failed(const QString &message);
 
 private:

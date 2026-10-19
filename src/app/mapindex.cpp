@@ -1,0 +1,168 @@
+#include "mapscene.h"
+#include <algorithm>
+#include <cmath>
+
+namespace app {
+namespace {
+constexpr double MinSpan = 1e-7;
+int cell(double value, double minimum, double span)
+{
+    const double normalized = (value - minimum) / std::max(span, MinSpan);
+    return std::max(0, std::min(MapScene::GridSize - 1,
+                               int(std::floor(std::clamp(normalized, 0.0, 1.0) * MapScene::GridSize))));
+}
+QRect cells(const MapScene &scene, const QRectF &rect)
+{
+    const auto &b = scene.bounds;
+    return QRect(QPoint(cell(rect.left(), b.minLon, b.maxLon - b.minLon),
+                        cell(rect.top(), b.minLat, b.maxLat - b.minLat)),
+                 QPoint(cell(rect.right(), b.minLon, b.maxLon - b.minLon),
+                        cell(rect.bottom(), b.minLat, b.maxLat - b.minLat)));
+}
+bool outside(const MapScene &scene, const QRectF &rect)
+{
+    const auto &b = scene.bounds;
+    return !b.valid || rect.right() < b.minLon || rect.left() > b.maxLon
+        || rect.bottom() < b.minLat || rect.top() > b.maxLat;
+}
+QVector<int> query(const MapScene &scene, const QRectF &viewport,
+                   const QVector<QVector<int>> &index, bool features)
+{
+    if (outside(scene, viewport))
+        return {};
+    QVector<int> result;
+    // A file-wide view needs every feature exactly once. Expanding grid cells
+    // and sorting millions of duplicated entries is slower and uses much more
+    // memory than the original draw itself.
+    const auto &bounds = scene.bounds;
+    if (features && viewport.left() <= bounds.minLon && viewport.right() >= bounds.maxLon
+        && viewport.top() <= bounds.minLat && viewport.bottom() >= bounds.maxLat) {
+        result.reserve(scene.features.size());
+        for (int i = 0; i < scene.features.size(); ++i)
+            result.append(i);
+        return result;
+    }
+    if (index.isEmpty()) {
+        // Also support small scenes created by clients without preparing an index.
+        const int count = int(features ? scene.features.size() : scene.points.size());
+        result.reserve(count);
+        for (int i = 0; i < count; ++i)
+            result.append(i);
+        return result;
+    }
+    const auto range = cells(scene, viewport);
+    if (features)
+        result = scene.largeFeatures;
+    for (int y = range.top(); y <= range.bottom(); ++y)
+        for (int x = range.left(); x <= range.right(); ++x)
+            result += index[y * MapScene::GridSize + x];
+    if (features) {
+        std::sort(result.begin(), result.end());
+        result.erase(std::unique(result.begin(), result.end()), result.end());
+    }
+    return result;
+}
+
+// Radial reduction retains subpath endpoints/closure. Every dropped vertex is
+// within tolerance of a retained vertex; original paths remain for close zooms.
+QPainterPath reduced(const QPainterPath &path, double tolerance)
+{
+    QPainterPath result;
+    result.setFillRule(path.fillRule());
+    QVector<QPointF> subpath;
+    const double squared = tolerance * tolerance;
+    auto flush = [&] {
+        if (subpath.isEmpty())
+            return;
+        QVector<QPointF> kept;
+        kept.append(subpath.first());
+        for (qsizetype i = 1; i + 1 < subpath.size(); ++i) {
+            const auto delta = subpath[i] - kept.last();
+            if (delta.x() * delta.x() + delta.y() * delta.y() >= squared)
+                kept.append(subpath[i]);
+        }
+        if (subpath.size() > 1)
+            kept.append(subpath.last());
+        const bool closed = subpath.size() > 2 && subpath.first() == subpath.last();
+        if (closed && kept.size() < 4)
+            kept = subpath;
+        result.moveTo(kept.first());
+        for (qsizetype i = 1; i < kept.size(); ++i)
+            result.lineTo(kept[i]);
+        if (closed)
+            result.closeSubpath();
+        subpath.clear();
+    };
+    for (int i = 0; i < path.elementCount(); ++i) {
+        const auto e = path.elementAt(i);
+        if (e.isMoveTo())
+            flush();
+        subpath.append(QPointF(e.x, e.y));
+    }
+    flush();
+    return result;
+}
+} // namespace
+
+QVector<int> MapScene::queryFeatures(const QRectF &viewport) const
+{
+    return query(*this, viewport, featureCells, true);
+}
+QVector<int> MapScene::queryPoints(const QRectF &viewport) const
+{
+    return query(*this, viewport, pointCells, false);
+}
+
+bool prepareMapScene(MapScene &scene, std::atomic_bool *cancel, std::function<void(double)> progress)
+{
+    scene.featureCells.clear();
+    scene.pointCells.clear();
+    scene.largeFeatures.clear();
+    scene.overviewFeatures.clear();
+    if (!scene.bounds.valid)
+        return true;
+    scene.featureCells.resize(MapScene::GridSize * MapScene::GridSize);
+    scene.pointCells.resize(MapScene::GridSize * MapScene::GridSize);
+    const double span = std::max({scene.bounds.maxLon - scene.bounds.minLon,
+                                  scene.bounds.maxLat - scene.bounds.minLat, MinSpan});
+    scene.overviewTolerances = {span / 2048.0, span / 8192.0};
+    for (int i = 0; i < scene.features.size(); ++i) {
+        if (cancel && cancel->load(std::memory_order_relaxed))
+            return false;
+        if (progress && ((i & 16383) == 0)) progress(.65 * double(i) / std::max<qsizetype>(1, scene.features.size()));
+        auto &feature = scene.features[i];
+        if (feature.style == MapFeature::MajorRoad || feature.style == MapFeature::Waterway
+            || feature.style == MapFeature::Water)
+            scene.overviewFeatures.append(i);
+        const auto range = cells(scene, feature.bounds);
+        // Large polygons/long roads go into one shared list instead of hundreds
+        // of cells. This bounds index memory even with province-sized relations.
+        if (range.width() * range.height() > 64)
+            scene.largeFeatures.append(i);
+        else
+            for (int y = range.top(); y <= range.bottom(); ++y)
+                for (int x = range.left(); x <= range.right(); ++x)
+                    scene.featureCells[y * MapScene::GridSize + x].append(i);
+        if (feature.path.elementCount() > 32) {
+            feature.overviewPaths[1] = reduced(feature.path, scene.overviewTolerances[1]);
+            feature.overviewPaths[0] = reduced(feature.overviewPaths[1], scene.overviewTolerances[0] - scene.overviewTolerances[1]);
+        }
+    }
+    if (scene.overviewFeatures.isEmpty()) {
+        const int step = std::max(1, int((scene.features.size() + 11999) / 12000));
+        for (int i = 0; i < scene.features.size(); i += step)
+            scene.overviewFeatures.append(i);
+    }
+    for (int i = 0; i < scene.points.size(); ++i) {
+        if (cancel && cancel->load(std::memory_order_relaxed))
+            return false;
+        const auto point = scene.points[i];
+        if (progress && ((i & 65535) == 0)) progress(.65 + .35 * double(i) / std::max<qsizetype>(1, scene.points.size()));
+        const auto &b = scene.bounds;
+        const int x = cell(point.x(), b.minLon, b.maxLon - b.minLon);
+        const int y = cell(point.y(), b.minLat, b.maxLat - b.minLat);
+        scene.pointCells[y * MapScene::GridSize + x].append(i);
+    }
+    return true;
+}
+} // namespace app

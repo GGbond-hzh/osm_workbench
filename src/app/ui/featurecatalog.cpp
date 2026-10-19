@@ -91,9 +91,9 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     add(D(F(QStringLiteral("file.parse"), tr("开始解析"), kFile, Impl, NoJob,
              QStringLiteral("parse"), QStringLiteral("file"), 30, QKeySequence(Qt::Key_F5)),
           tr("在后台线程解析当前文件并统计要素与标签分布，解析期间可取消")));
-    add(D(F(QStringLiteral("file.cancel"), tr("取消解析"), kFile, Impl, NoJob,
+    add(D(F(QStringLiteral("file.cancel"), tr("取消任务"), kFile, Impl, NoJob,
              QStringLiteral("cancel"), QStringLiteral("file"), 40, QKeySequence(Qt::SHIFT | Qt::Key_F5)),
-          tr("请求中止正在进行的解析或导出，已解析的部分数据将被丢弃")));
+          tr("请求中止当前解析、地图准备、导出或检查任务；未完成的结果不会作为成功报告显示")));
     add(D(F(QStringLiteral("file.close"), tr("关闭当前文件"), kFile, Impl, NoJob,
              QStringLiteral("close"), {}, 50, QKeySequence::Close),
           tr("关闭当前文件并清空统计与标签分布")));
@@ -122,8 +122,11 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
           tr("退出程序；若正在解析或导出，会先请求取消并等待线程回收")));
 
     // ------------------------------------------------------------------
-    // 编辑（全部为规划项：课程作业未要求编辑能力，此处仿 merkaartor 预留）
+    // 编辑（编辑会话已实现，撤销/重做和删除等能力仍保留规划入口）
     // ------------------------------------------------------------------
+    add(D(F(QStringLiteral("edit.session"), tr("开始编辑"), kEdit, Impl, Editor,
+             QStringLiteral("select"), QStringLiteral("file"), 48, {}, tr("开始编辑")),
+          tr("编辑当前文件的节点、路径与区域；修改会用于地图、重新检测及勾选图层导出，源文件不会被覆盖。")));
     add(D(F(QStringLiteral("edit.undo"), tr("撤销"), kEdit, Plan, Editor, {}, {}, 10,
              QKeySequence::Undo),
           tr("撤销上一步编辑操作"),
@@ -135,13 +138,10 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
           tr("重做被撤销的编辑操作"),
           tr("与撤销共用 QUndoStack，无需额外算法。"),
           tr("可撤销/重做的编辑历史"), { QStringLiteral("src/core/edit") }));
-    add(D(F(QStringLiteral("edit.delete"), tr("删除选中要素"), kEdit, Plan, Editor, {}, {}, 30,
-             QKeySequence::Delete),
-          tr("删除当前选中的节点 / 路径 / 关系"),
-          tr("删除时需级联清理引用：删除节点须从所有 ways 的 nodeIds 中移除并把"
-             "路径按断点拆分；删除路径须同步清理 relation 成员。级联影响范围先"
-             "预览确认再执行，全程入 QUndoStack。"),
-          tr("删除后的数据集与影响范围报告"), { QStringLiteral("src/core/edit") }));
+    add(D(F(QStringLiteral("edit.delete"), tr("删除当前节点…"), kEdit, Impl, Editor, {}, {}, 30),
+          tr("删除编辑属性面板中已读取的节点"),
+          tr("确认后删除节点并更新引用路线，闭合路径保持闭合；拒绝使路径失效或仍被关系引用的删除。"),
+          tr("工作区节点及引用路线更新，导出左侧勾选文件保存"), { QStringLiteral("src/app/editmodel.cpp") }));
     add(D(F(QStringLiteral("edit.selectall"), tr("全选"), kEdit, Plan, Editor, {}, {}, 40,
              QKeySequence::SelectAll),
           tr("选中当前图层内的全部要素"),
@@ -168,11 +168,11 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              QStringLiteral("theme"), QStringLiteral("view"), 10),
           tr("在深色与浅色两套色板之间切换，选择会记忆到设置中")));
     add(D(F(QStringLiteral("view.zoomin"), tr("放大"), kView, Impl, NoJob,
-             QStringLiteral("zoom-in"), QStringLiteral("view"), 20,
+             QStringLiteral("zoom-in"), {}, 20,
              QKeySequence(Qt::CTRL | Qt::Key_Plus)),
           tr("放大中央地图画布")));
     add(D(F(QStringLiteral("view.zoomout"), tr("缩小"), kView, Impl, NoJob,
-             QStringLiteral("zoom-out"), QStringLiteral("view"), 30,
+             QStringLiteral("zoom-out"), {}, 30,
              QKeySequence(Qt::CTRL | Qt::Key_Minus)),
           tr("缩小中央地图画布")));
     add(D(F(QStringLiteral("view.zoomfit"), tr("适应窗口"), kView, Impl, NoJob,
@@ -189,6 +189,9 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     // ------------------------------------------------------------------
     // 工具 / 数据清洗与质检（第2次作业）
     // ------------------------------------------------------------------
+    add(D(F(QStringLiteral("job2.allchecks"), tr("一键运行六项检查"), g2, Impl, J2,
+             QStringLiteral("check"), QStringLiteral("file"), 45, {}, tr("一键检查")),
+          tr("一次完成悬挂边、孤立节点、重复节点、道路名称、道路等级及单行标识检查，右侧显示总览并查看明细；复用最近解析数据与已完成结果。")));
     add(D(F(QStringLiteral("job2.topology.dangling"), tr("悬挂边检测"), g2, Impl, J2,
              QStringLiteral("road"), {}, 10),
           tr("检测一端或两端未与其他道路连接的路径（断头路 / 误删残留）"),
@@ -225,16 +228,16 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
           tr("重复节点分组清单（组代表、成员数、成员 id、坐标）+ 面板表格 + 画布标注"),
           { QStringLiteral("src/core/qa"), QStringLiteral("osm::qa"),
             QStringLiteral("src/app/topologyworker") }));
-    add(D(F(QStringLiteral("job2.attr.roadname"), tr("道路名称缺失检测"), g2, Plan, J2,
+    add(D(F(QStringLiteral("job2.attr.roadname"), tr("道路名称缺失检测"), g2, Impl, J2,
              QStringLiteral("road"), {}, 40),
           tr("检测带 highway 标签但缺少名称的道路"),
           tr("遍历所有含 highway 标签的路径，检查 name / ref 是否存在，并按等级分级"
              "报告：主干道（motorway/trunk/primary）缺名为严重，次干道与支路为提"
-             "示，步行道与自行车道豁免。同时检查 name:zh / name:en 多语言标签的完"
+             "示，步行道与自行车道豁免。同时识别 name:* 多语言名称，不强制中英文同时存在；检查主名称的完"
              "整性，供属性补全参考。"),
           tr("缺名道路清单（按等级分组，含路径 ID 与首末节点坐标）"),
           { QStringLiteral("src/core/qa"), QStringLiteral("osm::qa") }));
-    add(D(F(QStringLiteral("job2.attr.roadclass"), tr("道路等级推断"), g2, Plan, J2,
+    add(D(F(QStringLiteral("job2.attr.roadclass"), tr("道路等级推断"), g2, Impl, J2,
              QStringLiteral("road"), {}, 50),
           tr("为缺失 highway 标签的路径推断合理等级"),
           tr("依据三组特征加权投票：①连通性——与哪些等级的既有道路共享端点；"
@@ -243,12 +246,12 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              "不自动写回，保证结论可解释。"),
           tr("推断结果表（路径 ID、候选等级、置信度、判定依据）"),
           { QStringLiteral("src/core/qa"), QStringLiteral("osm::qa") }));
-    add(D(F(QStringLiteral("job2.attr.oneway"), tr("单行道标识校验"), g2, Plan, J2,
+    add(D(F(QStringLiteral("job2.attr.oneway"), tr("单行道标识校验"), g2, Impl, J2,
              QStringLiteral("road"), {}, 60),
           tr("校验 oneway 标签与道路几何是否自相矛盾"),
           tr("主判据是单行方向连续性：把 oneway=yes 的路径按顺序拼成链，出现无法"
              "首尾相接、或与相邻单行路径方向冲突的情形即判为可疑。辅助判据包括"
-             "环状道路不应为单行、highway=motorway 隐含单行等规则。"),
+             "非法标签值、环岛显式双向和 motorway 显式双向的待核实提示；闭合单行道路合法，环岛和 motorway 支持隐含单行，条件/可变方向不按固定单行链判错。"),
           tr("可疑单行道清单（路径 ID、冲突类型、涉及节点）"),
           { QStringLiteral("src/core/qa"), QStringLiteral("osm::qa") }));
     add(D(F(QStringLiteral("job2.quality.score"), tr("数据质量评分"), g2, Plan, J2,
@@ -383,30 +386,35 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     // ------------------------------------------------------------------
     // 绘制工具栏（仿 merkaartor 的 Node / Road / Area；仅出现在工具栏）
     // ------------------------------------------------------------------
-    add(D(F(QStringLiteral("tool.select"), tr("选择 / 移动"), {}, Plan, Editor,
-             QStringLiteral("select"), QStringLiteral("draw"), 10),
-          tr("点选与框选要素，可拖动移动"),
-          tr("画布命中测试：点选按最近要素判定（设像素容差），框选按包围盒相交"
-             "判定。拖动时进入编辑事务并入 QUndoStack。"),
-          tr("当前选择集"), { QStringLiteral("src/core/edit") }));
-    add(D(F(QStringLiteral("tool.node"), tr("节点工具"), {}, Plan, Editor,
+    add(D(F(QStringLiteral("tool.select"), tr("选择要素"), {}, Impl, NoJob,
+             QStringLiteral("select"), QStringLiteral("view"), 11),
+          tr("箭头工具：点击节点、路线或面，右侧查看属性；Esc 清除选择。中键可平移。")));
+    add(D(F(QStringLiteral("tool.pan"), tr("平移地图"), {}, Impl, NoJob,
+             QStringLiteral("pan"), QStringLiteral("view"), 12),
+          tr("小手工具：按住左键拖动地图，不改变要素坐标。")));
+    add(D(F(QStringLiteral("tool.zoomin"), tr("放大工具"), {}, Impl, NoJob,
+             QStringLiteral("zoom-in"), QStringLiteral("view"), 20),
+          tr("放大镜工具：在地图单击放大，或拖框放大指定区域。")));
+    add(D(F(QStringLiteral("tool.zoomout"), tr("缩小工具"), {}, Impl, NoJob,
+             QStringLiteral("zoom-out"), QStringLiteral("view"), 30),
+          tr("缩小镜工具：单击缩小，或拖框按比例缩小并将框中心移到画布中央。")));
+    add(D(F(QStringLiteral("tool.node"), tr("节点工具"), {}, Impl, Editor,
              QStringLiteral("node"), QStringLiteral("draw"), 20),
-          tr("新建 / 移动 / 删除 OSM 节点"),
-          tr("在画布上点击创建 node，拖动修改经纬度，删除时级联清理所有引用它的"
-             "路径。坐标按当前地图缩放级别换算到屏幕像素。"),
-          tr("新增或修改的节点要素"), { QStringLiteral("src/core/edit") }));
-    add(D(F(QStringLiteral("tool.road"), tr("道路工具"), {}, Plan, Editor,
+          tr("编辑模式下点击地图创建节点；在右侧编辑坐标与标签"),
+          tr("开始编辑后，在画布点击或在右侧输入经纬度创建节点；修改已有节点请使用箭头选择后编辑右侧坐标与标签，再应用到工作区。"),
+          tr("新增或修改的节点要素"), { QStringLiteral("src/app/editmodel.cpp"), QStringLiteral("src/app/ui/docks/editordock.cpp") }));
+    add(D(F(QStringLiteral("tool.road"), tr("道路工具"), {}, Impl, Editor,
              QStringLiteral("road"), QStringLiteral("draw"), 30),
           tr("绘制折线路径并赋予 highway 等标签"),
-          tr("连续点击生成节点链，双击结束；自动复用已存在的重合节点避免产生重"
-             "复节点，结束后弹出标签编辑对话框设定 highway 等属性。"),
-          tr("新增的路径要素"), { QStringLiteral("src/core/edit") }));
-    add(D(F(QStringLiteral("tool.area"), tr("区域工具"), {}, Plan, Editor,
+          tr("编辑模式下连续点击生成节点链，Enter 或右键结束，Esc 取消。通过引用节点 ID 可复用现有节点，避免产生重"
+             "复节点；在右侧编辑属性面板补充 highway 等标签，再应用到工作区。"),
+          tr("新增的路径要素"), { QStringLiteral("src/app/editmodel.cpp"), QStringLiteral("src/app/ui/docks/editordock.cpp") }));
+    add(D(F(QStringLiteral("tool.area"), tr("区域工具"), {}, Impl, Editor,
              QStringLiteral("area"), QStringLiteral("draw"), 40),
           tr("绘制面状要素（闭合多边形）"),
-          tr("首尾闭合后识别为环：简单面直接存为 closed way；含内环时自动创建 "
-             "type=multipolygon 关系，外环 role=outer、内环 role=inner。"),
-          tr("新增的闭合路径或面状关系"), { QStringLiteral("src/core/edit") }));
+          tr("连续点击至少三个不同顶点，Enter 或右键完成后自动闭合；区域保存为 closed way，添加 area=yes。暂不创建 "
+             "带内环的 multipolygon 关系。"),
+          tr("新增的闭合路径或面状关系"), { QStringLiteral("src/app/editmodel.cpp"), QStringLiteral("src/app/ui/docks/editordock.cpp") }));
 
     // ------------------------------------------------------------------
     // 帮助

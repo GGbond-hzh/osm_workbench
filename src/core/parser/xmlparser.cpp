@@ -155,13 +155,13 @@ bool XmlOsmParser::parse(QIODevice &in, OsmData &out, QString *error,
         } else if (xml.tokenType() == QXmlStreamReader::EndElement) {
             const auto name = xml.name();
             if (name == QLatin1String("node") && ctx == Context::Node) {
-                out.addNode(node);
+                out.addNode(std::move(node));
                 ctx = Context::None;
             } else if (name == QLatin1String("way") && ctx == Context::Way) {
-                out.addWay(way);
+                out.addWay(std::move(way));
                 ctx = Context::None;
             } else if (name == QLatin1String("relation") && ctx == Context::Relation) {
-                out.addRelation(relation);
+                out.addRelation(std::move(relation));
                 ctx = Context::None;
             }
         }

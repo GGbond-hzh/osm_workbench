@@ -42,7 +42,7 @@ bool OsmData::isEmpty() const
         : nodes.isEmpty() && ways.isEmpty() && relations.isEmpty();
 }
 
-void OsmData::addNode(const Node &node)
+void OsmData::extendBounds(const Node &node)
 {
     // 范围累计放在模式分叉之前：两种模式都要，且 summaryOnly 下节点不入库，
     // 这是唯一还能拿到经纬度的时机。
@@ -57,6 +57,11 @@ void OsmData::addNode(const Node &node)
         nodeExtent.maxLon = qMax(nodeExtent.maxLon, node.lon);
     }
 
+}
+
+void OsmData::addNode(const Node &node)
+{
+    extendBounds(node);
     if (!summaryOnly) {
         nodes.insert(node.id, node);
         return;
@@ -91,6 +96,23 @@ void OsmData::addRelation(const Relation &relation)
     }
     ++summaryRelationCount;
     countTags(relation.tags, summaryTagKeyCounts);
+}
+
+void OsmData::addNode(Node &&node)
+{
+    if (summaryOnly) { addNode(static_cast<const Node &>(node)); return; }
+    extendBounds(node);
+    nodes.insert(node.id, std::move(node));
+}
+void OsmData::addWay(Way &&way)
+{
+    if (summaryOnly) { addWay(static_cast<const Way &>(way)); return; }
+    ways.insert(way.id, std::move(way));
+}
+void OsmData::addRelation(Relation &&relation)
+{
+    if (summaryOnly) { addRelation(static_cast<const Relation &>(relation)); return; }
+    relations.insert(relation.id, std::move(relation));
 }
 
 } // namespace osm

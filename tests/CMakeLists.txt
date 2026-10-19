@@ -11,7 +11,7 @@
 # 调用：顶层启用 enable_testing() 后引入；运行 `ctest --test-dir build`。
 # ============================================================================
 
-foreach(test_name tst_model tst_xmlparser tst_io tst_stats tst_topology)
+foreach(test_name tst_pbfparser tst_model tst_xmlparser tst_io tst_stats tst_topology)
     qt_add_executable(${test_name} ${test_name}.cpp)
     target_link_libraries(${test_name} PRIVATE osm_core Qt6::Test)
     add_test(NAME ${test_name} COMMAND ${test_name})
@@ -42,6 +42,64 @@ target_link_libraries(tst_exportworker PRIVATE osm_core Qt6::Test)
 target_compile_definitions(tst_exportworker PRIVATE
     SAMPLE_OSM_PATH="${CMAKE_SOURCE_DIR}/data/sample/sample.osm")
 add_test(NAME tst_exportworker COMMAND tst_exportworker)
+
+qt_add_executable(tst_mapcanvas
+    ${CMAKE_SOURCE_DIR}/src/app/ui/docks/featureinfodock.cpp
+    tst_mapcanvas.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/parseworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/maprenderer.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapoverview.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/widgets/mapcanvaswidget.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/theme.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/thememanager.cpp
+)
+target_include_directories(tst_mapcanvas PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_mapcanvas PRIVATE osm_core Qt6::Test Qt6::Widgets)
+target_compile_definitions(tst_mapcanvas PRIVATE SAMPLE_OSM_PATH="${CMAKE_SOURCE_DIR}/data/sample/sample.osm")
+if(WIN32)
+    target_link_libraries(tst_mapcanvas PRIVATE psapi dwmapi)
+endif()
+add_test(NAME tst_mapcanvas COMMAND tst_mapcanvas -platform offscreen)
+
+qt_add_executable(tst_layers
+    tst_layers.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/editing.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/editmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/appcontroller.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/allchecksworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/attributeworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/filelayers.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/docks/allchecksdock.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/parseworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/exportworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/topologyworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/tagcountmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/maprenderer.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapoverview.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/widgets/mapcanvaswidget.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/docks/layersdock.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/theme.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/thememanager.cpp
+)
+target_include_directories(tst_layers PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_layers PRIVATE osm_core Qt6::Test Qt6::Widgets)
+if(WIN32)
+    target_link_libraries(tst_layers PRIVATE psapi dwmapi)
+endif()
+add_test(NAME tst_layers COMMAND tst_layers -platform offscreen)
+
+qt_add_executable(tst_attributes
+    tst_attributes.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/attributeworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/docks/attributedock.cpp
+)
+target_include_directories(tst_attributes PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_attributes PRIVATE osm_core Qt6::Test Qt6::Widgets)
+add_test(NAME tst_attributes COMMAND tst_attributes -platform offscreen)
 
 # Windows 下测试进程启动时需要 Qt 的 DLL，找不到就报 0xC0000135（STATUS_DLL_
 # NOT_FOUND）。把本次配置实际找到的 Qt bin 目录注入每个测试进程的 PATH，

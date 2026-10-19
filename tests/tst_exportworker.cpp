@@ -75,6 +75,8 @@ class TstExportWorker : public QObject
 {
     Q_OBJECT
 private slots:
+    void mergeReferencesAndDeduplicate();
+    void atomicFailureAndCancel();
     void exportOsmToOsmx();
     void exportOsmToJson();
     void exportOsmxToOsmx();
@@ -215,6 +217,101 @@ void TstExportWorker::jsonExportReportsWriteProgress()
     QVERIFY(progressSpy.count() > 0);
     const int last = progressSpy.at(progressSpy.count() - 1).at(0).toInt();
     QCOMPARE(last, 100);
+}
+
+
+void TstExportWorker::mergeReferencesAndDeduplicate()
+{
+    QTemporaryDir dir;
+    auto fixture = [&](QString name, int lon) {
+        auto path = dir.filePath(name);
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly)) return QString{};
+        file.write(QStringLiteral(
+            "<osm version=\"0.6\"><node id=\"1\" lat=\"30\" lon=\"%1\"/>"
+            "<node id=\"2\" lat=\"31\" lon=\"110\"/>"
+            "<way id=\"10\"><nd ref=\"1\"/><nd ref=\"2\"/><nd ref=\"-1\"/></way>"
+            "<relation id=\"20\"><member type=\"way\" ref=\"10\" role=\"outer\"/>"
+            "<member type=\"relation\" ref=\"21\" role=\"child\"/></relation>"
+            "<relation id=\"21\"><member type=\"relation\" ref=\"20\" role=\"parent\"/>"
+            "<member type=\"node\" ref=\"1\" role=\"label\"/></relation></osm>").arg(lon).toUtf8());
+        return path;
+    };
+    const auto a = fixture("a.osm", 110);
+    const auto b = fixture("b.osm", 114);
+    const auto intermediate = dir.filePath("b.osmx");
+    QVERIFY(runExport(b, intermediate).ok);
+    ExportWorker worker;
+    QSignalSpy ok(&worker, &ExportWorker::exportFinished);
+    QSignalSpy failed(&worker, &ExportWorker::exportFailed);
+    QSignalSpy progress(&worker, &ExportWorker::progressChanged);
+    const auto output = dir.filePath("merged.osmx");
+    worker.setSourceFiles({a, intermediate, a}); // mixed input + identical file dedup
+    worker.setOutputFile(output);
+    worker.run();
+    QVERIFY2(ok.size() == 1, failed.isEmpty() ? "no result" : qPrintable(failed[0][0].toString()));
+    const auto data = readOsmxOrFail(output);
+    QCOMPARE(data.nodes.size(), 3);
+    QCOMPARE(data.ways.size(), 2);
+    QCOMPARE(data.relations.size(), 4);
+    QCOMPARE(data.bounds.minLon, 110.0);
+    QCOMPARE(data.bounds.maxLon, 114.0);
+    QVERIFY(!data.nodes.contains(-1)); // must remain a dangling reference
+    for (const auto &way : data.ways) {
+        QVERIFY(data.nodes.contains(way.nodeIds[0]));
+        QCOMPARE(way.nodeIds[1], qint64(2));
+        QCOMPARE(way.nodeIds[2], qint64(-1));
+    }
+    for (const auto &relation : data.relations) {
+        if (relation.members[0].type == osm::RelationMember::Type::Way) {
+            const auto &way = data.ways[relation.members[0].ref];
+            QVERIFY(way.id != 0);
+            const auto &child = data.relations[relation.members[1].ref];
+            QCOMPARE(child.members[0].ref, relation.id);
+            QCOMPARE(child.members[1].ref, way.nodeIds[0]);
+        }
+    }
+    int previous = -1;
+    for (const auto &args : progress) { QVERIFY(args[0].toInt() >= previous); previous = args[0].toInt(); }
+    QCOMPARE(previous, 100);
+    const auto json = dir.filePath("merged.json");
+    ExportWorker jsonWorker;
+    QSignalSpy jsonOk(&jsonWorker, &ExportWorker::exportFinished);
+    jsonWorker.setSourceFiles({a, intermediate}); jsonWorker.setOutputFile(json); jsonWorker.run();
+    QCOMPARE(jsonOk.size(), 1);
+    QFile jsonFile(json); QVERIFY(jsonFile.open(QIODevice::ReadOnly));
+    const auto root = QJsonDocument::fromJson(jsonFile.readAll()).object();
+    QCOMPARE(root["nodes"].toArray().size(), 3);
+    QCOMPARE(root["relations"].toArray().size(), 4);
+}
+
+void TstExportWorker::atomicFailureAndCancel()
+{
+    QTemporaryDir dir;
+    const auto output = dir.filePath("existing.json");
+    { QFile file(output); QVERIFY(file.open(QIODevice::WriteOnly)); file.write("original"); }
+    const auto checkOriginal = [&] { QFile file(output); file.open(QIODevice::ReadOnly); return file.readAll(); };
+    ExportWorker worker;
+    QSignalSpy failed(&worker, &ExportWorker::exportFailed);
+    worker.setSourceFiles({QStringLiteral(SAMPLE_OSM_PATH), dir.filePath("missing.osm")});
+    worker.setOutputFile(output); worker.run();
+    QCOMPARE(failed.size(), 1); QCOMPARE(checkOriginal(), QByteArray("original"));
+    ExportWorker cancelled;
+    QSignalSpy cancelFailed(&cancelled, &ExportWorker::exportFailed);
+    cancelled.setSourceFiles({QStringLiteral(SAMPLE_OSM_PATH), QStringLiteral(SAMPLE_OSM_PATH)});
+    cancelled.setOutputFile(output);
+    connect(&cancelled, &ExportWorker::progressChanged, &cancelled, [&] { cancelled.cancel(); });
+    cancelled.run();
+    QCOMPARE(cancelFailed.size(), 1);
+    QCOMPARE(cancelFailed[0][0].toString(), QStringLiteral("导出已取消"));
+    QCOMPARE(checkOriginal(), QByteArray("original"));
+    ExportWorker empty;
+    QSignalSpy emptyFailed(&empty, &ExportWorker::exportFailed);
+    empty.setOutputFile(output); empty.run(); QCOMPARE(emptyFailed.size(), 1);
+    const auto source = dir.filePath("source.osmx");
+    QVERIFY(runExport(QStringLiteral(SAMPLE_OSM_PATH), source).ok);
+    const auto self = runExport(source, source);
+    QVERIFY(!self.ok); QCOMPARE(readOsmxOrFail(source).nodes.size(), 4);
 }
 
 QTEST_APPLESS_MAIN(TstExportWorker)

@@ -1,119 +1,197 @@
-// ============================================================================
-// layersdock.cpp —— 图层面板实现
-// 所属：src/app/ui/docks（osm_workbench 可执行目标）
-//
-// 作用：构造三个可勾选图层项（带颜色方块图标），并在统计数据变化时刷新数量。
-// 思路：颜色方块用 10×10 的 QPixmap 现画，颜色取自主题（与概览卡片一致：
-//       节点=蓝、路径=绿、关系=黄）；刷新数量时用 m_updating 屏蔽 itemChanged，
-//       否则 setText 会被当成用户勾选操作而反复回灌信号。
-// 调用：MainWindow 装配并连接 layerVisibilityChanged 到画布。
-// ============================================================================
-
 #include "layersdock.h"
-
 #include "appcontroller.h"
 #include "ui/formatutils.h"
 #include "ui/thememanager.h"
-
+#include <QFileInfo>
 #include <QHeaderView>
-#include <QIcon>
-#include <QPainter>
-#include <QPixmap>
+#include <QHBoxLayout>
+#include <QMenu>
+#include <QScrollBar>
+#include <QSignalBlocker>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
 namespace app {
-
 namespace {
-
-// 现画一枚圆角色块图标，作为图层的视觉标识
-QIcon colorChip(const QColor &color)
+QString itemId(QTreeWidgetItem *item)
 {
-    QPixmap pm(12, 12);
-    pm.fill(Qt::transparent);
-    QPainter p(&pm);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    p.setPen(Qt::NoPen);
-    p.setBrush(color);
-    p.drawRoundedRect(QRectF(1, 1, 10, 10), 2.5, 2.5);
-    p.end();
-    return QIcon(pm);
+    if (!item)
+        return {};
+    return (item->parent() ? item->parent() : item)->data(0, Qt::UserRole).toString();
+}
 }
 
-} // namespace
-
 LayersDock::LayersDock(AppController *ctrl, QWidget *parent)
-    : QDockWidget(tr("图层"), parent)
-    , m_ctrl(ctrl)
+    : QDockWidget(tr("图层"), parent), m_ctrl(ctrl)
 {
     setObjectName(QStringLiteral("LayersDock"));
     setAllowedAreas(Qt::AllDockWidgetAreas);
-
-    const Theme &t = ThemeManager::instance().theme();
-
-    m_tree = new QTreeWidget(this);
+    auto *container = new QWidget(this);
+    auto *layout = new QVBoxLayout(container);
+    layout->setContentsMargins(4, 4, 4, 4);
+    auto *buttons = new QHBoxLayout;
+    m_add = new QToolButton(container);
+    m_add->setText(tr("添加…"));
+    m_add->setToolTip(tr("添加一个或多个文件，逐个解析并叠加显示"));
+    m_add->setObjectName(QStringLiteral("AddFileLayers"));
+    m_remove = new QToolButton(container);
+    m_remove->setText(tr("移除"));
+    m_remove->setToolTip(tr("从当前地图移除选中的文件，源文件不会被删除"));
+    m_remove->setObjectName(QStringLiteral("RemoveFileLayer"));
+    m_fit = new QToolButton(container);
+    m_fit->setText(tr("定位"));
+    m_fit->setToolTip(tr("缩放到选中文件的范围（也可双击文件名）"));
+    buttons->addWidget(m_add);
+    buttons->addWidget(m_remove);
+    buttons->addWidget(m_fit);
+    buttons->addStretch();
+    layout->addLayout(buttons);
+    m_tree = new QTreeWidget(container);
+    m_tree->setObjectName(QStringLiteral("FileLayerTree"));
     m_tree->setColumnCount(2);
-    m_tree->setHeaderLabels({ tr("要素类型"), tr("要素数") });
-    m_tree->setRootIsDecorated(false);
+    m_tree->setHeaderLabels({tr("文件 / 要素类型"), tr("要素数 / 状态")});
     m_tree->setUniformRowHeights(true);
     m_tree->setFrameShape(QFrame::NoFrame);
-    m_tree->setSelectionMode(QAbstractItemView::NoSelection);
+    m_tree->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
     m_tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    m_tree->header()->setSectionResizeMode(1, QHeaderView::Fixed);
-    m_tree->header()->resizeSection(1, 76);
+    m_tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     m_tree->header()->setStretchLastSection(false);
-
-    struct LayerDef {
-        QString title;
-        QColor color;
-        QString tip;
-    };
-    const LayerDef defs[3] = {
-        { tr("节点 Node"), t.blue, tr("点要素：POI、交叉口、几何顶点") },
-        { tr("路径 Way"), t.green, tr("线/面要素：道路、边界、建筑轮廓") },
-        { tr("关系 Relation"), t.yellow, tr("要素组合：多面、路线、行政边界") },
-    };
-
-    for (int i = 0; i < 3; ++i) {
-        auto *item = new QTreeWidgetItem(m_tree);
-        item->setText(0, defs[i].title);
-        item->setIcon(0, colorChip(defs[i].color));
-        item->setText(1, QStringLiteral("--"));
-        item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
-        item->setToolTip(0, defs[i].tip);
-        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
-        item->setCheckState(0, Qt::Checked);
-        m_items[i] = item;
-    }
-
-    setWidget(m_tree);
-
+    layout->addWidget(m_tree);
+    setWidget(container);
+    connect(m_add, &QToolButton::clicked, this, &LayersDock::addFilesRequested);
+    connect(m_remove, &QToolButton::clicked, this, [this] {
+        const auto id=itemId(m_tree->currentItem());
+        if (m_ctrl->editing()||m_ctrl->hasUnsavedEdits(id)) emit removeLayerRequested(id);
+        else m_ctrl->removeFileLayer(id);
+    });
+    connect(m_fit, &QToolButton::clicked, this, [this] {
+        emit fitLayerRequested(itemId(m_tree->currentItem()));
+    });
+    connect(m_tree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item) {
+        emit fitLayerRequested(itemId(item));
+    });
     connect(m_tree, &QTreeWidget::itemChanged, this, &LayersDock::onItemChanged);
-    connect(m_ctrl, &AppController::statsChanged, this, &LayersDock::refreshCounts);
-    refreshCounts();
+    connect(m_tree, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem *item) {
+        if (m_updating)
+            return;
+        const auto id = itemId(item);
+        if (!id.isEmpty() && !m_ctrl->activateLayer(id))
+            refreshSelection();
+        updateButtons();
+    });
+    connect(m_tree, &QWidget::customContextMenuRequested, this, [this](const QPoint &position) {
+        auto *item = m_tree->itemAt(position);
+        if (!item)
+            return;
+        const auto id = itemId(item);
+        m_tree->setCurrentItem(item);
+        QMenu menu(this);
+        auto *fit = menu.addAction(tr("缩放到此文件"));
+        auto *up = menu.addAction(tr("上移图层"));
+        auto *down = menu.addAction(tr("下移图层"));
+        menu.addSeparator();
+        auto *remove = menu.addAction(tr("移除图层"));
+        up->setEnabled(!m_ctrl->busy());
+        down->setEnabled(!m_ctrl->busy());
+        remove->setEnabled(!m_ctrl->busy());
+        const auto *selected = menu.exec(m_tree->viewport()->mapToGlobal(position));
+        if (selected == fit) emit fitLayerRequested(id);
+        if (selected == up) m_ctrl->moveFileLayer(id, 1);
+        if (selected == down) m_ctrl->moveFileLayer(id, -1);
+        if (selected == remove) {
+            if (m_ctrl->editing()||m_ctrl->hasUnsavedEdits(id)) emit removeLayerRequested(id);
+            else m_ctrl->removeFileLayer(id);
+        }
+    });
+    // Rebuild after the checkbox/editor event finishes, preserving expansion and
+    // scroll state. Never destroy a tree item inside its own itemChanged event.
+    connect(ctrl, &AppController::layersChanged, this, &LayersDock::refreshTree, Qt::QueuedConnection);
+    connect(ctrl, &AppController::activeLayerChanged, this, &LayersDock::refreshSelection);
+    connect(ctrl, &AppController::busyChanged, this, &LayersDock::updateButtons);
+    connect(ctrl, &AppController::busyChanged, this, &LayersDock::refreshTree, Qt::QueuedConnection);
+    connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, &LayersDock::refreshTree);
+    refreshTree();
 }
 
 void LayersDock::onItemChanged(QTreeWidgetItem *item, int column)
 {
     if (m_updating || column != 0)
         return;
-    for (int i = 0; i < 3; ++i) {
-        if (m_items[i] == item) {
-            emit layerVisibilityChanged(i, item->checkState(0) == Qt::Checked);
-            return;
-        }
-    }
+    const bool visible = item->checkState(0) == Qt::Checked;
+    const QString id = itemId(item);
+    if (item->parent())
+        m_ctrl->setFileLayerElementVisible(id, item->data(0, Qt::UserRole + 1).toInt(), visible);
+    else
+        m_ctrl->setFileLayerVisible(id, visible);
 }
 
-void LayersDock::refreshCounts()
+void LayersDock::refreshTree()
 {
-    const bool has = m_ctrl->hasStats();
-    const qint64 counts[3] = { m_ctrl->nodeCount(), m_ctrl->wayCount(), m_ctrl->relationCount() };
-
+    QHash<QString, bool> expanded;
+    for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
+        auto *item = m_tree->topLevelItem(i);
+        expanded.insert(itemId(item), item->isExpanded());
+    }
+    const int scroll = m_tree->verticalScrollBar()->value();
+    const QSignalBlocker blocker(m_tree);
     m_updating = true;
-    for (int i = 0; i < 3; ++i)
-        m_items[i]->setText(1, has ? formatCount(counts[i]) : QStringLiteral("--"));
+    m_tree->clear();
+    const auto &files = m_ctrl->fileLayers();
+    const auto &theme = ThemeManager::instance().theme();
+    const QString titles[] = {tr("节点 Node"), tr("路径 Way"), tr("关系 Relation")};
+    const QColor colors[] = {theme.blue, theme.green, theme.yellow};
+    // Top row is painted last, as in common GIS layer lists.
+    for (qsizetype i = files.size(); i-- > 0;) {
+        const auto &file = files[i];
+        auto *root = new QTreeWidgetItem(m_tree);
+        root->setData(0, Qt::UserRole, file.id);
+        root->setText(0, QFileInfo(file.path).fileName() + (file.unsaved ? QStringLiteral(" *") : QString()));
+        root->setToolTip(0, file.path + (file.error.isEmpty() ? QString() : "\n" + file.error));
+        root->setCheckState(0, file.visible ? Qt::Checked : Qt::Unchecked);
+        root->setText(1, !file.error.isEmpty() ? tr("解析失败") : file.data ? (file.unsaved ? tr("未导出编辑") : file.modified ? tr("已编辑") : tr("已解析")) : tr("待解析"));
+        if (file.id == m_ctrl->activeLayerId() && m_ctrl->busy() && !file.data)
+            root->setText(1, tr("解析中…"));
+        const qint64 counts[] = {file.data ? file.data->summaryNodeCount : 0,
+                                 file.data ? file.data->summaryWayCount : 0,
+                                 file.data ? file.data->summaryRelationCount : 0};
+        for (int type = 0; type < 3; ++type) {
+            auto *child = new QTreeWidgetItem(root);
+            child->setText(0, titles[type]);
+            child->setForeground(0, colors[type]);
+            child->setData(0, Qt::UserRole + 1, type);
+            child->setCheckState(0, file.elements & (1 << type) ? Qt::Checked : Qt::Unchecked);
+            child->setText(1, file.data ? formatCount(counts[type]) : QStringLiteral("--"));
+            child->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
+        }
+        root->setExpanded(expanded.value(file.id, true));
+    }
     m_updating = false;
+    refreshSelection();
+    m_tree->verticalScrollBar()->setValue(scroll);
+    updateButtons();
 }
 
+void LayersDock::refreshSelection()
+{
+    const QSignalBlocker blocker(m_tree);
+    for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
+        auto *item = m_tree->topLevelItem(i);
+        const bool active = itemId(item) == m_ctrl->activeLayerId();
+        auto font = item->font(0);
+        font.setBold(active);
+        item->setFont(0, font);
+        if (active && itemId(m_tree->currentItem()) != itemId(item))
+            m_tree->setCurrentItem(item);
+    }
+    updateButtons();
+}
+
+void LayersDock::updateButtons()
+{
+    m_add->setEnabled(!m_ctrl->busy());
+    m_remove->setEnabled(!m_ctrl->busy() && !m_ctrl->activeLayerId().isEmpty());
+    m_fit->setEnabled(!m_ctrl->activeLayerId().isEmpty());
+}
 } // namespace app
