@@ -12,7 +12,7 @@
 # 调用：顶层启用 enable_testing() 后引入；运行 `ctest --test-dir build`。
 # ============================================================================
 
-foreach(test_name tst_model tst_xmlparser tst_io tst_stats tst_topology tst_featureid tst_fields tst_feature tst_crs)
+foreach(test_name tst_model tst_xmlparser tst_io tst_stats tst_topology tst_featureid tst_fields tst_feature tst_crs tst_datasourceuri tst_memoryprovider tst_providerregistry tst_postgresprovider)
     qt_add_executable(${test_name} ${test_name}.cpp)
     target_link_libraries(${test_name} PRIVATE osm_core Qt6::Test)
     add_test(NAME ${test_name} COMMAND ${test_name})
@@ -52,16 +52,44 @@ if(OSM_WB_WITH_GEOS)
     add_test(NAME tst_geometry COMMAND tst_geometry)
 endif()
 
+# tst_sqliteprovider 需要 sqlite3 开发文件；测试自己建 SpatiaLite 库。
+# 运行期找不到 mod_spatialite 时用例内部 QSKIP。
+if(OSM_WB_WITH_SQLITE)
+    qt_add_executable(tst_sqliteprovider tst_sqliteprovider.cpp)
+    target_link_libraries(tst_sqliteprovider PRIVATE osm_core Qt6::Test SQLite3::SQLite3)
+    add_test(NAME tst_sqliteprovider COMMAND tst_sqliteprovider)
+endif()
+
 # Windows 下测试进程启动时需要 Qt 的 DLL，找不到就报 0xC0000135（STATUS_DLL_
 # NOT_FOUND）。把本次配置实际找到的 Qt bin 目录注入每个测试进程的 PATH，
 # 这样无论用哪种生成器/IDE，直接 `ctest --preset ...` 都能跑，不必先手动进
 # MSVC 环境或调用 scripts\env.bat。
 if(WIN32)
     get_property(_osm_all_tests DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" PROPERTY TESTS)
-    # Qt bin 保证 Qt DLL 可加载；GEOS 为共享库时再把它的 DLL 目录一并注入
-    set(_osm_test_path "PATH=$<TARGET_FILE_DIR:Qt6::Core>\\;$ENV{PATH}")
+
+    # 顺序即 DLL 解析优先级：Qt → GEOS → SQLite → SpatiaLite → PostgreSQL。
+    # GEOS 放在 SpatiaLite 目录之前，让 mod_spatialite 复用项目已加载的
+    # geos_c.dll；sqlite3.dll 优先取 OSM_SQLITE_ROOT\bin（与头文件同源）。
+    set(_osm_path "$<TARGET_FILE_DIR:Qt6::Core>")
     if(OSM_WB_WITH_GEOS)
-        set(_osm_test_path "PATH=$<TARGET_FILE_DIR:Qt6::Core>\\;$<TARGET_FILE_DIR:GEOS::geos_c>\\;$ENV{PATH}")
+        string(APPEND _osm_path ";$<TARGET_FILE_DIR:GEOS::geos_c>")
     endif()
-    set_tests_properties(${_osm_all_tests} PROPERTIES ENVIRONMENT "${_osm_test_path}")
+    if(OSM_WB_WITH_SQLITE AND DEFINED ENV{OSM_SQLITE_ROOT})
+        file(TO_CMAKE_PATH "$ENV{OSM_SQLITE_ROOT}" _osm_sqlite_root)
+        string(APPEND _osm_path ";${_osm_sqlite_root}/bin")
+    endif()
+    if(DEFINED ENV{OSM_SPATIALITE_ROOT})
+        file(TO_CMAKE_PATH "$ENV{OSM_SPATIALITE_ROOT}" _osm_spatialite_root)
+        string(APPEND _osm_path ";${_osm_spatialite_root}")
+    endif()
+    if(DEFINED ENV{OSM_PG_ROOT})
+        file(TO_CMAKE_PATH "$ENV{OSM_PG_ROOT}" _osm_pg_root)
+        string(APPEND _osm_path ";${_osm_pg_root}/bin")
+    endif()
+    string(APPEND _osm_path ";$ENV{PATH}")
+
+    # ENVIRONMENT 属性是列表；把 PATH 内部的 ';' 转义，避免被拆成多个条目。
+    string(REPLACE ";" "\\;" _osm_path_escaped "${_osm_path}")
+    set_tests_properties(${_osm_all_tests} PROPERTIES
+        ENVIRONMENT "PATH=${_osm_path_escaped}")
 endif()

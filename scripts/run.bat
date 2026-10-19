@@ -44,6 +44,12 @@ if defined OSM_GEOS_ROOT (
 )
 
 REM 按「优先日常用的 Debug 增量产物」的顺序挑一个已构建的 exe
+REM SQLite / SpatiaLite / PostgreSQL Provider 的运行时 DLL 目录（未设置则跳过）。
+REM 追加到 PATH 末尾：前面已放入 Qt 与 GEOS，SpatiaLite 会复用项目的 geos_c.dll。
+if defined OSM_SQLITE_ROOT if exist "%OSM_SQLITE_ROOT%\bin" set "PATH=%PATH%;%OSM_SQLITE_ROOT%\bin"
+if defined OSM_SPATIALITE_ROOT set "PATH=%PATH%;%OSM_SPATIALITE_ROOT%"
+if defined OSM_PG_ROOT if exist "%OSM_PG_ROOT%\bin" set "PATH=%PATH%;%OSM_PG_ROOT%\bin"
+
 set "EXE=%ROOT%\build\ninja-debug\osm_workbench.exe"
 if not exist "%EXE%" set "EXE=%ROOT%\build\ninja-release\osm_workbench.exe"
 if not exist "%EXE%" set "EXE=%ROOT%\build\vs2022\Debug\osm_workbench.exe"

@@ -1,8 +1,8 @@
 # OSM 数据工作台（osm_workbench）
 
-OSM 数据导入与处理工具。第一阶段：OSM XML 解析器，支持解析 node/way/relation，保存为自定义中间格式（.osmx），提供 GUI 与命令行两个可运行程序。
+OSM 数据导入与处理工具：OSM XML/PBF 解析、.osmx 中间格式、统计与拓扑质检，并向通用 GIS 核心库演进（QGIS 风格的数据模型与数据提供抽象）。
 
-技术栈：Qt 6.5+ / C++17 / CMake / Qt Test，GUI 基于 QtWidgets（`QMainWindow` + 停靠面板，仿 merkaartor 的桌面 GIS 布局），目标平台 Windows 桌面。
+技术栈：Qt 6.5+ / C++17 / CMake / Qt Test；GUI 基于 QtWidgets（`QMainWindow` + 停靠面板，仿 merkaartor 的桌面 GIS 布局），目标平台 Windows 桌面。可选依赖：GEOS（几何计算，已接入）、SpatiaLite（SQLite 空间扩展，已接入）、PostgreSQL + PostGIS（已接入）。
 
 ## 目录结构
 
@@ -18,15 +18,15 @@ osm_workbench/
 │   ├── reports/                # 解析与质检测试报告
 │   └── superpowers/            # 开发流程文档（规范与实现计划）
 ├── src/
-│   ├── core/                   # 核心静态库 osm_core（仅依赖 QtCore + 可选 GEOS）
+│   ├── core/                   # 核心静态库 osm_core（QtCore + 可选 GEOS，无 GUI 依赖）
 │   │   ├── data/               # 数据层：数据模型与几何
 │   │   │   ├── feature/        #   要素模型：Feature / Fields / FeatureId
-│   │   │   ├── geometry/       #   几何与坐标系：Geometry / CRS（GEOS 封装）
+│   │   │   ├── geometry/       #   几何与坐标系：Geometry / WkbType / CRS（GEOS 封装）
 │   │   │   └── osm/            #   OSM 专用模型：OsmData / Node / Way / Relation
 │   │   ├── io/                 # IO 层：数据进出边界
 │   │   │   ├── parser/         #   OSM XML / PBF 解析器
 │   │   │   ├── format/         #   .osmx 二进制读写 + JSON 导出
-│   │   │   └── provider/       #   DataProvider 抽象族（规划中）
+│   │   │   └── provider/       #   DataProvider 抽象族（内存 / SQLite / PostgreSQL，已实现）
 │   │   ├── algo/               # 算法层：对数据做计算
 │   │   │   ├── stats/          #   统计：元素计数、标签分布
 │   │   │   └── qa/             #   质检：拓扑检查（悬挂边 / 孤立节点 / 重复节点）
@@ -39,19 +39,50 @@ osm_workbench/
 └── resources/                  # 翻译文件
 ```
 
-后续子系统约定位置（暂未创建）：
+### 通用 GIS 核心库（演进中）
+
+`src/core` 同时承载两类代码：OSM 专用模块（`osm::` 命名空间）与面向地图编辑的通用 GIS 核心（`core::` 命名空间）。通用核心的设计与进度见 [docs/design/core-library-design.md](docs/design/core-library-design.md)；数据提供抽象的本轮方案见 [docs/superpowers/specs/2026-10-19-data-provider-design.md](docs/superpowers/specs/2026-10-19-data-provider-design.md)。
+
+| 模块 | 状态 |
+|------|------|
+| `FeatureId` / `Fields` / `Feature` | 已实现，含单元测试 |
+| `Geometry` / `WkbType`（GEOS 封装） | 已实现；未装 GEOS 时为桩实现 |
+| `CoordinateReferenceSystem` | 已实现（authId 级表示） |
+| `CoordinateTransform` | 待实现（依赖 PROJ） |
+| `DataSourceURI` / `FeatureIterator` / `DataProvider` / `DataProviderRegistry` | 已实现，含单元测试 |
+| 内存 / SQLite+SpatiaLite / PostgreSQL+PostGIS Provider | 已实现；SQLite 需 SpatiaLite，PG 集成测试需 `OSM_TEST_PG_URI` |
+| `VectorLayer` / `EditBuffer` / `SpatialIndex` | 规划中 |
+
+后续子系统约定位置：
 
 | 子系统 | 位置 |
 |--------|------|
 | 数据清洗 | `src/core/algo/cleaner/` |
 | 坐标转换/几何 | `src/core/data/geometry/`（已建，类逐步落地） |
+| 数据提供（内存 / SQLite / PostgreSQL） | `src/core/io/provider/`（已实现） |
 | 标准化导出 | `src/core/io/format/` |
 | PBF 解析 | `src/core/io/parser/pbf/`（已建） |
 | 质量可视化仪表盘 | `src/app/` 内独立 view 类 |
 
+### 数据提供（DataProvider）
+
+`core::DataProviderRegistry` 按 URI scheme 创建三类 Provider，统一提供元数据、流式过滤（bbox / fid / limit / 属性子集）、完整 CRUD 与事务：
+
+| 类型 | URI 示例 |
+|------|----------|
+| 内存 | `memory:?crs=EPSG:4326&geometry=Point&field=name:String&field=lanes:Int32` |
+| SQLite / SpatiaLite | `sqlite:///D:/data/city.sqlite?layer=roads&key=fid&geometry=geom` |
+| PostgreSQL / PostGIS | `postgresql://user:pass@localhost:5432/osm_test?layer=roads&schema=public&key=id` |
+
+- 只打开已存在的空间表，不负责建库/建表/建空间索引；SQLite 需要 SpatiaLite 元数据，PostgreSQL 需要 PostGIS。
+- 主键必须是整数（`FeatureId` 为 `qint64`）：SQLite 默认 `fid`，PostgreSQL 默认取单列整数主键，也可用 `key=` 指定；没有可用主键时 Provider 判为无效。
+- `crs=` 缺省时按 srid 映射为 `EPSG:<srid>`；`filterRect` 使用 Provider CRS，不做坐标转换。
+- 批量写默认原子（外层无事务时自动包一层，已有事务时用 SAVEPOINT）；未知 fid 视为整批失败。
+- 密码只存在于 URI 中；输出日志请用 `DataSourceURI::toMaskedString()`，PostgreSQL 的错误信息不会回显密码。
+
 ## 构建与运行
 
-仓库根目录提供了一组脚本，不写死任何机器路径：克隆后按自己的环境设置一次环境变量 `OSM_QT_ROOT`（指向你的 Qt 安装目录）即可，Visual Studio 位置由脚本自动探测，不用手动进 MSVC 环境、不用手填 Qt 路径：
+仓库根目录提供了一组脚本，不写死任何机器路径：克隆后至少设置 `OSM_QT_ROOT`（指向 Qt 安装目录），Visual Studio 位置由脚本自动探测，不用手动进 MSVC 环境、不用手填 Qt 路径：
 
 ```bat
 scripts\build.bat                          :: 配置 + 构建 Debug（产物 build\ninja-debug\）
@@ -62,19 +93,37 @@ scripts\test.bat                           :: 构建 + 跑全部测试
 build_cli.bat data\sample\sample.osm --stats   :: 构建 osm_cli 并立刻跑一遍
 ```
 
-每个人的机器配置只靠一个环境变量。在「系统属性 → 环境变量」里设为用户变量（或在 shell 里 set，之后重开终端/编辑器）：
+环境变量一览（可选依赖不设置时，对应能力自动降级或关闭）：
+
+| 环境变量 | 用途 | 不设置时 |
+|----------|------|----------|
+| `OSM_QT_ROOT` | Qt 6 安装目录 | **必须设置** |
+| `OSM_GEOS_ROOT` | GEOS 安装/构建目录（含 `geos-config.cmake`） | 几何模块退化为桩实现，GEOS 相关测试跳过 |
+| `OSM_SQLITE_ROOT` | sqlite3 头文件 / 导入库 / DLL 根目录 | SQLite Provider 不编译，`sqlite` 注册项与集成测试自动关闭 |
+| `OSM_SPATIALITE_ROOT` | `mod_spatialite.dll` 及其依赖目录 | 按名字 `mod_spatialite` 走 PATH；找不到时 SQLite 空间库打不开 |
+| `OSM_PG_ROOT` | PostgreSQL 安装目录（提供 `libpq.dll`） | QPSQL 驱动可能无法加载（`Driver not loaded`） |
+| `OSM_TEST_PG_URI` | PostgreSQL 集成测试连接串 | PostgreSQL 集成测试自动跳过 |
+| `VCVARS_DIR` | 覆盖 Visual Studio 构建环境探测 | 自动探测 |
+
+在「系统属性 → 环境变量」里设为用户变量（或在 shell 里 set，之后重开终端/编辑器）：
 
 ```bat
 set OSM_QT_ROOT=D:\Qt\6.10.1\msvc2022_64
+set OSM_GEOS_ROOT=D:\geos\build
+:: 数据提供 Provider 的运行时依赖
+set OSM_SQLITE_ROOT=D:\anaconda3\Library
+set OSM_SPATIALITE_ROOT=D:\QGIS\bin
+set OSM_PG_ROOT=D:\PostgreSQL
+set OSM_TEST_PG_URI=postgresql://user:pass@localhost:5432/osm_test
 ```
 
-它会被三处共用：
+这些变量会被三处共用：
 
-- 脚本构建与运行：`scripts\env.bat`、`scripts\run.bat`；
-- CMake 配置：顶层 `CMakeLists.txt` 在未显式传 `CMAKE_PREFIX_PATH` 时读取它（预设/Qt Creator 传入的 `CMAKE_PREFIX_PATH` 优先），因此 `CMakePresets.json` 不含绝对路径，谁的机器都能直接用；
-- VS Code 调试：`launch.json` 用 `${env:OSM_QT_ROOT}` 拼 Qt 的 DLL 路径。
+- 脚本构建与运行：`scripts\env.bat`、`scripts\run.bat`——注入 Qt、GEOS、SQLite、SpatiaLite、PostgreSQL 的 DLL 目录（按顺序追加，SpatiaLite 复用项目的 `geos_c.dll`）；
+- CMake 配置：顶层 `CMakeLists.txt` 在未显式传 `CMAKE_PREFIX_PATH` 时读取 `OSM_QT_ROOT` / `OSM_GEOS_ROOT` / `OSM_SQLITE_ROOT`（预设/Qt Creator 传入的 `CMAKE_PREFIX_PATH` 优先），因此 `CMakePresets.json` 不含绝对路径；
+- VS Code 调试：`launch.json` 用 `${env:...}` 拼 Qt、GEOS、SQLite、SpatiaLite、PostgreSQL 的 DLL 路径。
 
-可选：`set VCVARS_DIR=<VS 安装目录>\VC\Auxiliary\Build` 覆盖 Visual Studio 的自动探测。装多个 Qt 版本时，把 `OSM_QT_ROOT` 指到你要用的那个；需要机器本地覆盖预设时可用 `CMakeUserPresets.json`（已加入 .gitignore）。
+装多个 Qt 版本时，把 `OSM_QT_ROOT` 指到你要用的那个；需要机器本地覆盖预设时可用 `CMakeUserPresets.json`（已加入 .gitignore）。
 
 ### CMakePresets.json
 

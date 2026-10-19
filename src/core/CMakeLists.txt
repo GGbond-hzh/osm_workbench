@@ -23,12 +23,26 @@ add_library(osm_core STATIC
     data/feature/Fields.cpp
     data/feature/Feature.cpp
     data/geometry/CoordinateReferenceSystem.cpp
+    io/provider/DataProvider.cpp
+    io/provider/DataSourceURI.cpp
+    io/provider/FeatureIterator.cpp
+    io/provider/MemoryDataProvider.cpp
+    io/provider/PostgresDataProvider.cpp
+    io/provider/DataProviderRegistry.cpp
 )
 target_include_directories(osm_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(osm_core PUBLIC Qt6::Core)
+target_link_libraries(osm_core PUBLIC Qt6::Core Qt6::Sql)
 # [改动] 新增：PBF 解析需要 zlib 解压，使用 Qt 自带 zlib（Qt6::ZlibPrivate，无需引入第三方库）
 # 注：ZlibPrivate 组件已在顶层 CMakeLists.txt 的 find_package 中声明
 target_link_libraries(osm_core PUBLIC Qt6::ZlibPrivate)
+
+# ---- SQLite / SpatiaLite Provider（可选；探测结果在顶层 CMakeLists.txt）----
+if(OSM_WB_WITH_SQLITE)
+    target_sources(osm_core PRIVATE io/provider/SqliteDataProvider.cpp)
+    target_link_libraries(osm_core PUBLIC SQLite3::SQLite3)
+    # PUBLIC 让 tests 据此加入 tst_sqliteprovider、注册表据此注册 sqlite
+    target_compile_definitions(osm_core PUBLIC OSM_WB_HAVE_SQLITE)
+endif()
 
 # ---- 通用 GIS 几何模块（GEOS 可选依赖；查找与 OSM_WB_WITH_GEOS 在顶层
 #      CMakeLists.txt，因为导入目标 GEOS::geos_c 的作用域按目录划分）-------

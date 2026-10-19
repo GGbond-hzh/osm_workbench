@@ -24,7 +24,7 @@ if(NOT CMAKE_PREFIX_PATH AND DEFINED ENV{OSM_QT_ROOT})
     message(STATUS "Qt prefix from environment variable OSM_QT_ROOT: ${CMAKE_PREFIX_PATH}")
 endif()
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Widgets LinguistTools Test ZlibPrivate)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Widgets LinguistTools Test ZlibPrivate Sql)
 
 # ---- GEOS（通用 GIS 几何模块的可选依赖）----------------------------------
 # Geometry 依赖 GEOS（geos_c）。未安装时该模块退化为桩实现（几何恒为 null），
@@ -74,6 +74,31 @@ if(GEOS_FOUND)
     message(STATUS "GEOS found: geometry module enabled")
 else()
     message(STATUS "GEOS not found: geometry module uses stub (install GEOS to enable)")
+endif()
+
+# ---- SQLite（可选依赖，SQLite/SpatiaLite Provider 用）----------------------
+# 用原生 sqlite3 C API（Qt 的 QSQLITE 插件无法加载 SpatiaLite 扩展）。
+# 位置由环境变量 OSM_SQLITE_ROOT 指向含 include/sqlite3.h 与 sqlite3.lib 的
+# 目录；未设置时尝试系统路径。找不到则 SqliteDataProvider 不参与编译。
+if(DEFINED ENV{OSM_SQLITE_ROOT})
+    file(TO_CMAKE_PATH "$ENV{OSM_SQLITE_ROOT}" _osm_sqlite_root)
+    list(PREPEND CMAKE_PREFIX_PATH "${_osm_sqlite_root}")
+    message(STATUS "SQLite prefix from environment variable OSM_SQLITE_ROOT: ${_osm_sqlite_root}")
+endif()
+find_package(SQLite3 QUIET)
+set(OSM_WB_WITH_SQLITE FALSE)
+if(SQLite3_FOUND)
+    set(OSM_WB_WITH_SQLITE TRUE)
+    message(STATUS "SQLite found: sqlite provider enabled (${SQLite3_VERSION})")
+else()
+    message(STATUS "SQLite not found: sqlite provider disabled (set OSM_SQLITE_ROOT to enable)")
+endif()
+
+# SpatiaLite 扩展在运行期按名字加载（mod_spatialite.dll），不参与链接；
+# 仅把目录记录给测试 PATH 用。PostgreSQL 客户端库（libpq.dll）同理。
+if(DEFINED ENV{OSM_SPATIALITE_ROOT})
+    file(TO_CMAKE_PATH "$ENV{OSM_SPATIALITE_ROOT}" _osm_spatialite_root)
+    message(STATUS "SpatiaLite runtime directory: ${_osm_spatialite_root}")
 endif()
 
 qt_standard_project_setup()
