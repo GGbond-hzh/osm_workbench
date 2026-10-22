@@ -127,6 +127,13 @@ if(OSM_WB_WITH_SQLITE)
     qt_add_executable(tst_sqlitecatalog tst_sqlitecatalog.cpp)
     target_link_libraries(tst_sqlitecatalog PRIVATE osm_core Qt6::Test SQLite3::SQLite3)
     add_test(NAME tst_sqlitecatalog COMMAND tst_sqlitecatalog)
+
+    qt_add_executable(tst_browserworker
+        tst_browserworker.cpp
+        ${CMAKE_SOURCE_DIR}/src/app/browser/browserworker.cpp)
+    target_include_directories(tst_browserworker PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+    target_link_libraries(tst_browserworker PRIVATE osm_core Qt6::Test SQLite3::SQLite3)
+    add_test(NAME tst_browserworker COMMAND tst_browserworker)
 endif()
 
 qt_add_executable(tst_postgrescatalog tst_postgrescatalog.cpp)
