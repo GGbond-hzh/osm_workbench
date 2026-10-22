@@ -23,6 +23,7 @@
 #include "ui/docks/editordock.h"
 #include "ui/docks/attributedock.h"
 #include "ui/docks/allchecksdock.h"
+#include "ui/docks/browserdock.h"
 #include "ui/docks/layersdock.h"
 #include "ui/docks/overviewdock.h"
 #include "ui/docks/propertiesdock.h"
@@ -73,7 +74,7 @@ namespace app {
 namespace {
 
 // 布局状态版本号：布局结构有破坏性变更时递增，可让旧设置自动失效
-constexpr int kLayoutStateVersion = 1;
+constexpr int kLayoutStateVersion = 2;
 // 超过该体积的文件在解析前弹确认框（10 MB）
 constexpr qint64 kLargeFileConfirmBytes = 10 * 1024 * 1024;
 
@@ -409,7 +410,7 @@ void MainWindow::buildMenus()
         toolbarMenu->addAction(it.value()->toggleViewAction());
 
     QMenu *dockMenu = viewMenu->addMenu(tr("面板"));
-    const QStringList dockOrder = { QStringLiteral("LayersDock"), QStringLiteral("OverviewDock"),
+    const QStringList dockOrder = { QStringLiteral("BrowserDock"), QStringLiteral("LayersDock"), QStringLiteral("OverviewDock"),
                                     QStringLiteral("FeatureInfoDock"), QStringLiteral("EditorDock"),
                                     QStringLiteral("AttributeDock"),
                                     QStringLiteral("AllChecksDock"),
@@ -543,12 +544,15 @@ void MainWindow::buildDocks()
     m_canvas = new MapCanvasWidget(this);
     setCentralWidget(m_canvas);
 
-    // ---- 左侧：图层 ----
+    // ---- 左侧：Browser 在上，Layers 在下 ----
+    m_browserDock = new BrowserDock(this);
+    addDockWidget(Qt::LeftDockWidgetArea, m_browserDock);
     m_layersDock = new LayersDock(m_ctrl, this);
     // 最小宽度是停靠面板宽度的「地板」：只靠 resizeDocks() 定宽并不可靠，
     // 窗口尺寸分配之后会被重新压缩，图层名会被省略成「节…」甚至全空。
     m_layersDock->setMinimumWidth(200);
     addDockWidget(Qt::LeftDockWidgetArea, m_layersDock);
+    splitDockWidget(m_browserDock, m_layersDock, Qt::Vertical);
 
     // ---- 右侧：概览 / 标签分布 / 解析信息 / 事件日志 / 功能路线图（标签页堆叠）----
     m_overviewDock = new OverviewDock(m_ctrl, this);
@@ -584,7 +588,8 @@ void MainWindow::buildDocks()
     m_overviewDock->raise();
     m_roadmapDock->hide(); // 路线图按需由「帮助 → 功能路线图」唤出
 
-    for (QDockWidget *dock : { static_cast<QDockWidget *>(m_layersDock),
+    for (QDockWidget *dock : { static_cast<QDockWidget *>(m_browserDock),
+                               static_cast<QDockWidget *>(m_layersDock),
                                static_cast<QDockWidget *>(m_overviewDock),
                                static_cast<QDockWidget *>(m_tagsDock),
                                static_cast<QDockWidget *>(m_featureInfoDock),
@@ -597,6 +602,15 @@ void MainWindow::buildDocks()
                                static_cast<QDockWidget *>(m_roadmapDock) }) {
         m_docks.insert(dock->objectName(), dock);
     }
+
+    connect(m_browserDock, &BrowserDock::errorOccurred, this, [this](const QString &message) {
+        addEvent(message, EventKind::Error);
+        setStatusText(message, QStringLiteral("red"));
+    });
+    connect(m_browserDock, &BrowserDock::infoOccurred, this, [this](const QString &message) {
+        addEvent(message, EventKind::Info);
+        setStatusText(message, QString());
+    });
 
     // 面板只负责展示与交互，动作（导出、定位）一律交给主窗口：文件对话框与
     // 事件日志都在这一层，面板重复实现一遍只会多出两份日志口径
@@ -1632,7 +1646,7 @@ void MainWindow::openRecentFile()
 void MainWindow::resetLayout()
 {
     // 面板：先全部摘下来，再按默认位置重新安放
-    const QList<QDockWidget *> docks = { m_layersDock, m_overviewDock, m_tagsDock,
+    const QList<QDockWidget *> docks = { m_browserDock, m_layersDock, m_overviewDock, m_tagsDock,
                                           m_topologyDock, m_propertiesDock, m_eventDock,
                                           m_featureInfoDock, m_editorDock, m_attributeDock, m_allChecksDock, m_roadmapDock };
     for (QDockWidget *dock : docks) {
@@ -1640,7 +1654,9 @@ void MainWindow::resetLayout()
         removeDockWidget(dock);
         dock->show();
     }
+    addDockWidget(Qt::LeftDockWidgetArea, m_browserDock);
     addDockWidget(Qt::LeftDockWidgetArea, m_layersDock);
+    splitDockWidget(m_browserDock, m_layersDock, Qt::Vertical);
     addDockWidget(Qt::RightDockWidgetArea, m_overviewDock);
     tabifyDockWidget(m_overviewDock, m_tagsDock);
     tabifyDockWidget(m_tagsDock, m_topologyDock);
@@ -1742,7 +1758,7 @@ void MainWindow::showEvent(QShowEvent *event)
 // （地板）与窗口尺寸约束，两者配合才能既给出合理默认值，又允许用户拖动。
 void MainWindow::applyDefaultDockSizes()
 {
-    resizeDocks({ m_layersDock }, { 268 }, Qt::Horizontal);
+    resizeDocks({ m_browserDock, m_layersDock }, { 268, 268 }, Qt::Horizontal);
     // 430 是「希望值」，但在 1280×800 逻辑分辨率上它会让右侧停靠区溢出窗口
     // 右缘（末列被裁掉）；380 是这块屏幕上能完整显示的宽度。
     resizeDocks({ m_overviewDock }, { 380 }, Qt::Horizontal);

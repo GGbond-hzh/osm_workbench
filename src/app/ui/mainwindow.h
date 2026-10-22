@@ -43,6 +43,7 @@ class EditorDock;
 class FeatureInfoDock;
 class AttributeDock;
 class AllChecksDock;
+class BrowserDock;
 class LayersDock;
 class MapCanvasWidget;
 class OverviewDock;
@@ -160,6 +161,7 @@ private:
     TagDistributionDock *m_tagsDock = nullptr;
     PropertiesDock *m_propertiesDock = nullptr;
     EventLogDock *m_eventDock = nullptr;
+    BrowserDock *m_browserDock = nullptr;
     LayersDock *m_layersDock = nullptr;
     RoadmapDock *m_roadmapDock = nullptr;
     TopologyDock *m_topologyDock = nullptr;

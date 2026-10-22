@@ -42,6 +42,12 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     topologyworker.cpp
     topologyworker.h
 
+    # ---- Browser ----
+    browser/browsersettings.cpp
+    browser/browsersettings.h
+    browser/browserworker.cpp
+    browser/browserworker.h
+
     # ---- 界面外壳 ----
     ui/mainwindow.cpp
     ui/mainwindow.h
@@ -56,6 +62,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/plannedfeaturedialog.cpp
     ui/plannedfeaturedialog.h
     ui/formatutils.h
+    ui/dialogs/postgresconnectiondialog.cpp
+    ui/dialogs/postgresconnectiondialog.h
 
     # ---- 自绘控件 ----
     ui/widgets/mapcanvaswidget.cpp
@@ -82,6 +90,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/docks/featureinfodock.h
     ui/docks/layersdock.cpp
     ui/docks/layersdock.h
+    ui/docks/browserdock.cpp
+    ui/docks/browserdock.h
     ui/docks/roadmapdock.cpp
     ui/docks/roadmapdock.h
     ui/docks/eventlogmodel.cpp

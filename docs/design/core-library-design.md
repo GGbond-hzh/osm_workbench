@@ -34,8 +34,9 @@ src/core/
 ├── io/         IO 层：数据进出边界
 │   ├── parser/       OSM XML / PBF 解析器
 │   ├── format/       .osmx 二进制读写 + JSON 导出
-│   └── provider/     DataProvider / FeatureIterator / DataProviderRegistry /
-│                     DataSourceURI + 内存 / SQLite / PostgreSQL 实现（已实现）
+│   └── provider/     DataProvider / DataProviderCatalog / FeatureIterator /
+│                     DataProviderRegistry / DataSourceURI +
+│                     内存 / SQLite / PostgreSQL 实现（已实现）
 ├── algo/       算法层：对数据做计算
 │   ├── stats/        统计
 │   └── qa/           质检/拓扑（后续 cleaner 也在此层）
@@ -137,18 +138,25 @@ authId 级表示（解析/规范化/比较/epsgCode），不触 PROJ——QGIS �
 QgsCoordinateReferenceSystem 在 authId 级操作同样不建 PROJ 对象。WKT 导入导出、
 isGeographic 等 PROJ 能力统一落到 CoordinateTransform。
 
+Provider 层（`DataProvider` / `DataProviderRegistry` / `DataSourceURI` / 内存 /
+SQLite / PostgreSQL）与只读目录发现接口 `DataProviderCatalog` 已落地；Catalog
+只枚举空间表与元数据，不统计要素数，GUI 不执行数据库方言 SQL。
+
 ## 8. 测试策略
 
 - QtTest，`tests/tst_*.cpp` 命名；纯数据类零外部依赖（内存构造）。
 - 依赖 GEOS 的用例用 `OSM_WB_HAVE_GEOS` 宏守卫（由 `osm_core` 的 PUBLIC
   compile definition 传递），装 GEOS 后自动启用；`tst_geometry` 整体按
   `OSM_WB_WITH_GEOS` 开关。
-- 当前：13 个测试目标，全部通过（含真实 GEOS 下的几何用例）。
+- 当前：启用 SQLite/GEOS 时 27 个测试目标，全部通过；未启用 SQLite 时为 24 个
+  （少 `tst_sqlitecatalog` / `tst_browserworker` / `tst_sqliteprovider` 三个目标）；
+  若 GEOS 也未启用，再少 `tst_geometry`。
 
 ## 9. 进度与待确认项
 
 - 进度：FeatureId → Fields → Geometry → Feature → CoordinateReferenceSystem 已落地；
   下一批 CoordinateTransform（依赖 PROJ，同样按可选依赖处理）→ FeatureIterator →
   DataProvider → DataProviderRegistry → DataSourceURI → EditBuffer → VectorLayer → SpatialIndex。
+- Browser（磁盘目录 / PostgreSQL / SQLite 浏览、连接管理）已接入 app。
 - 待用户拍板：① 新模块命名空间 `core`（现有 OSM 代码为 `osm::`）；②
   `src/core` 是否要独立成库；③ PROJ 安装方式（conda/vcpkg/OSGeo4W/自编译）。

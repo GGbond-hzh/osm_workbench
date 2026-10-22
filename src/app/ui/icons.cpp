@@ -212,6 +212,95 @@ QIcon makeIcon(const QString &key, const QColor &color, int size)
         }
         p.drawRect(QRectF(7.5, 12, 9, 1.6));
     }
+    // ---- Browser ----
+    else if (key == QLatin1String("browser-drive")) {
+        p.drawRoundedRect(QRectF(2.5, 6, 19, 12), 2, 2);
+        p.drawLine(QPointF(2.5, 9.5), QPointF(21.5, 9.5));
+        p.setBrush(color);
+        p.drawEllipse(QPointF(18.5, 14.5), 1.0, 1.0);
+        p.setBrush(Qt::NoBrush);
+    } else if (key == QLatin1String("browser-folder")) {
+        QPainterPath folder;
+        folder.moveTo(3, 7);
+        folder.lineTo(9, 7);
+        folder.lineTo(11, 9.5);
+        folder.lineTo(21, 9.5);
+        folder.lineTo(21, 19);
+        folder.lineTo(3, 19);
+        folder.closeSubpath();
+        p.drawPath(folder);
+    } else if (key == QLatin1String("browser-sqlite")) {
+        p.drawEllipse(QRectF(4.5, 3.5, 15, 4.5));
+        p.drawLine(QPointF(4.5, 5.75), QPointF(4.5, 18.25));
+        p.drawLine(QPointF(19.5, 5.75), QPointF(19.5, 18.25));
+        p.drawArc(QRectF(4.5, 16, 15, 4.5), 180 * 16, 180 * 16);
+        p.drawArc(QRectF(4.5, 11, 15, 4.5), 180 * 16, 180 * 16);
+    } else if (key == QLatin1String("browser-postgres")) {
+        p.drawRoundedRect(QRectF(4, 3.5, 16, 5), 1.5, 1.5);
+        p.drawRoundedRect(QRectF(4, 9.5, 16, 5), 1.5, 1.5);
+        p.drawRoundedRect(QRectF(4, 15.5, 16, 5), 1.5, 1.5);
+        p.setBrush(color);
+        p.drawEllipse(QPointF(7, 6), 0.9, 0.9);
+        p.drawEllipse(QPointF(7, 12), 0.9, 0.9);
+        p.drawEllipse(QPointF(7, 18), 0.9, 0.9);
+        p.setBrush(Qt::NoBrush);
+    } else if (key == QLatin1String("browser-schema")) {
+        p.drawRoundedRect(QRectF(3, 4, 18, 16), 2, 2);
+        p.drawLine(QPointF(3, 8), QPointF(21, 8));
+        p.drawLine(QPointF(8, 8), QPointF(8, 20));
+        p.drawLine(QPointF(13, 11), QPointF(18, 11));
+        p.drawLine(QPointF(13, 14.5), QPointF(18, 14.5));
+        p.drawLine(QPointF(13, 18), QPointF(18, 18));
+    } else if (key == QLatin1String("browser-table")) {
+        p.drawRect(QRectF(3, 4, 18, 16));
+        p.drawLine(QPointF(3, 9), QPointF(21, 9));
+        p.drawLine(QPointF(3, 14.5), QPointF(21, 14.5));
+        p.drawLine(QPointF(9, 4), QPointF(9, 20));
+        p.drawLine(QPointF(15, 4), QPointF(15, 20));
+    } else if (key == QLatin1String("browser-field")) {
+        QPainterPath tag;
+        tag.moveTo(3, 5);
+        tag.lineTo(14, 5);
+        tag.lineTo(21, 12);
+        tag.lineTo(14, 19);
+        tag.lineTo(3, 19);
+        tag.closeSubpath();
+        p.drawPath(tag);
+        p.setBrush(color);
+        p.drawEllipse(QPointF(7, 12), 1.4, 1.4);
+        p.setBrush(Qt::NoBrush);
+    } else if (key == QLatin1String("browser-geometry")) {
+        QPainterPath polygon;
+        polygon.moveTo(4, 17);
+        polygon.lineTo(7, 6);
+        polygon.lineTo(15, 4);
+        polygon.lineTo(20, 12);
+        polygon.lineTo(13, 20);
+        polygon.closeSubpath();
+        p.drawPath(polygon);
+        p.setBrush(color);
+        p.drawEllipse(QPointF(7, 6), 1.2, 1.2);
+        p.drawEllipse(QPointF(15, 4), 1.2, 1.2);
+        p.drawEllipse(QPointF(20, 12), 1.2, 1.2);
+        p.drawEllipse(QPointF(13, 20), 1.2, 1.2);
+        p.setBrush(Qt::NoBrush);
+    } else if (key == QLatin1String("browser-key")) {
+        p.drawEllipse(QPointF(8, 8), 4, 4);
+        p.drawLine(QPointF(10.8, 10.8), QPointF(20, 20));
+        p.drawLine(QPointF(17, 17), QPointF(19.5, 14.5));
+        p.drawLine(QPointF(14, 14), QPointF(16.5, 11.5));
+    } else if (key == QLatin1String("browser-error")) {
+        QPainterPath triangle;
+        triangle.moveTo(12, 2.5);
+        triangle.lineTo(22, 20.5);
+        triangle.lineTo(2, 20.5);
+        triangle.closeSubpath();
+        p.drawPath(triangle);
+        p.drawLine(QPointF(12, 8), QPointF(12, 14));
+        p.setBrush(color);
+        p.drawEllipse(QPointF(12, 17.5), 1.1, 1.1);
+        p.setBrush(Qt::NoBrush);
+    }
     // ---- 计划功能通用图标 ----
     else if (key == QLatin1String("gear")) {
         p.drawEllipse(QPointF(12, 12), 8, 8);
