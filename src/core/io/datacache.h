@@ -1,5 +1,5 @@
 #pragma once
-#include "model/osmdata.h"
+#include "data/osm/osmdata.h"
 #include <atomic>
 #include <functional>
 #include <memory>

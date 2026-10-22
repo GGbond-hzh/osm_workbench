@@ -16,9 +16,9 @@
 #include "appcontroller.h"
 
 #include "exportworker.h"
-#include "model/osmdata.h"
+#include "data/osm/osmdata.h"
 #include "parseworker.h"
-#include "stats/osmstats.h"
+#include "algo/stats/osmstats.h"
 #include "tagcountmodel.h"
 #include "topologyworker.h"
 #include "attributeworker.h"

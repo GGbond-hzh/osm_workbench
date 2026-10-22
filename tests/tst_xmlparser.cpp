@@ -9,8 +9,8 @@
 // 调用：由 tests/CMakeLists.txt 注册为 ctest 用例。
 // ============================================================================
 
-#include "model/osmdata.h"
-#include "parser/xmlparser.h"
+#include "data/osm/osmdata.h"
+#include "io/parser/xmlparser.h"
 
 #include <QBuffer>
 #include <QtTest>

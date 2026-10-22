@@ -10,10 +10,10 @@
 // 调用：由 tests/CMakeLists.txt 注册为 ctest 用例。
 // ============================================================================
 
-#include "io/osmbinaryreader.h"
-#include "io/osmbinarywriter.h"
-#include "io/osmjsonexporter.h"
-#include "model/osmdata.h"
+#include "io/format/osmbinaryreader.h"
+#include "io/format/osmbinarywriter.h"
+#include "io/format/osmjsonexporter.h"
+#include "data/osm/osmdata.h"
 
 #include <QBuffer>
 #include <QJsonDocument>

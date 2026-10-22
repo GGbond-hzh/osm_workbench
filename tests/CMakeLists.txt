@@ -1,17 +1,18 @@
 # ============================================================================
 # CMakeLists.txt（tests）—— 测试目标与 ctest 用例注册
 #
-# 作用：foreach 注册 4 个 Qt Test 单元测试（tst_model/tst_xmlparser/tst_io/
-#       tst_stats，链接 osm_core + Qt6::Test）；注册 CLI 冒烟测试
-#       cli_stats_smoke（用样例数据跑 osm_cli --stats 并正则匹配关键输出）；
+# 作用：foreach 注册 Qt Test 单元测试（tst_model/tst_xmlparser/tst_io/
+#       tst_stats/tst_topology + 通用 core 模块的 tst_featureid/tst_fields，
+#       链接 osm_core + Qt6::Test）；注册 CLI 冒烟测试（stats 与 topology）；
 #       单独编译 src/app/exportworker.cpp 组成 tst_exportworker，
 #       并以 SAMPLE_OSM_PATH 宏注入样例文件路径。
+#       tst_geometry 依赖 GEOS，装好后自动加入（见文件末尾）。
 # 思路：单元测试零外部文件依赖（QBuffer 内存数据）；仅冒烟测试与导出测试
 #       需要真实文件。
 # 调用：顶层启用 enable_testing() 后引入；运行 `ctest --test-dir build`。
 # ============================================================================
 
-foreach(test_name tst_pbfparser tst_model tst_xmlparser tst_io tst_stats tst_topology)
+foreach(test_name tst_pbfparser tst_model tst_xmlparser tst_io tst_stats tst_topology tst_featureid tst_fields tst_feature tst_crs tst_datasourceuri tst_memoryprovider tst_providerregistry tst_postgresprovider)
     qt_add_executable(${test_name} ${test_name}.cpp)
     target_link_libraries(${test_name} PRIVATE osm_core Qt6::Test)
     add_test(NAME ${test_name} COMMAND ${test_name})
@@ -101,12 +102,52 @@ target_include_directories(tst_attributes PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
 target_link_libraries(tst_attributes PRIVATE osm_core Qt6::Test Qt6::Widgets)
 add_test(NAME tst_attributes COMMAND tst_attributes -platform offscreen)
 
+# tst_geometry 依赖 GEOS，与 src/core 的 OSM_WB_WITH_GEOS 保持一致开关；
+# 装好 GEOS 后重新配置自动加入。
+if(OSM_WB_WITH_GEOS)
+    qt_add_executable(tst_geometry tst_geometry.cpp)
+    target_link_libraries(tst_geometry PRIVATE osm_core Qt6::Test)
+    add_test(NAME tst_geometry COMMAND tst_geometry)
+endif()
+
+# tst_sqliteprovider 需要 sqlite3 开发文件；测试自己建 SpatiaLite 库。
+# 运行期找不到 mod_spatialite 时用例内部 QSKIP。
+if(OSM_WB_WITH_SQLITE)
+    qt_add_executable(tst_sqliteprovider tst_sqliteprovider.cpp)
+    target_link_libraries(tst_sqliteprovider PRIVATE osm_core Qt6::Test SQLite3::SQLite3)
+    add_test(NAME tst_sqliteprovider COMMAND tst_sqliteprovider)
+endif()
+
 # Windows 下测试进程启动时需要 Qt 的 DLL，找不到就报 0xC0000135（STATUS_DLL_
 # NOT_FOUND）。把本次配置实际找到的 Qt bin 目录注入每个测试进程的 PATH，
 # 这样无论用哪种生成器/IDE，直接 `ctest --preset ...` 都能跑，不必先手动进
 # MSVC 环境或调用 scripts\env.bat。
 if(WIN32)
     get_property(_osm_all_tests DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" PROPERTY TESTS)
+
+    # 顺序即 DLL 解析优先级：Qt → GEOS → SQLite → SpatiaLite → PostgreSQL。
+    # GEOS 放在 SpatiaLite 目录之前，让 mod_spatialite 复用项目已加载的
+    # geos_c.dll；sqlite3.dll 优先取 OSM_SQLITE_ROOT\bin（与头文件同源）。
+    set(_osm_path "$<TARGET_FILE_DIR:Qt6::Core>")
+    if(OSM_WB_WITH_GEOS)
+        string(APPEND _osm_path ";$<TARGET_FILE_DIR:GEOS::geos_c>")
+    endif()
+    if(OSM_WB_WITH_SQLITE AND DEFINED ENV{OSM_SQLITE_ROOT})
+        file(TO_CMAKE_PATH "$ENV{OSM_SQLITE_ROOT}" _osm_sqlite_root)
+        string(APPEND _osm_path ";${_osm_sqlite_root}/bin")
+    endif()
+    if(DEFINED ENV{OSM_SPATIALITE_ROOT})
+        file(TO_CMAKE_PATH "$ENV{OSM_SPATIALITE_ROOT}" _osm_spatialite_root)
+        string(APPEND _osm_path ";${_osm_spatialite_root}")
+    endif()
+    if(DEFINED ENV{OSM_PG_ROOT})
+        file(TO_CMAKE_PATH "$ENV{OSM_PG_ROOT}" _osm_pg_root)
+        string(APPEND _osm_path ";${_osm_pg_root}/bin")
+    endif()
+    string(APPEND _osm_path ";$ENV{PATH}")
+
+    # ENVIRONMENT 属性是列表；把 PATH 内部的 ';' 转义，避免被拆成多个条目。
+    string(REPLACE ";" "\\;" _osm_path_escaped "${_osm_path}")
     set_tests_properties(${_osm_all_tests} PROPERTIES
-        ENVIRONMENT "PATH=$<TARGET_FILE_DIR:Qt6::Core>\;$ENV{PATH}")
+        ENVIRONMENT "PATH=${_osm_path_escaped}")
 endif()

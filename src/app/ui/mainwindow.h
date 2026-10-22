@@ -19,7 +19,7 @@
 #include <QHash>
 #include <QMainWindow>
 #include <QStringList>
-#include "model/osmdata.h"
+#include "data/osm/osmdata.h"
 
 #include <functional>
 

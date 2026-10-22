@@ -1,7 +1,7 @@
-#include "qa/attributecheck.h"
+#include "algo/qa/attributecheck.h"
 #include "attributeworker.h"
 #include "io/datacache.h"
-#include "io/osmbinarywriter.h"
+#include "io/format/osmbinarywriter.h"
 #include "ui/docks/attributedock.h"
 #include <QFile>
 #include <QLabel>

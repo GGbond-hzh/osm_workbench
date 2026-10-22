@@ -11,8 +11,8 @@
 
 #include "exportworker.h"
 
-#include "io/osmbinaryreader.h"
-#include "model/osmdata.h"
+#include "io/format/osmbinaryreader.h"
+#include "data/osm/osmdata.h"
 
 #include <QJsonDocument>
 #include <QJsonObject>

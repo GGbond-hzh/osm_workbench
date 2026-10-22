@@ -1,0 +1,72 @@
+// ============================================================================
+// core/io/provider/DataProviderRegistry.h —— Provider 工厂注册表
+//
+// 职责：按 DataSourceURI 的 scheme（providerKey）分发到具体 Provider 的
+//       创建函数。全局实例 instance() 惰性注册内置项；也可构造空表用于
+//       测试或嵌入自定义 Provider。
+// 用法：
+//   QString error;
+//   auto provider = DataProviderRegistry::instance().createProvider(
+//       QStringLiteral("memory:?crs=EPSG:4326&field=name:String"), &error);
+// 语义：
+//   - key 大小写不敏感，统一转小写；
+//   - 重复注册覆盖旧工厂（应用可替换内置实现），空 key/空工厂直接拒绝；
+//   - 创建失败返回 nullptr，原因写入 error（工厂未写时给通用说明）。
+// 线程安全：注册只在启动阶段单线程进行；注册完成后的 createProvider 只读，
+//       可并发调用（工厂本身需线程安全，内置工厂只在调用线程建对象）。
+// ============================================================================
+
+#pragma once
+
+#include "DataSourceURI.h"
+
+#include <QtCore/qhash.h>
+#include <QtCore/qstring.h>
+#include <QtCore/qstringlist.h>
+
+#include <functional>
+#include <memory>
+
+namespace core {
+
+class DataProvider;
+
+class DataProviderRegistry
+{
+public:
+    /** 工厂：解析 URI（Provider 自定义参数）并创建实例。失败返回 nullptr。 */
+    using Factory = std::function<std::unique_ptr<DataProvider>(const DataSourceURI &,
+                                                                QString *error)>;
+
+    /** 空注册表（测试用）；内置 Provider 由 registerBuiltinProviders() 加入。 */
+    DataProviderRegistry() = default;
+
+    /** 全局实例：首次访问时注册内置 Provider。 */
+    static DataProviderRegistry &instance();
+
+    /** 注册/覆盖 key 对应的工厂；key 为空或 factory 为空返回 false。 */
+    bool registerProvider(const QString &key, Factory factory);
+    /** 移除注册；不存在返回 false。 */
+    bool unregisterProvider(const QString &key);
+
+    /** 是否为已注册的 providerKey（大小写不敏感）。 */
+    bool contains(const QString &key) const;
+    /** 已注册的 key 列表（小写、升序）。 */
+    QStringList providerKeys() const;
+
+    /** 按 uri.providerKey() 创建；scheme 缺失/未知/工厂失败均返回 nullptr。 */
+    std::unique_ptr<DataProvider> createProvider(const DataSourceURI &uri,
+                                                 QString *error = nullptr) const;
+    /** 便捷重载：先解析字符串再创建。 */
+    std::unique_ptr<DataProvider> createProvider(const QString &uri,
+                                                 QString *error = nullptr) const;
+
+    /** 注册内置 Provider（重复调用会覆盖）：memory、postgresql/postgres，
+     *  编译了 SQLite 支持时还有 sqlite。 */
+    void registerBuiltinProviders();
+
+private:
+    QHash<QString, Factory> mFactories;
+};
+
+} // namespace core

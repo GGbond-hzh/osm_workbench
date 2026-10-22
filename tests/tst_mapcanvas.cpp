@@ -1,6 +1,6 @@
 #include "mapscene.h"
 #include "mapscale.h"
-#include "stats/osmstats.h"
+#include "algo/stats/osmstats.h"
 #include "parseworker.h"
 #include "ui/widgets/mapcanvaswidget.h"
 #include "ui/thememanager.h"

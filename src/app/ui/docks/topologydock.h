@@ -18,7 +18,7 @@
 
 #pragma once
 
-#include "qa/topologycheck.h"
+#include "algo/qa/topologycheck.h"
 
 #include <QDockWidget>
 

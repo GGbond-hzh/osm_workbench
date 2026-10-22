@@ -1,5 +1,5 @@
-#include "parser/osmparser.h"
-#include "model/osmdata.h"
+#include "io/parser/osmparser.h"
+#include "data/osm/osmdata.h"
 #include <QBuffer>
 #include <QtTest>
 

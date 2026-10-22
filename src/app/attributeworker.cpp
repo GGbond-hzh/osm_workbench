@@ -1,7 +1,7 @@
 #include "attributeworker.h"
 #include "io/datacache.h"
-#include "io/osmbinaryreader.h"
-#include "parser/osmparser.h"
+#include "io/format/osmbinaryreader.h"
+#include "io/parser/osmparser.h"
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>

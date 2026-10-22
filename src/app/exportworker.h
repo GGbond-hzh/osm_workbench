@@ -16,7 +16,7 @@
 #include <QStringList>
 
 #include <atomic>
-#include "model/osmdata.h"
+#include "data/osm/osmdata.h"
 #include <memory>
 
 // 导出工作对象：在后台线程全量解析源文件，并导出为 .osmx 或 .json。

@@ -1,6 +1,6 @@
 #pragma once
-#include "qa/topologycheck.h"
-#include "qa/attributecheck.h"
+#include "algo/qa/topologycheck.h"
+#include "algo/qa/attributecheck.h"
 #include <QObject>
 #include <memory>
 

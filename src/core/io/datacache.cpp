@@ -1,6 +1,6 @@
 #include "datacache.h"
-#include "io/osmbinaryreader.h"
-#include "parser/osmparser.h"
+#include "io/format/osmbinaryreader.h"
+#include "io/parser/osmparser.h"
 #include <QDateTime>
 #include <QFile>
 #include <QFileInfo>

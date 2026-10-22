@@ -1,7 +1,7 @@
 #pragma once
 #include <QDockWidget>
 #include <QPointF>
-#include "model/element.h"
+#include "data/osm/element.h"
 class AppController;
 class QLabel; class QComboBox; class QLineEdit; class QDoubleSpinBox;
 class QPlainTextEdit; class QTableWidget; class QPushButton; class QStackedWidget;

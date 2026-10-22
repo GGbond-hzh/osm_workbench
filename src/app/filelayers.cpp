@@ -1,5 +1,5 @@
 #include "appcontroller.h"
-#include "stats/osmstats.h"
+#include "algo/stats/osmstats.h"
 #include "io/datacache.h"
 #include "tagcountmodel.h"
 #include <QDir>

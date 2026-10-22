@@ -1,5 +1,5 @@
 #pragma once
-#include "qa/attributecheck.h"
+#include "algo/qa/attributecheck.h"
 #include <QDockWidget>
 #include <memory>
 class QLabel;

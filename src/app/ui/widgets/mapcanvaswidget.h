@@ -6,7 +6,7 @@
 
 #pragma once
 
-#include "model/osmdata.h"
+#include "data/osm/osmdata.h"
 #include "mapscene.h"
 #include "maprenderer.h"
 

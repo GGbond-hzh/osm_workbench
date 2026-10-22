@@ -1,8 +1,8 @@
 #pragma once
 
 #include "mapscene.h"
-#include "qa/topologycheck.h"
-#include "qa/attributecheck.h"
+#include "algo/qa/topologycheck.h"
+#include "algo/qa/attributecheck.h"
 
 namespace app {
 // One file owns its geometry/statistics/report. OSM IDs are local to this file;

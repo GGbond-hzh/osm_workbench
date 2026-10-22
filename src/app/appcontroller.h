@@ -14,11 +14,11 @@
 
 #pragma once
 
-#include "model/osmdata.h"
+#include "data/osm/osmdata.h"
+#include "algo/qa/topologycheck.h"
 #include "mapscene.h"
 #include "filelayer.h"
 #include "editmodel.h"
-#include "qa/topologycheck.h"
 
 #include <QAbstractItemModel>
 #include <QObject>

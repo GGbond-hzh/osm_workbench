@@ -4,7 +4,7 @@
 #include <QPushButton>
 #include <QTableWidget>
 #include "maprenderer.h"
-#include "io/osmbinaryreader.h"
+#include "io/format/osmbinaryreader.h"
 #include "ui/docks/layersdock.h"
 #include "ui/widgets/mapcanvaswidget.h"
 #include <QDir>

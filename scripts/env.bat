@@ -55,5 +55,21 @@ if errorlevel 1 (
 REM 编译时要 qmake 的路径，运行时还要 Qt6Cored.dll 等 —— 都在 bin 里
 set "PATH=%OSM_QT_ROOT%\bin;%PATH%"
 
+REM GEOS 的 DLL（自编译 build 树在 bin\Release，安装布局在 bin）。OSM_GEOS_ROOT
+REM 未设置（未启用几何模块/静态链接）时跳过；目录找不到也不报错。
+if defined OSM_GEOS_ROOT (
+    if exist "%OSM_GEOS_ROOT%\bin\Release\geos_c.dll" (
+        set "PATH=%OSM_GEOS_ROOT%\bin\Release;%PATH%"
+    ) else if exist "%OSM_GEOS_ROOT%\bin\geos_c.dll" (
+        set "PATH=%OSM_GEOS_ROOT%\bin;%PATH%"
+    )
+)
+
+REM SQLite / SpatiaLite / PostgreSQL Provider 的运行时 DLL 目录（未设置则跳过）。
+REM 追加到 PATH 末尾：前面已放入 Qt 与 GEOS，SpatiaLite 会复用项目的 geos_c.dll。
+if defined OSM_SQLITE_ROOT if exist "%OSM_SQLITE_ROOT%\bin" set "PATH=%PATH%;%OSM_SQLITE_ROOT%\bin"
+if defined OSM_SPATIALITE_ROOT set "PATH=%PATH%;%OSM_SPATIALITE_ROOT%"
+if defined OSM_PG_ROOT if exist "%OSM_PG_ROOT%\bin" set "PATH=%PATH%;%OSM_PG_ROOT%\bin"
+
 set "OSM_WB_ENV_READY=1"
 exit /b 0

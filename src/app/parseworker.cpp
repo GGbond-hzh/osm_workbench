@@ -4,10 +4,10 @@
 // ============================================================================
 
 #include "parseworker.h"
-#include "io/osmbinaryreader.h"
+#include "io/format/osmbinaryreader.h"
 #include "io/datacache.h"
-#include "model/osmdata.h"
-#include "parser/osmparser.h"
+#include "data/osm/osmdata.h"
+#include "io/parser/osmparser.h"
 
 #include <QElapsedTimer>
 #include <QFile>
