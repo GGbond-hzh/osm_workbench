@@ -560,6 +560,9 @@ public:
     }
 
 private:
+    // 目录浏览优先以 SQLITE_OPEN_READONLY 打开；若只读打开失败（例如热日志恢复
+    // 需要写权限），或只读连接下 SpatiaLite 扩展加载失败，则回退到
+    // SQLITE_OPEN_READWRITE。目录查询仍只执行 SELECT/PRAGMA，不修改数据库内容。
     bool open(QString *error)
     {
         QString readOnlyError;
