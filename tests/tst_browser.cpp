@@ -1,11 +1,29 @@
 #include "browser/browsersettings.h"
+#include "ui/docks/browserdock.h"
 #include "ui/dialogs/postgresconnectiondialog.h"
 
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QLineEdit>
 #include <QSpinBox>
 #include <QTemporaryDir>
+#include <QTreeWidget>
 #include <QtTest>
+
+namespace {
+
+QTreeWidgetItem *findTopLevelItem(QTreeWidget *tree, const QString &text)
+{
+    for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+        QTreeWidgetItem *item = tree->topLevelItem(i);
+        if (item->text(0) == text)
+            return item;
+    }
+    return nullptr;
+}
+
+} // namespace
 
 using namespace app;
 
@@ -20,6 +38,10 @@ private slots:
     void dialogValidationAndAutoName();
     void dialogDuplicateNameRejected();
     void dialogEditKeepsId();
+    void rootsAndObjectNames();
+    void postgresRootShowsSavedConnections();
+    void addSqliteDatabaseAddsOnce();
+    void addSqliteDatabaseRejectsMissingFile();
 
 private:
     QTemporaryDir mTempDir;
@@ -155,6 +177,81 @@ void TestBrowser::dialogEditKeepsId()
 
     dialog.accept();
     QCOMPARE(dialog.profile().id, QStringLiteral("edit-id"));
+}
+
+void TestBrowser::rootsAndObjectNames()
+{
+    BrowserDock dock(nullptr, mIni);
+    QCOMPARE(dock.objectName(), QStringLiteral("BrowserDock"));
+    QCOMPARE(dock.allowedAreas(), Qt::AllDockWidgetAreas);
+    QVERIFY(dock.minimumWidth() >= 200);
+
+    auto *tree = dock.findChild<QTreeWidget *>(QStringLiteral("BrowserTree"));
+    QVERIFY(tree);
+    QVERIFY(tree->isHeaderHidden());
+    QVERIFY(findTopLevelItem(tree, QStringLiteral("PostgreSQL")));
+    QVERIFY(findTopLevelItem(tree, QStringLiteral("SQLite")));
+}
+
+void TestBrowser::postgresRootShowsSavedConnections()
+{
+    BrowserSettings settings(mIni);
+    PostgresConnectionProfile profile;
+    profile.id = QStringLiteral("profile-1");
+    profile.name = QStringLiteral("Profile A");
+    profile.host = QStringLiteral("db.example");
+    profile.port = 5432;
+    profile.database = QStringLiteral("gis");
+    profile.userName = QStringLiteral("alice");
+    QVERIFY(settings.savePostgresProfile(profile));
+
+    BrowserDock dock(nullptr, mIni);
+    auto *tree = dock.findChild<QTreeWidget *>(QStringLiteral("BrowserTree"));
+    QVERIFY(tree);
+    QTreeWidgetItem *root = findTopLevelItem(tree, QStringLiteral("PostgreSQL"));
+    QVERIFY(root);
+    QCOMPARE(root->childCount(), 1);
+    QTreeWidgetItem *connection = root->child(0);
+    QCOMPARE(connection->text(0), QStringLiteral("Profile A"));
+    QCOMPARE(connection->toolTip(0), QStringLiteral("alice@db.example:5432/gis"));
+    QVERIFY(!connection->isExpanded());
+}
+
+void TestBrowser::addSqliteDatabaseAddsOnce()
+{
+    const QString path = mTempDir.filePath(QStringLiteral("browse.sqlite"));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(QByteArrayLiteral("SQLite format 3\0"));
+    file.close();
+
+    BrowserDock dock(nullptr, mIni);
+    auto *tree = dock.findChild<QTreeWidget *>(QStringLiteral("BrowserTree"));
+    QVERIFY(tree);
+    QTreeWidgetItem *root = findTopLevelItem(tree, QStringLiteral("SQLite"));
+    QVERIFY(root);
+
+    dock.addSqliteDatabase(path);
+    QCOMPARE(root->childCount(), 1);
+    QCOMPARE(root->child(0)->text(0),
+             QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
+
+    BrowserSettings stored(mIni);
+    QCOMPARE(stored.recentSqlitePaths().size(), 1);
+    QCOMPARE(stored.recentSqlitePaths().first(),
+             QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
+
+    dock.addSqliteDatabase(path);
+    QCOMPARE(root->childCount(), 1);
+}
+
+void TestBrowser::addSqliteDatabaseRejectsMissingFile()
+{
+    BrowserDock dock(nullptr, mIni);
+    QSignalSpy spy(&dock, &BrowserDock::errorOccurred);
+    dock.addSqliteDatabase(mTempDir.filePath(QStringLiteral("missing.sqlite")));
+    QCOMPARE(spy.count(), 1);
+    QVERIFY(spy.first().at(0).toString().contains(QStringLiteral("不存在")));
 }
 
 QTEST_MAIN(TestBrowser)

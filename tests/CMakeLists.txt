@@ -105,9 +105,17 @@ add_test(NAME tst_attributes COMMAND tst_attributes -platform offscreen)
 qt_add_executable(tst_browser
     tst_browser.cpp
     ${CMAKE_SOURCE_DIR}/src/app/browser/browsersettings.cpp
-    ${CMAKE_SOURCE_DIR}/src/app/ui/dialogs/postgresconnectiondialog.cpp)
+    ${CMAKE_SOURCE_DIR}/src/app/browser/browserworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/docks/browserdock.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/dialogs/postgresconnectiondialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/icons.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/theme.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/thememanager.cpp)
 target_include_directories(tst_browser PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
 target_link_libraries(tst_browser PRIVATE osm_core Qt6::Test Qt6::Widgets)
+if(WIN32)
+    target_link_libraries(tst_browser PRIVATE psapi dwmapi)
+endif()
 add_test(NAME tst_browser COMMAND tst_browser -platform offscreen)
 
 qt_add_executable(tst_browsersettings
