@@ -116,6 +116,10 @@ if(OSM_WB_WITH_SQLITE)
     qt_add_executable(tst_sqliteprovider tst_sqliteprovider.cpp)
     target_link_libraries(tst_sqliteprovider PRIVATE osm_core Qt6::Test SQLite3::SQLite3)
     add_test(NAME tst_sqliteprovider COMMAND tst_sqliteprovider)
+
+    qt_add_executable(tst_sqlitecatalog tst_sqlitecatalog.cpp)
+    target_link_libraries(tst_sqlitecatalog PRIVATE osm_core Qt6::Test SQLite3::SQLite3)
+    add_test(NAME tst_sqlitecatalog COMMAND tst_sqlitecatalog)
 endif()
 
 qt_add_executable(tst_postgrescatalog tst_postgrescatalog.cpp)

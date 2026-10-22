@@ -60,6 +60,11 @@ void DataProviderRegistry::registerBuiltinProviders()
                      [](const DataSourceURI &uri, QString *error) {
                          return SqliteDataProvider::fromUri(uri, error);
                      });
+    registerCatalogProvider(QStringLiteral("sqlite"),
+                            [](const DataSourceURI &uri, QString *error)
+                                -> std::unique_ptr<DataProviderCatalog> {
+        return SqliteDataProvider::createCatalog(uri, error);
+    });
 #endif
 }
 

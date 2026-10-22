@@ -9,6 +9,7 @@
 
 #include "io/provider/SqliteDataProvider.h"
 
+#include "io/provider/DataProviderCatalog.h"
 #include "io/provider/DataSourceURI.h"
 
 #include <sqlite3.h>
@@ -286,6 +287,318 @@ bool columnIsUnique(sqlite3 *db, const QString &table, const QString &column, bo
     return true;
 }
 
+bool openSqliteDatabase(const QString &path, int flags, sqlite3 **out, QString *error)
+{
+    if (out)
+        *out = nullptr;
+    if (path.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("URI 缺少数据库文件路径");
+        return false;
+    }
+    if (!QFileInfo::exists(path)) {
+        if (error)
+            *error = QStringLiteral("数据库文件不存在: %1").arg(QDir::toNativeSeparators(path));
+        return false;
+    }
+
+    sqlite3 *db = nullptr;
+    const int rc = sqlite3_open_v2(path.toUtf8().constData(), &db, flags, nullptr);
+    if (rc != SQLITE_OK) {
+        if (error) {
+            *error = QStringLiteral("无法打开数据库 %1: %2")
+                         .arg(QDir::toNativeSeparators(path),
+                              db ? QString::fromUtf8(sqlite3_errmsg(db))
+                                 : QStringLiteral("未知错误"));
+        }
+        if (db)
+            sqlite3_close_v2(db);
+        return false;
+    }
+    sqlite3_busy_timeout(db, 5000);
+    if (out)
+        *out = db;
+    return true;
+}
+
+bool loadSpatialiteExtension(sqlite3 *db, const DataSourceURI &uri, QString *error)
+{
+    if (!db) {
+        if (error)
+            *error = QStringLiteral("数据库未打开，无法加载 SpatiaLite 扩展");
+        return false;
+    }
+
+    QString location = uri.param(QStringLiteral("spatialite"));
+    if (location.isEmpty())
+        location = qEnvironmentVariable("OSM_SPATIALITE_ROOT");
+
+    if (!location.isEmpty()) {
+        const QFileInfo info(location);
+        if (info.isDir())
+            location = QDir(location).filePath(QStringLiteral("mod_spatialite"));
+    } else {
+        location = QStringLiteral("mod_spatialite");   // 走 PATH
+    }
+
+    sqlite3_enable_load_extension(db, 1);
+    char *rawError = nullptr;
+    const int rc = sqlite3_load_extension(db, location.toUtf8().constData(),
+                                          "sqlite3_modspatialite_init", &rawError);
+    const QString detail = rawError ? QString::fromUtf8(rawError)
+                                    : QString::fromUtf8(sqlite3_errmsg(db));
+    sqlite3_free(rawError);
+    sqlite3_enable_load_extension(db, 0);
+
+    if (rc != SQLITE_OK) {
+        if (error)
+            *error = QStringLiteral("无法加载 SpatiaLite 扩展（%1）: %2").arg(location, detail);
+        return false;
+    }
+
+    if (!execSql(db, QStringLiteral("PRAGMA trusted_schema=ON"), error))
+        return false;
+
+    Statement version;
+    if (!prepareSql(db, QStringLiteral("SELECT spatialite_version()"), version.out(), error))
+        return false;
+    if (sqlite3_step(version.get()) != SQLITE_ROW) {
+        if (error)
+            *error = QStringLiteral("SpatiaLite 扩展已加载但不可用: %1")
+                         .arg(QString::fromUtf8(sqlite3_errmsg(db)));
+        return false;
+    }
+    return true;
+}
+
+struct SqliteColumnInfo
+{
+    QString name;
+    QString type;
+    int pk = 0;
+};
+
+bool readSqliteColumns(sqlite3 *db, const QString &table,
+                       QVector<SqliteColumnInfo> *columns, QString *error)
+{
+    columns->clear();
+    Statement stmt;
+    if (!prepareSql(db, QStringLiteral("PRAGMA table_info(%1)").arg(quoteIdentifier(table)),
+                    stmt.out(), error)) {
+        return false;
+    }
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+        SqliteColumnInfo info;
+        const auto *name = sqlite3_column_text(stmt.get(), 1);
+        const auto *type = sqlite3_column_text(stmt.get(), 2);
+        info.name = name ? QString::fromUtf8(reinterpret_cast<const char *>(name))
+                         : QString();
+        info.type = type ? QString::fromUtf8(reinterpret_cast<const char *>(type))
+                         : QString();
+        info.pk = sqlite3_column_int(stmt.get(), 5);
+        columns->append(info);
+    }
+    if (rc != SQLITE_DONE) {
+        if (error) {
+            *error = sqliteMessage(
+                db, QStringLiteral("读取表 %1 的列信息失败").arg(table));
+        }
+        return false;
+    }
+    return true;
+}
+
+bool determineSqliteKey(sqlite3 *db, const QString &table, QString *key, QString *issue,
+                        QString *error)
+{
+    key->clear();
+    issue->clear();
+
+    QVector<SqliteColumnInfo> columns;
+    if (!readSqliteColumns(db, table, &columns, error))
+        return false;
+
+    const auto isInteger = [](const SqliteColumnInfo &column) {
+        return column.type.toUpper().contains(QLatin1String("INT"));
+    };
+    const auto uniqueOf = [db, &table](const SqliteColumnInfo &column, bool *unique,
+                                       QString *err) {
+        return columnIsUnique(db, table, column.name, unique, err);
+    };
+
+    // 1. 优先 fid（原 Provider 的默认主键名）
+    for (const SqliteColumnInfo &column : std::as_const(columns)) {
+        if (column.name.compare(QLatin1String("fid"), Qt::CaseInsensitive) != 0
+            || !isInteger(column)) {
+            continue;
+        }
+        bool unique = false;
+        if (!uniqueOf(column, &unique, error))
+            return false;
+        if (column.pk > 0 || unique) {
+            *key = column.name;
+            return true;
+        }
+    }
+
+    // 2. 单列整数主键
+    int primaryCount = 0;
+    const SqliteColumnInfo *primaryColumn = nullptr;
+    for (const SqliteColumnInfo &column : std::as_const(columns)) {
+        if (column.pk > 0) {
+            ++primaryCount;
+            primaryColumn = &column;
+        }
+    }
+    if (primaryCount == 1 && primaryColumn && isInteger(*primaryColumn)) {
+        *key = primaryColumn->name;
+        return true;
+    }
+
+    // 3. 第一个单列整数唯一索引
+    for (const SqliteColumnInfo &column : std::as_const(columns)) {
+        if (!isInteger(column))
+            continue;
+        bool unique = false;
+        if (!uniqueOf(column, &unique, error))
+            return false;
+        if (unique) {
+            *key = column.name;
+            return true;
+        }
+    }
+
+    *issue = QStringLiteral("缺少整数主键或单列整数唯一索引");
+    return true;
+}
+
+class SqliteCatalog final : public DataProviderCatalog
+{
+public:
+    explicit SqliteCatalog(const DataSourceURI &uri)
+        : mUri(uri)
+        , mPath(uri.path())
+    {
+    }
+
+    ~SqliteCatalog() override
+    {
+        close();
+    }
+
+    bool listLayers(QVector<DataProviderLayerInfo> *layers, QString *error) override
+    {
+        if (!layers || !error)
+            return false;
+        layers->clear();
+        error->clear();
+
+        if (!mDb && !open(error))
+            return false;
+
+        {
+            Statement stmt;
+            if (!prepareSql(mDb,
+                            QStringLiteral("SELECT 1 FROM sqlite_master "
+                                           "WHERE name = 'geometry_columns' COLLATE NOCASE LIMIT 1"),
+                            stmt.out(), error)) {
+                return false;
+            }
+            if (sqlite3_step(stmt.get()) != SQLITE_ROW) {
+                *error = QStringLiteral("不是 SpatiaLite 空间数据库（缺少 geometry_columns）");
+                return false;
+            }
+        }
+
+        QVector<DataProviderLayerInfo> result;
+        QHash<QString, QString> keyCache;
+        QHash<QString, QString> issueCache;
+        {
+            Statement stmt;
+            const QString sql = QStringLiteral(
+                "SELECT g.f_table_name, g.f_geometry_column, g.geometry_type, g.srid "
+                "FROM geometry_columns g "
+                "JOIN sqlite_master m "
+                "  ON m.name = g.f_table_name COLLATE NOCASE AND m.type = 'table' "
+                "ORDER BY g.f_table_name COLLATE NOCASE, g.f_geometry_column COLLATE NOCASE");
+            if (!prepareSql(mDb, sql, stmt.out(), error))
+                return false;
+
+            int rc = SQLITE_OK;
+            while ((rc = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+                DataProviderLayerInfo info;
+                info.name = QString::fromUtf8(
+                    reinterpret_cast<const char *>(sqlite3_column_text(stmt.get(), 0)));
+                info.geometryColumn = QString::fromUtf8(
+                    reinterpret_cast<const char *>(sqlite3_column_text(stmt.get(), 1)));
+                info.wkbType = wkbTypeFromSqliteValue(stmt.get(), 2);
+                const int srid = sqlite3_column_int(stmt.get(), 3);
+                if (srid > 0)
+                    info.crs = CoordinateReferenceSystem::fromEpsgCode(srid);
+
+                if (!keyCache.contains(info.name)) {
+                    QString key;
+                    QString issue;
+                    if (!determineSqliteKey(mDb, info.name, &key, &issue, error))
+                        return false;
+                    keyCache.insert(info.name, key);
+                    issueCache.insert(info.name, issue);
+                }
+                info.keyColumn = keyCache.value(info.name);
+                info.issue = issueCache.value(info.name);
+                result.append(info);
+            }
+            if (rc != SQLITE_DONE) {
+                *error = sqliteMessage(mDb, QStringLiteral("读取 geometry_columns 失败"));
+                return false;
+            }
+        }
+
+        *layers = std::move(result);
+        return true;
+    }
+
+private:
+    bool open(QString *error)
+    {
+        QString readOnlyError;
+        if (openSqliteDatabase(mPath, SQLITE_OPEN_READONLY, &mDb, &readOnlyError)
+            && loadSpatialiteExtension(mDb, mUri, &readOnlyError)) {
+            return true;
+        }
+        if (mDb) {
+            sqlite3_close_v2(mDb);
+            mDb = nullptr;
+        }
+
+        QString readWriteError;
+        if (!openSqliteDatabase(mPath, SQLITE_OPEN_READWRITE, &mDb, &readWriteError)) {
+            if (error) {
+                *error = readOnlyError.isEmpty() ? readWriteError : readOnlyError;
+            }
+            return false;
+        }
+        if (!loadSpatialiteExtension(mDb, mUri, error)) {
+            close();
+            return false;
+        }
+        return true;
+    }
+
+    void close()
+    {
+        if (mDb) {
+            sqlite3_close_v2(mDb);
+            mDb = nullptr;
+        }
+    }
+
+    DataSourceURI mUri;
+    QString mPath;
+    sqlite3 *mDb = nullptr;
+};
+
 } // namespace
 
 // ============================================================================
@@ -493,6 +806,19 @@ SqliteDataProvider::~SqliteDataProvider()
     close();
 }
 
+std::unique_ptr<DataProviderCatalog> SqliteDataProvider::createCatalog(
+    const DataSourceURI &uri, QString *error)
+{
+    if (error)
+        error->clear();
+    if (uri.path().isEmpty()) {
+        if (error)
+            *error = QStringLiteral("URI 缺少数据库文件路径");
+        return nullptr;
+    }
+    return std::unique_ptr<DataProviderCatalog>(new SqliteCatalog(uri));
+}
+
 std::unique_ptr<DataProvider> SqliteDataProvider::fromUri(const DataSourceURI &uri,
                                                           QString *error)
 {
@@ -510,79 +836,12 @@ std::unique_ptr<DataProvider> SqliteDataProvider::fromUri(const DataSourceURI &u
 bool SqliteDataProvider::openDatabase(const DataSourceURI &uri, QString *error)
 {
     mPath = uri.path();
-    if (mPath.isEmpty()) {
-        if (error)
-            *error = QStringLiteral("URI 缺少数据库文件路径");
-        return false;
-    }
-    if (!QFileInfo::exists(mPath)) {
-        if (error)
-            *error = QStringLiteral("数据库文件不存在: %1").arg(QDir::toNativeSeparators(mPath));
-        return false;
-    }
-
-    const int rc = sqlite3_open_v2(mPath.toUtf8().constData(), &mDb,
-                                   SQLITE_OPEN_READWRITE, nullptr);
-    if (rc != SQLITE_OK) {
-        if (error) {
-            *error = QStringLiteral("无法打开数据库 %1: %2")
-                         .arg(QDir::toNativeSeparators(mPath),
-                              mDb ? QString::fromUtf8(sqlite3_errmsg(mDb))
-                                  : QStringLiteral("未知错误"));
-        }
-        if (mDb) {
-            sqlite3_close_v2(mDb);
-            mDb = nullptr;
-        }
-        return false;
-    }
-
-    sqlite3_busy_timeout(mDb, 5000);
-    return true;
+    return openSqliteDatabase(mPath, SQLITE_OPEN_READWRITE, &mDb, error);
 }
 
 bool SqliteDataProvider::loadSpatialite(const DataSourceURI &uri, QString *error)
 {
-    QString location = uri.param(QStringLiteral("spatialite"));
-    if (location.isEmpty())
-        location = qEnvironmentVariable("OSM_SPATIALITE_ROOT");
-
-    if (!location.isEmpty()) {
-        const QFileInfo info(location);
-        if (info.isDir())
-            location = QDir(location).filePath(QStringLiteral("mod_spatialite"));
-    } else {
-        location = QStringLiteral("mod_spatialite");   // 走 PATH
-    }
-
-    sqlite3_enable_load_extension(mDb, 1);
-    char *rawError = nullptr;
-    const int rc = sqlite3_load_extension(mDb, location.toUtf8().constData(),
-                                          "sqlite3_modspatialite_init", &rawError);
-    const QString detail = rawError ? QString::fromUtf8(rawError)
-                                    : QString::fromUtf8(sqlite3_errmsg(mDb));
-    sqlite3_free(rawError);
-    sqlite3_enable_load_extension(mDb, 0);
-
-    if (rc != SQLITE_OK) {
-        if (error)
-            *error = QStringLiteral("无法加载 SpatiaLite 扩展（%1）: %2").arg(location, detail);
-        return false;
-    }
-
-    if (!execSql(mDb, QStringLiteral("PRAGMA trusted_schema=ON"), error))
-        return false;
-
-    Statement version;
-    if (!prepareSql(mDb, QStringLiteral("SELECT spatialite_version()"), version.out(), error))
-        return false;
-    if (sqlite3_step(version.get()) != SQLITE_ROW) {
-        if (error)
-            *error = QStringLiteral("SpatiaLite 扩展已加载但不可用: %1")
-                         .arg(QString::fromUtf8(sqlite3_errmsg(mDb)));
-        return false;
-    }
-    return true;
+    return loadSpatialiteExtension(mDb, uri, error);
 }
 
 bool SqliteDataProvider::loadMetadata(const DataSourceURI &uri, QString *error)

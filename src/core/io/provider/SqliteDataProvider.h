@@ -27,6 +27,7 @@ struct sqlite3;
 
 namespace core {
 
+class DataProviderCatalog;
 class DataSourceURI;
 class SqliteFeatureIteratorBackend;
 
@@ -39,6 +40,10 @@ public:
     /** 打开已有数据库并读取元数据；失败返回 nullptr，原因写入 @a error。 */
     static std::unique_ptr<DataProvider> fromUri(const DataSourceURI &uri,
                                                  QString *error);
+
+    /// 只读目录发现工厂：只校验路径，不打开数据库。
+    static std::unique_ptr<DataProviderCatalog> createCatalog(const DataSourceURI &uri,
+                                                               QString *error);
 
     QString name() const override { return QStringLiteral("sqlite"); }
     QString description() const override { return QStringLiteral("SQLite / SpatiaLite 数据源"); }

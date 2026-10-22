@@ -9,6 +9,7 @@
 #include "io/provider/DataSourceURI.h"
 #include "io/provider/DataProviderRegistry.h"
 #include "io/provider/SqliteDataProvider.h"
+#include "support/spatialitefixture.h"
 
 #include <sqlite3.h>
 
@@ -22,52 +23,8 @@ using namespace core;
 
 namespace {
 
-QString spatialiteLocation()
-{
-    QString location = qEnvironmentVariable("OSM_SPATIALITE_ROOT");
-    if (location.isEmpty())
-        return QStringLiteral("mod_spatialite");   // 走 PATH
-    const QFileInfo info(location);
-    if (info.isDir())
-        return QDir(location).filePath(QStringLiteral("mod_spatialite"));
-    return location;
-}
-
-bool execSqlite(sqlite3 *db, const QString &sql, QString *error)
-{
-    char *rawError = nullptr;
-    const int rc = sqlite3_exec(db, sql.toUtf8().constData(), nullptr, nullptr, &rawError);
-    if (rc == SQLITE_OK) {
-        sqlite3_free(rawError);
-        return true;
-    }
-    if (error) {
-        *error = QStringLiteral("%1: %2")
-                     .arg(sql, rawError ? QString::fromUtf8(rawError)
-                                        : QString::fromUtf8(sqlite3_errmsg(db)));
-    }
-    sqlite3_free(rawError);
-    return false;
-}
-
-bool loadSpatialite(sqlite3 *db, QString *error)
-{
-    sqlite3_enable_load_extension(db, 1);
-    char *rawError = nullptr;
-    const QString location = spatialiteLocation();
-    const int rc = sqlite3_load_extension(db, location.toUtf8().constData(),
-                                          "sqlite3_modspatialite_init", &rawError);
-    const QString detail = rawError ? QString::fromUtf8(rawError)
-                                    : QString::fromUtf8(sqlite3_errmsg(db));
-    sqlite3_free(rawError);
-    sqlite3_enable_load_extension(db, 0);
-    if (rc != SQLITE_OK) {
-        if (error)
-            *error = QStringLiteral("加载 %1 失败: %2").arg(location, detail);
-        return false;
-    }
-    return true;
-}
+using test_support::execSqlite;
+using test_support::loadSpatialite;
 
 DataSourceURI makeUri(const QString &path, const QString &layer,
                       const QHash<QString, QString> &params = {})

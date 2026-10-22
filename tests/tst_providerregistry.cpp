@@ -232,6 +232,11 @@ void TestProviderRegistry::catalogBuiltinsIncludePostgres()
     const QStringList keys = registry.catalogProviderKeys();
     QVERIFY(keys.contains(QStringLiteral("postgresql")));
     QVERIFY(keys.contains(QStringLiteral("postgres")));
+#ifdef OSM_WB_HAVE_SQLITE
+    QVERIFY(keys.contains(QStringLiteral("sqlite")));
+#else
+    QVERIFY(!keys.contains(QStringLiteral("sqlite")));
+#endif
     QVERIFY(!keys.contains(QStringLiteral("memory")));
 
     QString error;
