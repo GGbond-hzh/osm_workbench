@@ -30,6 +30,7 @@
 namespace core {
 
 class DataProvider;
+class DataProviderCatalog;
 
 class DataProviderRegistry
 {
@@ -37,6 +38,9 @@ public:
     /** 工厂：解析 URI（Provider 自定义参数）并创建实例。失败返回 nullptr。 */
     using Factory = std::function<std::unique_ptr<DataProvider>(const DataSourceURI &,
                                                                 QString *error)>;
+
+    using CatalogFactory =
+        std::function<std::unique_ptr<DataProviderCatalog>(const DataSourceURI &, QString *error)>;
 
     /** 空注册表（测试用）；内置 Provider 由 registerBuiltinProviders() 加入。 */
     DataProviderRegistry() = default;
@@ -54,6 +58,13 @@ public:
     /** 已注册的 key 列表（小写、升序）。 */
     QStringList providerKeys() const;
 
+    bool registerCatalogProvider(const QString &key, CatalogFactory factory);
+    QStringList catalogProviderKeys() const;
+    std::unique_ptr<DataProviderCatalog> createCatalog(const DataSourceURI &uri,
+                                                       QString *error = nullptr) const;
+    std::unique_ptr<DataProviderCatalog> createCatalog(const QString &uri,
+                                                       QString *error = nullptr) const;
+
     /** 按 uri.providerKey() 创建；scheme 缺失/未知/工厂失败均返回 nullptr。 */
     std::unique_ptr<DataProvider> createProvider(const DataSourceURI &uri,
                                                  QString *error = nullptr) const;
@@ -67,6 +78,7 @@ public:
 
 private:
     QHash<QString, Factory> mFactories;
+    QHash<QString, CatalogFactory> mCatalogFactories;
 };
 
 } // namespace core

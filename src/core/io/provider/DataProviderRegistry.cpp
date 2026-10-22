@@ -6,6 +6,7 @@
 
 #include "io/provider/DataProviderRegistry.h"
 
+#include "io/provider/DataProviderCatalog.h"
 #include "io/provider/MemoryDataProvider.h"
 #include "io/provider/PostgresDataProvider.h"
 
@@ -62,6 +63,53 @@ bool DataProviderRegistry::registerProvider(const QString &key, Factory factory)
         return false;
     mFactories.insert(normalized, std::move(factory));
     return true;
+}
+
+bool DataProviderRegistry::registerCatalogProvider(const QString &key, CatalogFactory factory)
+{
+    const QString normalizedKey = key.trimmed().toLower();
+    if (normalizedKey.isEmpty() || !factory)
+        return false;
+    mCatalogFactories.insert(normalizedKey, std::move(factory));
+    return true;
+}
+
+QStringList DataProviderRegistry::catalogProviderKeys() const
+{
+    QStringList keys = mCatalogFactories.keys();
+    keys.sort();
+    return keys;
+}
+
+std::unique_ptr<DataProviderCatalog> DataProviderRegistry::createCatalog(
+    const DataSourceURI &uri, QString *error) const
+{
+    if (error)
+        error->clear();
+    if (!uri.isValid()) {
+        if (error)
+            *error = QStringLiteral("URI 无效或缺少 scheme");
+        return nullptr;
+    }
+
+    const QString key = uri.providerKey().trimmed().toLower();
+    const auto it = mCatalogFactories.constFind(key);
+    if (it == mCatalogFactories.constEnd()) {
+        if (error)
+            *error = QStringLiteral("未知的数据源类型: %1").arg(key);
+        return nullptr;
+    }
+
+    std::unique_ptr<DataProviderCatalog> catalog = it.value()(uri, error);
+    if (!catalog && error && error->isEmpty())
+        *error = QStringLiteral("无法创建数据源目录: %1").arg(uri.toMaskedString());
+    return catalog;
+}
+
+std::unique_ptr<DataProviderCatalog> DataProviderRegistry::createCatalog(
+    const QString &uri, QString *error) const
+{
+    return createCatalog(DataSourceURI(uri), error);
 }
 
 bool DataProviderRegistry::unregisterProvider(const QString &key)

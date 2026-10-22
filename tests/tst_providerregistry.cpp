@@ -6,10 +6,41 @@
 
 #include "io/provider/DataProviderRegistry.h"
 #include "io/provider/MemoryDataProvider.h"
+#include "io/provider/DataProviderCatalog.h"
+
+#include <utility>
 
 #include <QtTest>
 
 using namespace core;
+
+namespace {
+
+class FakeCatalog final : public core::DataProviderCatalog
+{
+public:
+    explicit FakeCatalog(QString marker)
+        : mMarker(std::move(marker))
+    {
+    }
+
+    bool listLayers(QVector<core::DataProviderLayerInfo> *layers, QString *error) override
+    {
+        if (!layers || !error)
+            return false;
+        layers->clear();
+        error->clear();
+        core::DataProviderLayerInfo info;
+        info.name = mMarker;
+        layers->append(info);
+        return true;
+    }
+
+private:
+    QString mMarker;
+};
+
+} // namespace
 
 class TestProviderRegistry : public QObject
 {
@@ -23,6 +54,9 @@ private slots:
     void registerAndUnregister();
     void rejectInvalidRegistration();
     void overrideBuiltin();
+    void catalogRegisterAndCreate();
+    void catalogUnknownScheme();
+    void catalogRejectInvalidRegistration();
 };
 
 void TestProviderRegistry::builtins()
@@ -131,6 +165,64 @@ void TestProviderRegistry::overrideBuiltin()
         QStringLiteral("memory:?field=name:String"));
     QVERIFY(global);
     QCOMPARE(global->fields().at(0).name(), QStringLiteral("name"));
+}
+
+void TestProviderRegistry::catalogRegisterAndCreate()
+{
+    DataProviderRegistry registry;
+    QVERIFY(registry.registerCatalogProvider(
+        QStringLiteral("fakecat"),
+        [](const DataSourceURI &, QString *) -> std::unique_ptr<DataProviderCatalog> {
+            return std::unique_ptr<DataProviderCatalog>(new FakeCatalog(QStringLiteral("fake-layer")));
+        }));
+
+    QCOMPARE(registry.catalogProviderKeys(), QStringList{ QStringLiteral("fakecat") });
+
+    QString error = QStringLiteral("stale");
+    const std::unique_ptr<DataProviderCatalog> catalog =
+        registry.createCatalog(DataSourceURI(QStringLiteral("fakecat://demo")), &error);
+    QVERIFY2(catalog, qPrintable(error));
+    QVERIFY(error.isEmpty());
+
+    QVector<DataProviderLayerInfo> layers;
+    QVERIFY(catalog->listLayers(&layers, &error));
+    QCOMPARE(layers.size(), 1);
+    QCOMPARE(layers.first().name, QStringLiteral("fake-layer"));
+}
+
+void TestProviderRegistry::catalogUnknownScheme()
+{
+    DataProviderRegistry registry;
+    QVERIFY(registry.registerCatalogProvider(
+        QStringLiteral("known"),
+        [](const DataSourceURI &, QString *) -> std::unique_ptr<DataProviderCatalog> {
+            return std::unique_ptr<DataProviderCatalog>(new FakeCatalog(QStringLiteral("known")));
+        }));
+
+    QString error;
+    QVERIFY(!registry.createCatalog(DataSourceURI(QStringLiteral("unknown://demo")), &error));
+    QCOMPARE(error, QStringLiteral("未知的数据源类型: unknown"));
+}
+
+void TestProviderRegistry::catalogRejectInvalidRegistration()
+{
+    DataProviderRegistry registry;
+    QVERIFY(!registry.registerCatalogProvider(QString(), DataProviderRegistry::CatalogFactory()));
+    QVERIFY(!registry.registerCatalogProvider(
+        QStringLiteral("nil"), DataProviderRegistry::CatalogFactory()));
+    QVERIFY(registry.catalogProviderKeys().isEmpty());
+
+    QVERIFY(registry.registerCatalogProvider(
+        QStringLiteral("nil"),
+        [](const DataSourceURI &, QString *) -> std::unique_ptr<DataProviderCatalog> {
+            return nullptr;
+        }));
+
+    QString error;
+    QVERIFY(!registry.createCatalog(
+        DataSourceURI(QStringLiteral("nil://user:secret@localhost:5432/db")), &error));
+    QVERIFY(error.startsWith(QStringLiteral("无法创建数据源目录: ")));
+    QVERIFY(!error.contains(QStringLiteral("secret")));
 }
 
 QTEST_MAIN(TestProviderRegistry)
