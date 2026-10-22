@@ -102,6 +102,13 @@ target_include_directories(tst_attributes PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
 target_link_libraries(tst_attributes PRIVATE osm_core Qt6::Test Qt6::Widgets)
 add_test(NAME tst_attributes COMMAND tst_attributes -platform offscreen)
 
+qt_add_executable(tst_browsersettings
+    tst_browsersettings.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/browser/browsersettings.cpp)
+target_include_directories(tst_browsersettings PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_browsersettings PRIVATE Qt6::Test)
+add_test(NAME tst_browsersettings COMMAND tst_browsersettings)
+
 # tst_geometry 依赖 GEOS，与 src/core 的 OSM_WB_WITH_GEOS 保持一致开关；
 # 装好 GEOS 后重新配置自动加入。
 if(OSM_WB_WITH_GEOS)
