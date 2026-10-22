@@ -13,7 +13,7 @@
 - 所有新增代码使用 C++17；命名空间 `core::` / `app::`；成员变量 `m` 前缀。
 - 仓库中不得出现机器相关的绝对路径；构建依赖继续使用 `OSM_QT_ROOT`、`OSM_GEOS_ROOT`、`OSM_SPATIALITE_ROOT`、`OSM_PG_ROOT` 等环境变量。
 - 密码遵守以下规则：不写入 QSettings、不写日志、不出现在错误文本中；需要记录 URI 时只能用 `DataSourceURI::toMaskedString()`。
-- 移除连接配置不得删除数据库；SQLite 目录浏览不得写数据库文件（只读打开优先；仅在加载 SpatiaLite 扩展失败时回退读写打开，仍只执行 SELECT/PRAGMA）。
+- 移除连接配置不得删除数据库；SQLite 目录查询只执行 SELECT/PRAGMA，不修改数据（优先只读打开；只读打开失败或 SpatiaLite 扩展加载失败时回退读写打开）。数据库的编辑/检测/校正由 Provider 写 API 承担。
 - 不实现 XML 连接导入/导出；不实现密码持久化；不改动用户已有的 PostgreSQL 对象；PostgreSQL 测试使用临时 schema 并在测试结束删除。
 - 现有 22 个测试目标必须保持通过；新增测试目标在 `tests/CMakeLists.txt` 的 Windows PATH 注入块之前注册。
 - `.bat` 文件保持 GBK + CRLF，任何任务都不得改写 `scripts/*.bat`。

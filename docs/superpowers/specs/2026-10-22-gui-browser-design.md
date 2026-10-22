@@ -15,6 +15,8 @@
 
 第一版定位是**数据源发现与结构浏览**，不把表加载到地图，也不提供属性表预览。数据库方言、连接与元数据查询全部留在 `core` 的 Provider 层，GUI 只消费统一的 Catalog 接口。
 
+Browser 只负责发现与浏览；数据库本身保持可写。数据的编辑、检测与校正由 Provider 的写 API 与后续编辑工具承担，本面板不限制这些能力。
+
 ### 1.1 本轮交付
 
 - `core::DataProviderCatalog` 接口与 `DataProviderLayerInfo` 元数据类型。
@@ -196,8 +198,8 @@ std::unique_ptr<DataProviderCatalog> createCatalog(const QString &uri,
 实现为 `SqliteDataProvider.cpp` 内的文件局部类 `SqliteCatalog`。
 
 - 与 Provider 共享文件局部的 SQLite 打开与 SpatiaLite 加载辅助函数；加载前设置 `PRAGMA trusted_schema=ON`。
-- 优先以 `SQLITE_OPEN_READONLY` 打开，确保浏览绝不修改数据库文件。
-  - 若只读连接下 SpatiaLite 初始化失败，回退到 `SQLITE_OPEN_READWRITE`，仍只执行 SELECT；回退原因写在代码注释中，不向用户暴露为错误。
+- 优先以 `SQLITE_OPEN_READONLY` 打开，降低浏览期间误写风险。
+  - 若只读打开失败（例如热日志恢复需要写权限），或只读连接下 SpatiaLite 初始化失败，回退到 `SQLITE_OPEN_READWRITE`；回退后仍只执行 SELECT/PRAGMA。回退原因写在代码注释中，不向用户暴露为错误。
   - 文件不存在/无权限/不是 SpatiaLite 库时返回明确中文错误。
 - `listLayers()`：
   1. 查询 `geometry_columns` 的 `f_table_name / f_geometry_column / geometry_type / srid`。
@@ -205,7 +207,7 @@ std::unique_ptr<DataProviderCatalog> createCatalog(const QString &uri,
   3. 每个（表，几何列）一项，按表名、几何列排序。
   4. 逐表用 `PRAGMA table_info` + `PRAGMA index_list/index_info` 识别 key：优先列名 `fid`；否则第一个单列整数主键；再否则单列整数唯一索引。找不到时 `keyColumn` 为空、`issue = "缺少整数主键或单列整数唯一索引"`。
   5. `srid` 映射规则同 PostgreSQL。
-- 不调用任何写操作；不创建空间元数据表。
+- 目录查询不调用任何写语句；不创建空间元数据表。数据库的写能力由 Provider 的编辑 API 承担。
 
 ### 5.6 URI 构造与安全
 
