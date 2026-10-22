@@ -10,6 +10,7 @@
 
 #include "io/provider/PostgresDataProvider.h"
 
+#include "io/provider/DataProviderCatalog.h"
 #include "io/provider/DataSourceURI.h"
 
 #include <QtCore/qatomic.h>
@@ -65,6 +66,79 @@ bool isIntegerTypeName(const QString &dataType)
     return t == QLatin1String("smallint") || t == QLatin1String("integer")
         || t == QLatin1String("bigint") || t == QLatin1String("int2")
         || t == QLatin1String("int4") || t == QLatin1String("int8");
+}
+
+QString postgresDatabaseName(const DataSourceURI &uri)
+{
+    QString name = uri.url().path();
+    if (name.startsWith(QLatin1Char('/')))
+        name.remove(0, 1);
+    return name;
+}
+
+bool openPostgresDatabase(const DataSourceURI &uri, const QString &connectionName,
+                          QSqlDatabase *out, QString *error)
+{
+    const QUrl url = uri.url();
+    const QString databaseName = postgresDatabaseName(uri);
+    if (databaseName.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("URI 缺少数据库名"
+                                    "（postgresql://user:pass@host:5432/dbname）");
+        return false;
+    }
+
+    if (!QSqlDatabase::isDriverAvailable(QStringLiteral("QPSQL"))) {
+        if (error) {
+            *error = QStringLiteral(
+                "QPSQL 驱动不可用：请确认 Qt 的 sqldrivers/qsqlpsql 插件与 libpq 在 PATH 中"
+                "（可设置 OSM_PG_ROOT）");
+        }
+        return false;
+    }
+
+    QString userName = url.userName(QUrl::FullyDecoded);
+    if (userName.isNull())
+        userName = url.userName();
+    QString password = url.password(QUrl::FullyDecoded);
+    if (password.isNull())
+        password = url.password();
+
+    const QString host = url.host(QUrl::FullyDecoded);
+    const int port = url.port(5432);
+
+    bool opened = false;
+    QString openError;
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QPSQL"), connectionName);
+        db.setHostName(host);
+        db.setPort(port);
+        db.setDatabaseName(databaseName);
+        if (!userName.isEmpty())
+            db.setUserName(userName);
+        if (!password.isEmpty())
+            db.setPassword(password);
+        db.setConnectOptions(QStringLiteral("connect_timeout=5"));
+        opened = db.open();
+        if (opened) {
+            if (out)
+                *out = db;
+        } else {
+            openError = db.lastError().text();
+        }
+    }
+
+    if (!opened) {
+        QSqlDatabase::removeDatabase(connectionName);
+        if (error) {
+            *error = QStringLiteral("无法连接 PostgreSQL %1:%2/%3: %4")
+                         .arg(host.isEmpty() ? QStringLiteral("localhost") : host)
+                         .arg(port)
+                         .arg(databaseName, openError);
+        }
+        return false;
+    }
+    return true;
 }
 
 FieldType pgFieldType(const QString &dataType)
@@ -152,6 +226,137 @@ bool bindGeometry(QSqlQuery &query, int pos, const Geometry &geometry,
     query.bindValue(pos, wkb);
     return true;
 }
+
+/** 只读目录：枚举 PostGIS 空间表与可选整数主键，不读取要素。 */
+class PostgresCatalog final : public DataProviderCatalog
+{
+public:
+    explicit PostgresCatalog(const DataSourceURI &uri)
+        : mUri(uri)
+    {
+    }
+
+    ~PostgresCatalog() override
+    {
+        close();
+    }
+
+    bool listLayers(QVector<DataProviderLayerInfo> *layers, QString *error) override
+    {
+        if (!layers || !error)
+            return false;
+        layers->clear();
+        error->clear();
+
+        if (!mOpen) {
+            mConnectionName = QStringLiteral("osm_wb_pg_catalog_%1")
+                                  .arg(s_connectionCounter.fetchAndAddRelaxed(1));
+            QSqlDatabase db;
+            if (!openPostgresDatabase(mUri, mConnectionName, &db, error)) {
+                mConnectionName.clear();
+                return false;
+            }
+            mOpen = true;
+        }
+
+        const QSqlDatabase db = QSqlDatabase::database(mConnectionName, false);
+        if (!db.isOpen()) {
+            *error = QStringLiteral("PostgreSQL 目录连接已关闭");
+            return false;
+        }
+
+        QVector<DataProviderLayerInfo> result;
+        {
+            QSqlQuery query(db);
+            const QString sql = QStringLiteral(
+                "SELECT g.f_table_schema, g.f_table_name, g.f_geometry_column, g.srid, g.type "
+                "FROM geometry_columns g "
+                "JOIN information_schema.tables t "
+                "  ON t.table_schema = g.f_table_schema "
+                " AND t.table_name = g.f_table_name "
+                " AND t.table_type = 'BASE TABLE' "
+                "WHERE g.f_table_schema NOT IN ('pg_catalog', 'information_schema') "
+                "  AND g.f_table_schema NOT LIKE 'pg\\_%' ESCAPE '\\' "
+                "ORDER BY g.f_table_schema, g.f_table_name, g.f_geometry_column");
+            if (!query.prepare(sql) || !query.exec()) {
+                *error = queryError(
+                    QStringLiteral("读取空间表目录失败（数据库是否安装 PostGIS？）"), query);
+                return false;
+            }
+            while (query.next()) {
+                DataProviderLayerInfo info;
+                info.schema = query.value(0).toString();
+                info.name = query.value(1).toString();
+                info.geometryColumn = query.value(2).toString();
+                const int srid = query.value(3).toInt();
+                info.wkbType = wkbTypeFromName(query.value(4).toString());
+                if (srid > 0)
+                    info.crs = CoordinateReferenceSystem::fromEpsgCode(srid);
+                result.append(info);
+            }
+        }
+
+        QHash<QString, QString> keyByTable;
+        {
+            QSqlQuery query(db);
+            const QString sql = QStringLiteral(
+                "SELECT n.nspname, t.relname, a.attname "
+                "FROM pg_index i "
+                "JOIN pg_class t ON t.oid = i.indrelid "
+                "JOIN pg_namespace n ON n.oid = t.relnamespace "
+                "JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = i.indkey[0] "
+                "JOIN information_schema.columns c "
+                "  ON c.table_schema = n.nspname "
+                " AND c.table_name = t.relname "
+                " AND c.column_name = a.attname "
+                "WHERE i.indisunique AND i.indnkeyatts = 1 "
+                "  AND a.attnum > 0 AND NOT a.attisdropped "
+                "  AND c.data_type IN ('smallint', 'integer', 'bigint') "
+                "  AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
+                "  AND n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\' "
+                "ORDER BY n.nspname, t.relname, i.indisprimary DESC, a.attnum");
+            if (!query.prepare(sql) || !query.exec()) {
+                *error = queryError(QStringLiteral("读取主键信息失败"), query);
+                return false;
+            }
+            while (query.next()) {
+                const QString tableKey = query.value(0).toString()
+                                       + QLatin1Char('\n') + query.value(1).toString();
+                if (!keyByTable.contains(tableKey))
+                    keyByTable.insert(tableKey, query.value(2).toString());
+            }
+        }
+
+        for (DataProviderLayerInfo &info : result) {
+            const QString tableKey = info.schema + QLatin1Char('\n') + info.name;
+            info.keyColumn = keyByTable.value(tableKey);
+            if (info.keyColumn.isEmpty())
+                info.issue = QStringLiteral("缺少整数主键或单列整数唯一索引");
+        }
+
+        *layers = std::move(result);
+        return true;
+    }
+
+private:
+    void close()
+    {
+        if (mConnectionName.isEmpty())
+            return;
+        {
+            QSqlDatabase db = QSqlDatabase::database(mConnectionName, false);
+            if (db.isOpen())
+                db.close();
+        }
+        QSqlDatabase::removeDatabase(mConnectionName);
+        mConnectionName.clear();
+        mOpen = false;
+    }
+
+    DataSourceURI mUri;
+    QString mConnectionName;
+    bool mOpen = false;
+};
 
 } // namespace
 
@@ -365,6 +570,21 @@ PostgresDataProvider::~PostgresDataProvider()
     close();
 }
 
+std::unique_ptr<DataProviderCatalog> PostgresDataProvider::createCatalog(
+    const DataSourceURI &uri, QString *error)
+{
+    if (error)
+        error->clear();
+    if (postgresDatabaseName(uri).isEmpty()) {
+        if (error) {
+            *error = QStringLiteral("URI 缺少数据库名"
+                                    "（postgresql://user:pass@host:5432/dbname）");
+        }
+        return nullptr;
+    }
+    return std::unique_ptr<DataProviderCatalog>(new PostgresCatalog(uri));
+}
+
 std::unique_ptr<DataProvider> PostgresDataProvider::fromUri(const DataSourceURI &uri,
                                                             QString *error)
 {
@@ -381,68 +601,11 @@ std::unique_ptr<DataProvider> PostgresDataProvider::fromUri(const DataSourceURI 
 
 bool PostgresDataProvider::openConnection(const DataSourceURI &uri, QString *error)
 {
-    const QUrl url = uri.url();
-
-    QString databaseName = url.path();
-    if (databaseName.startsWith(QLatin1Char('/')))
-        databaseName.remove(0, 1);
-    if (databaseName.isEmpty()) {
-        if (error)
-            *error = QStringLiteral("URI 缺少数据库名"
-                                    "（postgresql://user:pass@host:5432/dbname）");
-        return false;
-    }
-
-    QString userName = url.userName(QUrl::FullyDecoded);
-    if (userName.isNull())
-        userName = url.userName();
-    QString password = url.password(QUrl::FullyDecoded);
-    if (password.isNull())
-        password = url.password();
-
-    const QString host = url.host(QUrl::FullyDecoded);
-    const int port = url.port(5432);
-
-    if (!QSqlDatabase::isDriverAvailable(QStringLiteral("QPSQL"))) {
-        if (error) {
-            *error = QStringLiteral("QPSQL 驱动不可用：请确认 Qt 的 sqldrivers/qsqlpsql "
-                                    "插件与 libpq 在 PATH 中（可设置 OSM_PG_ROOT）");
-        }
-        return false;
-    }
-
     mConnectionName = QStringLiteral("osm_wb_pg_%1")
                           .arg(s_connectionCounter.fetchAndAddRelaxed(1));
-
-    bool opened = false;
-    QString openError;
-    {
-        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QPSQL"),
-                                                    mConnectionName);
-        db.setHostName(host);
-        db.setPort(port);
-        db.setDatabaseName(databaseName);
-        if (!userName.isEmpty())
-            db.setUserName(userName);
-        if (!password.isEmpty())
-            db.setPassword(password);
-        db.setConnectOptions(QStringLiteral("connect_timeout=5"));
-        opened = db.open();
-        if (!opened)
-            openError = db.lastError().text();
-    }
-
-    if (!opened) {
-        // 连接名不属于任何可用对象，直接移除；错误文本不含密码。
-        const QString connectionName = mConnectionName;
+    QSqlDatabase db;
+    if (!openPostgresDatabase(uri, mConnectionName, &db, error)) {
         mConnectionName.clear();
-        QSqlDatabase::removeDatabase(connectionName);
-        if (error) {
-            *error = QStringLiteral("无法连接 PostgreSQL %1:%2/%3: %4")
-                         .arg(host.isEmpty() ? QStringLiteral("localhost") : host)
-                         .arg(port)
-                         .arg(databaseName, openError);
-        }
         return false;
     }
     return true;

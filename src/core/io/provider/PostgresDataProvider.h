@@ -27,6 +27,7 @@
 
 namespace core {
 
+class DataProviderCatalog;
 class DataSourceURI;
 class PostgresFeatureIteratorBackend;
 
@@ -39,6 +40,10 @@ public:
     /** 连接并读取元数据；失败返回 nullptr，原因写入 @a error。 */
     static std::unique_ptr<DataProvider> fromUri(const DataSourceURI &uri,
                                                  QString *error);
+
+    /// 只读目录发现工厂：仅校验 URI 中的数据库名，不建立连接。
+    static std::unique_ptr<DataProviderCatalog> createCatalog(const DataSourceURI &uri,
+                                                               QString *error);
 
     QString name() const override { return QStringLiteral("postgresql"); }
     QString description() const override { return QStringLiteral("PostgreSQL / PostGIS 数据源"); }

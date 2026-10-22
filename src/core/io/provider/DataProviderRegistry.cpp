@@ -48,6 +48,13 @@ void DataProviderRegistry::registerBuiltinProviders()
     registerProvider(QStringLiteral("postgresql"), postgresFactory);
     registerProvider(QStringLiteral("postgres"), postgresFactory);   // 别名
 
+    auto postgresCatalogFactory = [](const DataSourceURI &uri, QString *error)
+        -> std::unique_ptr<DataProviderCatalog> {
+        return PostgresDataProvider::createCatalog(uri, error);
+    };
+    registerCatalogProvider(QStringLiteral("postgresql"), postgresCatalogFactory);
+    registerCatalogProvider(QStringLiteral("postgres"), postgresCatalogFactory);
+
 #ifdef OSM_WB_HAVE_SQLITE
     registerProvider(QStringLiteral("sqlite"),
                      [](const DataSourceURI &uri, QString *error) {

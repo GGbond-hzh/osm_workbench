@@ -57,6 +57,7 @@ private slots:
     void catalogRegisterAndCreate();
     void catalogUnknownScheme();
     void catalogRejectInvalidRegistration();
+    void catalogBuiltinsIncludePostgres();
 };
 
 void TestProviderRegistry::builtins()
@@ -223,6 +224,21 @@ void TestProviderRegistry::catalogRejectInvalidRegistration()
         DataSourceURI(QStringLiteral("nil://user:secret@localhost:5432/db")), &error));
     QVERIFY(error.startsWith(QStringLiteral("无法创建数据源目录: ")));
     QVERIFY(!error.contains(QStringLiteral("secret")));
+}
+
+void TestProviderRegistry::catalogBuiltinsIncludePostgres()
+{
+    const DataProviderRegistry &registry = DataProviderRegistry::instance();
+    const QStringList keys = registry.catalogProviderKeys();
+    QVERIFY(keys.contains(QStringLiteral("postgresql")));
+    QVERIFY(keys.contains(QStringLiteral("postgres")));
+    QVERIFY(!keys.contains(QStringLiteral("memory")));
+
+    QString error;
+    QVERIFY(!registry.createCatalog(
+        DataSourceURI(QStringLiteral("postgresql://alice:topsecret@localhost:5432/")), &error));
+    QVERIFY(!error.isEmpty());
+    QVERIFY(!error.contains(QStringLiteral("topsecret")));
 }
 
 QTEST_MAIN(TestProviderRegistry)

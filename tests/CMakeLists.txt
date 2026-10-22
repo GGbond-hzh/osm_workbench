@@ -118,6 +118,10 @@ if(OSM_WB_WITH_SQLITE)
     add_test(NAME tst_sqliteprovider COMMAND tst_sqliteprovider)
 endif()
 
+qt_add_executable(tst_postgrescatalog tst_postgrescatalog.cpp)
+target_link_libraries(tst_postgrescatalog PRIVATE osm_core Qt6::Test)
+add_test(NAME tst_postgrescatalog COMMAND tst_postgrescatalog)
+
 # Windows 下测试进程启动时需要 Qt 的 DLL，找不到就报 0xC0000135（STATUS_DLL_
 # NOT_FOUND）。把本次配置实际找到的 Qt bin 目录注入每个测试进程的 PATH，
 # 这样无论用哪种生成器/IDE，直接 `ctest --preset ...` 都能跑，不必先手动进
