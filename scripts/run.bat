@@ -52,6 +52,7 @@ if defined OSM_PG_ROOT if exist "%OSM_PG_ROOT%\bin" set "PATH=%PATH%;%OSM_PG_ROO
 
 set "EXE=%ROOT%\build\ninja-debug\osm_workbench.exe"
 if not exist "%EXE%" set "EXE=%ROOT%\build\ninja-release\osm_workbench.exe"
+if not exist "%EXE%" set "EXE=%ROOT%\build\ninja-debug\osm_workbench.exe"
 if not exist "%EXE%" set "EXE=%ROOT%\build\vs2022\Debug\osm_workbench.exe"
 if not exist "%EXE%" set "EXE=%ROOT%\build\vs2022\Release\osm_workbench.exe"
 if not exist "%EXE%" (
