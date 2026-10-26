@@ -43,6 +43,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     topologyworker.h
 
     # ---- Browser ----
+    browser/browserdrag.cpp
+    browser/browserdrag.h
     browser/browserfiletypes.cpp
     browser/browserfiletypes.h
     browser/browsersettings.cpp

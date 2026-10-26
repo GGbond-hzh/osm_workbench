@@ -1,16 +1,21 @@
+#include "browser/browserdrag.h"
 #include "browser/browserfiletypes.h"
 #include "browser/browsersettings.h"
 #include "ui/docks/browserdock.h"
 #include "ui/dialogs/postgresconnectiondialog.h"
 
+#include <QByteArray>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QLineEdit>
+#include <QMimeData>
 #include <QSpinBox>
 #include <QTemporaryDir>
 #include <QTreeWidget>
 #include <QtTest>
+
+#include <memory>
 
 namespace {
 
@@ -37,6 +42,7 @@ private slots:
     void init();
 
     void fileTypeDetection();
+    void browserFileMimeRoundTrip();
     void dialogValidationAndAutoName();
     void dialogDuplicateNameRejected();
     void dialogEditKeepsId();
@@ -78,6 +84,33 @@ void TestBrowser::fileTypeDetection()
     QVERIFY(isSqliteDatabaseFile(QStringLiteral("map.sqlite3")));
     QVERIFY(isSqliteDatabaseFile(QStringLiteral("MAP.DB")));
     QVERIFY(!isSqliteDatabaseFile(QStringLiteral("map.osm")));
+}
+
+void TestBrowser::browserFileMimeRoundTrip()
+{
+    const QString path = QDir(mTempDir.path()).filePath(
+        QStringLiteral("中文 目录/道路 网.osm"));
+    const QString expected = QDir::cleanPath(
+        QFileInfo(QDir::fromNativeSeparators(path)).absoluteFilePath());
+
+    std::unique_ptr<QMimeData> mime(createBrowserFileMimeData(path));
+    QVERIFY(mime);
+    QVERIFY(mime->hasFormat(QLatin1String(kBrowserFileMimeType)));
+    QCOMPARE(browserFileFromMimeData(mime.get()), expected);
+    QCOMPARE(mime->data(QLatin1String(kBrowserFileMimeType)),
+             expected.toUtf8());
+
+    std::unique_ptr<QMimeData> empty(createBrowserFileMimeData(QStringLiteral("  ")));
+    QVERIFY(!empty);
+
+    QMimeData other;
+    QVERIFY(browserFileFromMimeData(&other).isEmpty());
+    QVERIFY(browserFileFromMimeData(nullptr).isEmpty());
+
+    QMimeData garbage;
+    garbage.setData(QLatin1String(kBrowserFileMimeType),
+                    QByteArray::fromHex("fffe"));
+    QVERIFY(browserFileFromMimeData(&garbage).isEmpty());
 }
 
 void TestBrowser::dialogValidationAndAutoName()

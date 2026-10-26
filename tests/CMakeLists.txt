@@ -104,6 +104,7 @@ add_test(NAME tst_attributes COMMAND tst_attributes -platform offscreen)
 
 qt_add_executable(tst_browser
     tst_browser.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/browser/browserdrag.cpp
     ${CMAKE_SOURCE_DIR}/src/app/browser/browserfiletypes.cpp
     ${CMAKE_SOURCE_DIR}/src/app/browser/browsersettings.cpp
     ${CMAKE_SOURCE_DIR}/src/app/browser/browserworker.cpp
