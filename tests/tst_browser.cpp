@@ -1,3 +1,4 @@
+#include "browser/browserfiletypes.h"
 #include "browser/browsersettings.h"
 #include "ui/docks/browserdock.h"
 #include "ui/dialogs/postgresconnectiondialog.h"
@@ -35,6 +36,7 @@ private slots:
     void initTestCase();
     void init();
 
+    void fileTypeDetection();
     void dialogValidationAndAutoName();
     void dialogDuplicateNameRejected();
     void dialogEditKeepsId();
@@ -57,6 +59,25 @@ void TestBrowser::initTestCase()
 void TestBrowser::init()
 {
     QFile::remove(mIni);
+}
+
+void TestBrowser::fileTypeDetection()
+{
+    QVERIFY(isOsmMapFile(QStringLiteral("map.osm")));
+    QVERIFY(isOsmMapFile(QStringLiteral("MAP.OSM")));
+    QVERIFY(isOsmMapFile(QStringLiteral("map.pbf")));
+    QVERIFY(isOsmMapFile(QStringLiteral("map.osm.pbf")));
+    QVERIFY(isOsmMapFile(QStringLiteral("map.osmx")));
+    QVERIFY(!isOsmMapFile(QStringLiteral("map.xml")));
+    QVERIFY(!isOsmMapFile(QStringLiteral("map.txt")));
+    QVERIFY(!isOsmMapFile(QStringLiteral("map.json")));
+    QVERIFY(!isOsmMapFile(QStringLiteral("README")));
+    QVERIFY(!isOsmMapFile(QString()));
+
+    QVERIFY(isSqliteDatabaseFile(QStringLiteral("map.sqlite")));
+    QVERIFY(isSqliteDatabaseFile(QStringLiteral("map.sqlite3")));
+    QVERIFY(isSqliteDatabaseFile(QStringLiteral("MAP.DB")));
+    QVERIFY(!isSqliteDatabaseFile(QStringLiteral("map.osm")));
 }
 
 void TestBrowser::dialogValidationAndAutoName()
