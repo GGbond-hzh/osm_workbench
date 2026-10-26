@@ -4,6 +4,8 @@
 // ============================================================================
 
 #include "mapcanvaswidget.h"
+
+#include "browser/browserdrag.h"
 #include "mapscale.h"
 
 #include "ui/thememanager.h"
@@ -1129,12 +1131,20 @@ void MapCanvasWidget::wheelEvent(QWheelEvent *event)
 
 void MapCanvasWidget::dragEnterEvent(QDragEnterEvent *event)
 {
-    if (event->mimeData()->hasUrls())
+    if (!browserFileFromMimeData(event->mimeData()).isEmpty()
+        || event->mimeData()->hasUrls())
         event->acceptProposedAction();
 }
 
 void MapCanvasWidget::dropEvent(QDropEvent *event)
 {
+    const QString browserPath = browserFileFromMimeData(event->mimeData());
+    if (!browserPath.isEmpty()) {
+        emit browserFileDropped(browserPath);
+        event->acceptProposedAction();
+        return;
+    }
+
     QStringList paths;
     for (const auto &url : event->mimeData()->urls())
         if (url.isLocalFile())

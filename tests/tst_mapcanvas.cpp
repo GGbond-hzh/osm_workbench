@@ -1,3 +1,5 @@
+#include "browser/browserdrag.h"
+
 #include "mapscene.h"
 #include "mapscale.h"
 #include "algo/stats/osmstats.h"
@@ -5,13 +7,33 @@
 #include "ui/widgets/mapcanvaswidget.h"
 #include "ui/thememanager.h"
 #include "ui/docks/featureinfodock.h"
-#include <QTreeWidget>
-#include <QTableWidget>
+#include <QDir>
+#include <QDropEvent>
+#include <QFileInfo>
 #include <QImage>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QSignalSpy>
+#include <QTableWidget>
+#include <QTreeWidget>
+#include <QUrl>
 #include <QWheelEvent>
 #include <QtTest>
+
+#include <memory>
+
+namespace {
+
+// QApplication::notify() 会把 Drop 事件转发给 QDragManager 的 currentTarget；
+// 离屏测试没有真实拖拽循环，currentTarget 为空，sendEvent() 到不了控件。
+// 这里暴露 protected 的 dropEvent()，直接验证拖放载荷的分发逻辑。
+class DropCanvas : public app::MapCanvasWidget
+{
+public:
+    using app::MapCanvasWidget::dropEvent;
+};
+
+} // namespace
 
 class TstMapCanvas : public QObject {
     Q_OBJECT
@@ -32,6 +54,7 @@ private slots:
     void rapidInteractionKeepsLatestView();
     void overviewAcrossGreenwichAndLayerMasks();
     void largeScenePublishesOverviewBeforeDetail();
+    void browserFileDropSignalsPath();
 };
 
 void TstMapCanvas::geographicScaleAndSmallNodes()
@@ -542,5 +565,37 @@ void TstMapCanvas::parallelGeometryAndFusedStatistics()
     std::atomic_bool cancel{false};
     QVERIFY(!app::buildMapScene(data, &cancel, [&](double p) { if (p > .36) cancel = true; }, 4));
 }
+void TstMapCanvas::browserFileDropSignalsPath()
+{
+    DropCanvas canvas;
+    canvas.resize(320, 240);
+    QSignalSpy browserDropped(&canvas, &app::MapCanvasWidget::browserFileDropped);
+    QSignalSpy filesDropped(&canvas, &app::MapCanvasWidget::filesDropped);
+
+    const QString path = QDir(QDir::tempPath()).filePath(
+        QStringLiteral("browser drop 道路.osm"));
+    const QString expected = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    std::unique_ptr<QMimeData> mime(app::createBrowserFileMimeData(path));
+    QVERIFY(mime);
+
+    QDropEvent browserEvent(QPointF(20, 20), Qt::CopyAction, mime.get(),
+                            Qt::LeftButton, Qt::NoModifier);
+    canvas.dropEvent(&browserEvent);
+    QCOMPARE(browserDropped.count(), 1);
+    QCOMPARE(browserDropped.first().at(0).toString(), expected);
+    QCOMPARE(filesDropped.count(), 0);
+
+    QMimeData urlMime;
+    urlMime.setUrls({QUrl::fromLocalFile(path)});
+    QDropEvent urlEvent(QPointF(20, 20), Qt::CopyAction, &urlMime,
+                        Qt::LeftButton, Qt::NoModifier);
+    canvas.dropEvent(&urlEvent);
+    QCOMPARE(browserDropped.count(), 1);
+    QCOMPARE(filesDropped.count(), 1);
+    const QStringList droppedPaths = filesDropped.first().at(0).toStringList();
+    QCOMPARE(droppedPaths.size(), 1);
+    QCOMPARE(QDir::cleanPath(droppedPaths.first()), expected);
+}
+
 QTEST_MAIN(TstMapCanvas)
 #include "tst_mapcanvas.moc"

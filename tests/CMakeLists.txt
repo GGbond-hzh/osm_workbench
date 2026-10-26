@@ -53,6 +53,7 @@ qt_add_executable(tst_mapcanvas
     ${CMAKE_SOURCE_DIR}/src/app/maprenderer.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapoverview.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/widgets/mapcanvaswidget.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/browser/browserdrag.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/theme.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/thememanager.cpp
 )
@@ -82,6 +83,7 @@ qt_add_executable(tst_layers
     ${CMAKE_SOURCE_DIR}/src/app/maprenderer.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapoverview.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/widgets/mapcanvaswidget.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/browser/browserdrag.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/docks/layersdock.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/theme.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/thememanager.cpp

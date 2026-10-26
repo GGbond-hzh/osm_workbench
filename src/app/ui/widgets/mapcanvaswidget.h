@@ -107,6 +107,7 @@ public slots:
 signals:
     void fileDropped(const QString &localPath);
     void filesDropped(const QStringList &paths);
+    void browserFileDropped(const QString &path);
     void cursorMoved(double lon, double lat);
     void zoomChanged(double zoom);
     void renderRequested(app::MapRenderRequest request);
