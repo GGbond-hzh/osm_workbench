@@ -132,6 +132,8 @@ private:
     // 辅助
     void loadFile(const QString &path);
     void loadFiles(const QStringList &paths);
+    bool addFilesInternal(const QStringList &paths, bool confirmLargeFile);
+    void confirmBrowserFileDrop(const QString &path);
     void refreshTopologyView();
     osm::Bounds m_workspaceBounds;
     void addEvent(const QString &message, EventKind kind);

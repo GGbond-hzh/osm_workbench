@@ -18,6 +18,7 @@
 
 #include "appcontroller.h"
 #include "algo/qa/topologycheck.h"
+#include "browser/browserfiletypes.h"
 #include "ui/docks/eventlogdock.h"
 #include "ui/docks/featureinfodock.h"
 #include "ui/docks/editordock.h"
@@ -77,6 +78,9 @@ namespace {
 constexpr int kLayoutStateVersion = 2;
 // 超过该体积的文件在解析前弹确认框（10 MB）
 constexpr qint64 kLargeFileConfirmBytes = 10 * 1024 * 1024;
+// Browser 拖放的「文件较大」提示阈值（200 MiB）。仅用于 confirmBrowserFileDrop，
+// 不复用菜单/资源管理器入口的 10 MB 确认阈值。
+constexpr qint64 kBrowserDropLargeFileBytes = 200LL * 1024 * 1024;
 
 // 画布标注每类问题最多取多少个点。报告明细本身已有 20000 条的上限，但两万个
 // 标注在省级范围下既画不动也看不清，所以按类型再各取一段（每类都是从 id 最小
@@ -657,6 +661,10 @@ void MainWindow::buildDocks()
         }
     });
     connect(m_canvas, &MapCanvasWidget::filesDropped, this, &MainWindow::loadFiles);
+    connect(m_canvas, &MapCanvasWidget::browserFileDropped,
+            this, &MainWindow::confirmBrowserFileDrop);
+    connect(m_layersDock, &LayersDock::browserFileDropped,
+            this, &MainWindow::confirmBrowserFileDrop);
     connect(m_canvas, &MapCanvasWidget::cursorMoved, this, [this](double lon, double lat) {
         Q_UNUSED(lon);
         Q_UNUSED(lat);
@@ -1436,8 +1444,13 @@ void MainWindow::loadFile(const QString &path)
 
 void MainWindow::loadFiles(const QStringList &paths)
 {
+    addFilesInternal(paths, true);
+}
+
+bool MainWindow::addFilesInternal(const QStringList &paths, bool confirmLargeFile)
+{
     if (m_ctrl->busy())
-        return;
+        return false;
     QStringList valid;
     qint64 totalBytes = 0;
     for (const auto &path : paths) {
@@ -1451,18 +1464,58 @@ void MainWindow::loadFiles(const QStringList &paths)
         totalBytes += info.size();
     }
     if (valid.isEmpty())
-        return;
-    if (totalBytes > kLargeFileConfirmBytes && !askConfirm(
+        return false;
+    if (confirmLargeFile && totalBytes > kLargeFileConfirmBytes && !askConfirm(
             this, tr("添加大文件图层"),
             tr("将添加 %1 个文件，共 %2。文件会逐个解析，地图几何会保留在内存中。\n是否继续？")
                 .arg(valid.size()).arg(formatBytes(totalBytes)), tr("继续解析"), tr("取消")))
-        return;
+        return false;
     for (const auto &path : valid) {
         addRecentFile(path);
         addEvent(tr("添加文件图层：%1").arg(QFileInfo(path).fileName()), EventKind::Info);
     }
-    m_ctrl->addFiles(valid);
-    setStatusText(m_ctrl->busy() ? tr("正在逐个解析文件图层…") : tr("已选择文件图层"), QString());
+    const bool accepted = m_ctrl->addFiles(valid);
+    if (accepted) {
+        setStatusText(m_ctrl->busy() ? tr("正在逐个解析文件图层…")
+                                     : tr("已选择文件图层"), QString());
+    }
+    return accepted;
+}
+
+void MainWindow::confirmBrowserFileDrop(const QString &path)
+{
+    if (m_ctrl->busy()) {
+        setStatusText(tr("正在解析，请稍后再拖入文件"), QStringLiteral("accent"));
+        return;
+    }
+    if (m_ctrl->editing()) {
+        showNotice(this, QMessageBox::Information, tr("编辑提示"),
+                   tr("请先停止编辑，再添加其他文件。"));
+        return;
+    }
+
+    const QFileInfo info(path);
+    if (path.isEmpty() || !info.exists() || !info.isFile()
+        || !isOsmMapFile(path)) {
+        showNotice(this, QMessageBox::Warning, tr("无法添加文件"),
+                   tr("文件不存在、不是普通文件或格式不受支持：\n%1").arg(path));
+        return;
+    }
+
+    QString text = tr("将「%1」添加到图层并在地图上显示？").arg(info.fileName());
+    if (info.size() > kBrowserDropLargeFileBytes) {
+        text += tr("\n\n文件大小 %1，文件较大，解析可能需要较长时间。")
+                    .arg(formatBytes(info.size()));
+    }
+    if (!askConfirm(this, tr("添加图层"), text, tr("添加并显示"), tr("取消")))
+        return;
+
+    if (!addFilesInternal({path}, false))
+        return;
+
+    const QString id = m_ctrl->fileLayerId(path);
+    if (!id.isEmpty())
+        m_ctrl->setFileLayerVisible(id, true);
 }
 
 void MainWindow::addEvent(const QString &message, EventKind kind)
