@@ -54,6 +54,7 @@ private slots:
     void treeCheckboxesSelectionAndRemoval();
     void compositingOrderAndVisibility();
     void browserFileDropSignalsPath();
+    void fileLayerIdLookup();
 };
 
 static QString writeSquare(const QString &path, double lon, bool water = false)
@@ -512,6 +513,25 @@ void TstLayers::browserFileDropSignalsPath()
     dock.dropEvent(&urlEvent);
     QCOMPARE(dropped.count(), 1);
     QVERIFY(!urlEvent.isAccepted());
+}
+
+void TstLayers::fileLayerIdLookup()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = writeSquare(dir.filePath(QStringLiteral("lookup.osm")), 110);
+
+    AppController controller;
+    QVERIFY(controller.addFiles({path}));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    QCOMPARE(controller.fileLayers().size(), 1);
+
+    const QString id = controller.fileLayerId(path);
+    QVERIFY(!id.isEmpty());
+    QCOMPARE(id, controller.fileLayers().first().id);
+    QCOMPARE(controller.fileLayerId(QDir::toNativeSeparators(path)), id);
+    QVERIFY(controller.fileLayerId(
+        dir.filePath(QStringLiteral("missing.osm"))).isEmpty());
 }
 
 QTEST_MAIN(TstLayers)

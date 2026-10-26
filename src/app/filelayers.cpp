@@ -43,6 +43,14 @@ int AppController::layerIndex(const QString &id) const
     return -1;
 }
 
+QString AppController::fileLayerId(const QString &path) const
+{
+    if (path.isEmpty())
+        return {};
+    const QString id = fileId(path);
+    return layerIndex(id) >= 0 ? id : QString();
+}
+
 void AppController::saveActiveLayer()
 {
     const int index = layerIndex(m_activeLayerId);

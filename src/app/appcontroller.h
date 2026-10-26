@@ -71,6 +71,9 @@ public:
     QString activeLayerId() const { return m_activeLayerId; }
     bool filesLoading() const { return m_batchLoading; }
     bool addFiles(const QStringList &paths);
+    // 返回该路径对应的文件图层 id；图层不存在时返回空字符串。
+    // 路径规范与内部 fileId() 完全一致，供拖放确认后设置可见性。
+    QString fileLayerId(const QString &path) const;
     bool activateLayer(const QString &id);
     bool removeFileLayer(const QString &id, bool discardChanges = false);
     void setFileLayerVisible(const QString &id, bool visible);
