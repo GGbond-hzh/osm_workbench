@@ -4,6 +4,8 @@
 #include <QDockWidget>
 
 QT_BEGIN_NAMESPACE
+class QDragEnterEvent;
+class QDropEvent;
 class QTreeWidget;
 class QTreeWidgetItem;
 class QToolButton;
@@ -19,11 +21,16 @@ class LayersDock : public QDockWidget
 public:
     explicit LayersDock(AppController *ctrl, QWidget *parent = nullptr);
 
+protected:
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
+
 signals:
     void removeLayerRequested(const QString &id);
     // layer 取值同 app::MapCanvasWidget::Layer（0=节点 1=路径 2=关系）
     void addFilesRequested();
     void fitLayerRequested(const QString &id);
+    void browserFileDropped(const QString &path);
 
 private slots:
     void refreshTree();

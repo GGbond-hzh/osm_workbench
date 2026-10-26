@@ -1,9 +1,13 @@
 #include "layersdock.h"
 #include "appcontroller.h"
+#include "browser/browserdrag.h"
 #include "ui/formatutils.h"
 #include "ui/thememanager.h"
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFileInfo>
 #include <QHeaderView>
+#include <QMimeData>
 #include <QHBoxLayout>
 #include <QMenu>
 #include <QScrollBar>
@@ -27,6 +31,7 @@ LayersDock::LayersDock(AppController *ctrl, QWidget *parent)
 {
     setObjectName(QStringLiteral("LayersDock"));
     setAllowedAreas(Qt::AllDockWidgetAreas);
+    setAcceptDrops(true);
     auto *container = new QWidget(this);
     auto *layout = new QVBoxLayout(container);
     layout->setContentsMargins(4, 4, 4, 4);
@@ -60,6 +65,10 @@ LayersDock::LayersDock(AppController *ctrl, QWidget *parent)
     m_tree->header()->setStretchLastSection(false);
     layout->addWidget(m_tree);
     setWidget(container);
+    // 只让停靠面板本身接收拖放，事件从子控件冒泡到 LayersDock。
+    container->setAcceptDrops(false);
+    m_tree->setAcceptDrops(false);
+    m_tree->viewport()->setAcceptDrops(false);
     connect(m_add, &QToolButton::clicked, this, &LayersDock::addFilesRequested);
     connect(m_remove, &QToolButton::clicked, this, [this] {
         const auto id=itemId(m_tree->currentItem());
@@ -193,5 +202,24 @@ void LayersDock::updateButtons()
     m_add->setEnabled(!m_ctrl->busy());
     m_remove->setEnabled(!m_ctrl->busy() && !m_ctrl->activeLayerId().isEmpty());
     m_fit->setEnabled(!m_ctrl->activeLayerId().isEmpty());
+}
+
+void LayersDock::dragEnterEvent(QDragEnterEvent *event)
+{
+    if (!browserFileFromMimeData(event->mimeData()).isEmpty())
+        event->acceptProposedAction();
+    else
+        event->ignore();
+}
+
+void LayersDock::dropEvent(QDropEvent *event)
+{
+    const QString path = browserFileFromMimeData(event->mimeData());
+    if (path.isEmpty()) {
+        event->ignore();
+        return;
+    }
+    event->acceptProposedAction();
+    emit browserFileDropped(path);
 }
 } // namespace app

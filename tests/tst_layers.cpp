@@ -5,15 +5,39 @@
 #include <QTableWidget>
 #include "maprenderer.h"
 #include "io/format/osmbinaryreader.h"
+#include "browser/browserdrag.h"
 #include "ui/docks/layersdock.h"
 #include "ui/widgets/mapcanvaswidget.h"
 #include <QDir>
+#include <QDropEvent>
 #include <QFile>
+#include <QFileInfo>
+#include <QMimeData>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QToolButton>
 #include <QTreeWidget>
+#include <QUrl>
 #include <QtTest>
+
+#include <memory>
+
+namespace {
+
+// QApplication::notify() 会把 Drop 事件转发给 QDragManager 的 currentTarget；
+// 离屏测试没有真实拖拽循环，currentTarget 为空，sendEvent() 到不了控件。
+// 这里暴露 protected 的 dropEvent()，直接验证拖放载荷的分发逻辑。
+class DropLayersDock : public app::LayersDock
+{
+public:
+    explicit DropLayersDock(AppController *ctrl, QWidget *parent = nullptr)
+        : app::LayersDock(ctrl, parent)
+    {
+    }
+    using app::LayersDock::dropEvent;
+};
+
+} // namespace
 
 class TstLayers : public QObject {
     Q_OBJECT
@@ -29,6 +53,7 @@ private slots:
     void duplicateFailureRetryAndCancel();
     void treeCheckboxesSelectionAndRemoval();
     void compositingOrderAndVisibility();
+    void browserFileDropSignalsPath();
 };
 
 static QString writeSquare(const QString &path, double lon, bool water = false)
@@ -461,5 +486,33 @@ void TstLayers::editedDocumentChecksAndExport()
     QVERIFY(controller.activateLayer(idB));QCOMPARE(controller.editableData(),untouchedB);QVERIFY(!controller.hasUnsavedEdits());
     controller.clearWorkspace();QVERIFY(controller.fileLayers().isEmpty());
 }
+void TstLayers::browserFileDropSignalsPath()
+{
+    AppController controller;
+    DropLayersDock dock(&controller);
+    QSignalSpy dropped(&dock, &app::LayersDock::browserFileDropped);
+
+    const QString path = QDir(QDir::tempPath()).filePath(
+        QStringLiteral("layers drop 道路.osm"));
+    const QString expected = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    std::unique_ptr<QMimeData> mime(app::createBrowserFileMimeData(path));
+    QVERIFY(mime);
+
+    QDropEvent browserEvent(QPointF(20, 20), Qt::CopyAction, mime.get(),
+                            Qt::LeftButton, Qt::NoModifier);
+    dock.dropEvent(&browserEvent);
+    QCOMPARE(dropped.count(), 1);
+    QCOMPARE(dropped.first().at(0).toString(), expected);
+    QVERIFY(browserEvent.isAccepted());
+
+    QMimeData urlMime;
+    urlMime.setUrls({QUrl::fromLocalFile(path)});
+    QDropEvent urlEvent(QPointF(20, 20), Qt::CopyAction, &urlMime,
+                        Qt::LeftButton, Qt::NoModifier);
+    dock.dropEvent(&urlEvent);
+    QCOMPARE(dropped.count(), 1);
+    QVERIFY(!urlEvent.isAccepted());
+}
+
 QTEST_MAIN(TstLayers)
 #include "tst_layers.moc"
