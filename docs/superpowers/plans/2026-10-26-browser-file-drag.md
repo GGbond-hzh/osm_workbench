@@ -23,7 +23,7 @@
 - 不新增第三方依赖；测试必须能在 `-platform offscreen` 下运行。
 - 测试只用临时目录，不在仓库写入机器相关绝对路径。
 - UI 文案严格使用本计划给出的中文文本（含「」与全角标点）。
-- 构建命令：`cmd //c scripts\\build.bat debug`；测试命令：`ctest --preset ninja-debug -R "<regex>" --output-on-failure`，均在仓库根目录执行。
+- 构建命令：`./scripts/build.bat debug`；测试命令：`ctest --preset ninja-debug -R "<regex>" --output-on-failure`，均在仓库根目录执行。
 
 ---
 
@@ -83,7 +83,7 @@ void TestBrowser::fileTypeDetection()
 - [ ] **Step 2: 运行测试，确认失败**
 
 ```bash
-cmd //c scripts\\build.bat debug
+./scripts/build.bat debug
 ```
 
 预期：编译失败，错误包含 `browser/browserfiletypes.h: No such file or directory`（或 MSVC 的 `Cannot open include file`）。
@@ -176,7 +176,7 @@ qt_add_executable(tst_browser
 - [ ] **Step 4: 构建并运行测试**
 
 ```bash
-cmd //c scripts\\build.bat debug
+./scripts/build.bat debug
 ctest --preset ninja-debug -R "^tst_browser$" --output-on-failure
 ```
 
@@ -260,7 +260,7 @@ void TestBrowser::browserFileMimeRoundTrip()
 - [ ] **Step 2: 运行测试，确认失败**
 
 ```bash
-cmd //c scripts\\build.bat debug
+./scripts/build.bat debug
 ```
 
 预期：编译失败，错误包含 `browser/browserdrag.h: No such file or directory`。
@@ -365,7 +365,7 @@ QString browserFileFromMimeData(const QMimeData *mime)
 - [ ] **Step 4: 构建并运行测试**
 
 ```bash
-cmd //c scripts\\build.bat debug
+./scripts/build.bat debug
 ctest --preset ninja-debug -R "^tst_browser$" --output-on-failure
 ```
 
@@ -524,7 +524,7 @@ void TestBrowser::osmFileHasNoChildren()
 - [ ] **Step 2: 运行测试，确认失败**
 
 ```bash
-cmd //c scripts\\build.bat debug
+./scripts/build.bat debug
 ctest --preset ninja-debug -R "^tst_browser$" --output-on-failure
 ```
 
@@ -685,7 +685,7 @@ private:
 - [ ] **Step 4: 构建并运行测试**
 
 ```bash
-cmd //c scripts\\build.bat debug
+./scripts/build.bat debug
 ctest --preset ninja-debug -R "^tst_browser$" --output-on-failure
 ```
 
@@ -776,7 +776,7 @@ void TstMapCanvas::browserFileDropSignalsPath()
 - [ ] **Step 2: 运行测试，确认失败**
 
 ```bash
-cmd //c scripts\\build.bat debug
+./scripts/build.bat debug
 ```
 
 预期：编译失败，错误包含 `no member named 'browserFileDropped' in 'app::MapCanvasWidget'`（或 MSVC 的 `is not a member`）。
@@ -837,7 +837,7 @@ void MapCanvasWidget::dropEvent(QDropEvent *event)
 - [ ] **Step 4: 构建并运行测试**
 
 ```bash
-cmd //c scripts\\build.bat debug
+./scripts/build.bat debug
 ctest --preset ninja-debug -R "^tst_mapcanvas$" --output-on-failure
 ```
 
@@ -922,7 +922,7 @@ void TstLayers::browserFileDropSignalsPath()
 - [ ] **Step 2: 运行测试，确认失败**
 
 ```bash
-cmd //c scripts\\build.bat debug
+./scripts/build.bat debug
 ```
 
 预期：编译失败，错误包含 `no member named 'browserFileDropped' in 'app::LayersDock'`。
@@ -1016,7 +1016,7 @@ void LayersDock::dropEvent(QDropEvent *event)
 - [ ] **Step 4: 构建并运行测试**
 
 ```bash
-cmd //c scripts\\build.bat debug
+./scripts/build.bat debug
 ctest --preset ninja-debug -R "^tst_layers$" --output-on-failure
 ```
 
@@ -1079,7 +1079,7 @@ void TstLayers::fileLayerIdLookup()
 - [ ] **Step 2: 运行测试，确认失败**
 
 ```bash
-cmd //c scripts\\build.bat debug
+./scripts/build.bat debug
 ```
 
 预期：编译失败，错误包含 `no member named 'fileLayerId' in 'AppController'`。
@@ -1109,7 +1109,7 @@ QString AppController::fileLayerId(const QString &path) const
 - [ ] **Step 4: 构建并运行测试**
 
 ```bash
-cmd //c scripts\\build.bat debug
+./scripts/build.bat debug
 ctest --preset ninja-debug -R "^tst_layers$" --output-on-failure
 ```
 
@@ -1262,7 +1262,7 @@ void MainWindow::confirmBrowserFileDrop(const QString &path)
 - [ ] **Step 2: 构建**
 
 ```bash
-cmd //c scripts\\build.bat debug
+./scripts/build.bat debug
 ```
 
 预期：构建成功，无警告级错误。
@@ -1296,7 +1296,7 @@ git commit -m "feat(app): 确认并加载 Browser 拖入文件"
 - [ ] **Step 1: 全量构建与自动化测试**
 
 ```bash
-cmd //c scripts\\build.bat debug
+./scripts/build.bat debug
 ctest --preset ninja-debug --output-on-failure
 ```
 
