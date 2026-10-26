@@ -100,6 +100,7 @@ private slots:
     void browserFileMimeRoundTrip();
     void folderListsLoadableFiles();
     void osmFileHasNoChildren();
+    void osmFileDragPayload();
     void dialogValidationAndAutoName();
     void dialogDuplicateNameRejected();
     void dialogEditKeepsId();
@@ -223,6 +224,41 @@ void TestBrowser::osmFileHasNoChildren()
              QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
     tree->expandItem(osm);
     QCOMPARE(osm->childCount(), 0);
+}
+
+void TestBrowser::osmFileDragPayload()
+{
+    QTemporaryDir dir(QDir::currentPath() + QStringLiteral("/browser-test-XXXXXX"));
+    QVERIFY(dir.isValid());
+    QVERIFY(QDir(dir.path()).mkdir(QStringLiteral("sub")));
+    for (const QString &name : {QStringLiteral("roads.osm"), QStringLiteral("data.sqlite"),
+                                QStringLiteral("notes.txt")}) {
+        QFile file(dir.filePath(name));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("x");
+    }
+
+    BrowserDock dock(nullptr, mIni);
+    auto *tree = dock.findChild<QTreeWidget *>(QStringLiteral("BrowserTree"));
+    QVERIFY(tree);
+    QTreeWidgetItem *folder = expandToFolder(tree, dir.path());
+    QVERIFY(folder);
+
+    QTreeWidgetItem *osm = findChildItem(folder, QStringLiteral("roads.osm"));
+    QVERIFY(osm);
+    std::unique_ptr<QMimeData> mime(
+        tree->model()->mimeData({tree->indexFromItem(osm)}));
+    QVERIFY(mime);
+    QCOMPARE(browserFileFromMimeData(mime.get()),
+             QDir::cleanPath(QFileInfo(dir.filePath(QStringLiteral("roads.osm")))
+                                 .absoluteFilePath()));
+
+    QVERIFY(!findChildItem(folder, QStringLiteral("notes.txt")));
+    for (const QString &name : {QStringLiteral("sub"), QStringLiteral("data.sqlite")}) {
+        QTreeWidgetItem *item = findChildItem(folder, name);
+        QVERIFY(item);
+        QVERIFY(!tree->model()->mimeData({tree->indexFromItem(item)}));
+    }
 }
 
 void TestBrowser::dialogValidationAndAutoName()
