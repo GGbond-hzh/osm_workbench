@@ -1,5 +1,6 @@
 #include "appcontroller.h"
 #include "io/datacache.h"
+#include "support/cacheenvironment.h"
 #include "ui/docks/allchecksdock.h"
 #include <QPushButton>
 #include <QTableWidget>
@@ -368,7 +369,8 @@ void TstLayers::oneClickSixChecks()
     { QFile file(a); QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write(original), original.size()); }
     AppController controller; QVERIFY(controller.addFiles({a}));
     QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
-    const auto raw = osm::io::cachedParsedData(a); QVERIFY(raw);
+    const bool cacheExpected = test_support::parsedDataCacheExpected();
+    const auto raw = osm::io::cachedParsedData(a); if (cacheExpected) QVERIFY(raw);
     app::AllChecksDock dock(&controller); dock.refresh();
     auto *table = dock.findChild<QTableWidget *>("AllChecksResults");
     auto *run = dock.findChild<QPushButton *>("RunAllChecks"); QVERIFY(table && run);
@@ -380,7 +382,7 @@ void TstLayers::oneClickSixChecks()
     const auto *topology = controller.topologyReport(); const auto attributes = controller.attributeReport();
     QCOMPARE(topology->danglingCount, qint64(1)); QCOMPARE(topology->isolatedCount, qint64(2)); QCOMPARE(topology->duplicateGroupCount, qint64(1));
     QCOMPARE(attributes->counts[0], qint64(1)); QCOMPARE(attributes->counts[1], qint64(1)); QCOMPARE(attributes->counts[2], qint64(1));
-    QCOMPARE(osm::io::cachedParsedData(a), raw); // no second parse
+    if (cacheExpected) QCOMPARE(osm::io::cachedParsedData(a), raw); // no second parse
     dock.refresh();
     for (int i = 0; i < 6; ++i) QVERIFY(table->item(i, 1)->text() != "—");
     QSignalSpy details(&dock, &app::AllChecksDock::detailsRequested);
@@ -438,14 +440,14 @@ void TstLayers::editedDocumentChecksAndExport()
     QTemporaryDir dir;const auto path=writeSquare(dir.filePath("edit.osm"),110);
     QByteArray original;{QFile f(path);QVERIFY(f.open(QIODevice::ReadOnly));original=f.readAll();}
     AppController controller;QVERIFY(controller.addFiles({path}));QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);
-    const auto raw=osm::io::cachedParsedData(path);QVERIFY(raw);
+    const auto raw=osm::io::cachedParsedData(path);if(test_support::parsedDataCacheExpected())QVERIFY(raw);
     QSignalSpy errors(&controller,&AppController::editFailed),applied(&controller,&AppController::editApplied);
     app::EditRequest r;r.type=1;r.id=10;r.nodeIds={1,2,3,4,1};r.tags={{"highway","residential"}};
     controller.submitEdit(r);QCOMPARE(errors.size(),1);QVERIFY(!controller.hasUnsavedEdits());
     QVERIFY(controller.beginEditing());QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);QVERIFY(controller.editing());
     controller.submitEdit(r);QTRY_COMPARE_WITH_TIMEOUT(applied.size(),1,10000);QVERIFY(!controller.busy());
     QVERIFY(controller.hasUnsavedEdits());QVERIFY(controller.editableData()->ways[10].tags[0].key=="highway");
-    QCOMPARE(raw->ways[10].tags[0].key,QString("building")); // immutable disk snapshot
+    if(raw)QCOMPARE(raw->ways[10].tags[0].key,QString("building")); // immutable disk snapshot
     controller.runAttributes();QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);QVERIFY(controller.attributeReport());
     QCOMPARE(controller.attributeReport()->counts[0],qint64(1)); // edited road, not source building
     r.tags.append(osm::Tag{"name","Edited Street"});controller.submitEdit(r);QTRY_COMPARE_WITH_TIMEOUT(applied.size(),2,10000);

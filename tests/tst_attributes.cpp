@@ -2,6 +2,7 @@
 #include "attributeworker.h"
 #include "io/datacache.h"
 #include "io/format/osmbinarywriter.h"
+#include "support/cacheenvironment.h"
 #include "ui/docks/attributedock.h"
 #include <QFile>
 #include <QLabel>
@@ -172,6 +173,8 @@ void TstAttributes::workerAndResultPanel()
 
 void TstAttributes::parsedCacheInvalidation()
 {
+    if (!test_support::parsedDataCacheExpected())
+        QSKIP("系统可用内存低于解析缓存阈值，缓存已主动停用");
     QTemporaryDir dir;
     const auto path = dir.filePath("cache.osmx");
     auto data = nodes();
