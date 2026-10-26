@@ -229,6 +229,24 @@ QIcon makeIcon(const QString &key, const QColor &color, int size)
         folder.lineTo(3, 19);
         folder.closeSubpath();
         p.drawPath(folder);
+    } else if (key == QLatin1String("browser-osm")) {
+        QPainterPath page;
+        page.moveTo(5, 3);
+        page.lineTo(14, 3);
+        page.lineTo(19, 8);
+        page.lineTo(19, 21);
+        page.lineTo(5, 21);
+        page.closeSubpath();
+        p.drawPath(page);
+        p.drawLine(QPointF(14, 3), QPointF(14, 8));
+        p.drawLine(QPointF(14, 8), QPointF(19, 8));
+        p.setBrush(color);
+        p.drawEllipse(QPointF(9, 14), 1.1, 1.1);
+        p.drawEllipse(QPointF(15, 10.5), 1.1, 1.1);
+        p.drawEllipse(QPointF(15, 17.5), 1.1, 1.1);
+        p.setBrush(Qt::NoBrush);
+        p.drawLine(QPointF(9.8, 13.6), QPointF(14.2, 10.9));
+        p.drawLine(QPointF(9.8, 14.4), QPointF(14.2, 17.1));
     } else if (key == QLatin1String("browser-sqlite")) {
         p.drawEllipse(QRectF(4.5, 3.5, 15, 4.5));
         p.drawLine(QPointF(4.5, 5.75), QPointF(4.5, 18.25));

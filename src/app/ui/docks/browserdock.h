@@ -17,6 +17,8 @@ QT_END_NAMESPACE
 
 namespace app {
 
+class BrowserTree;
+
 class BrowserDock : public QDockWidget
 {
     Q_OBJECT
@@ -41,9 +43,12 @@ signals:
                                 const app::TableMetadataRequest &request);
 
 private:
+    friend class BrowserTree;
+
     enum class NodeKind {
         Drive,
         Folder,
+        OsmFile,
         SqliteFile,
         PostgresRoot,
         PostgresConnection,
@@ -133,7 +138,7 @@ private:
     void clearPending();
 
     BrowserSettings mSettings;
-    QTreeWidget *mTree = nullptr;
+    BrowserTree *mTree = nullptr;
     BrowserWorker *mWorker = nullptr;
     QThread *mThread = nullptr;
     QHash<QTreeWidgetItem *, NodeData> mNodes;

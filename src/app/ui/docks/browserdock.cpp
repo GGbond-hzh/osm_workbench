@@ -1,5 +1,7 @@
 #include "ui/docks/browserdock.h"
 
+#include "browser/browserdrag.h"
+#include "browser/browserfiletypes.h"
 #include "io/provider/DataProviderRegistry.h"
 #include "ui/dialogs/postgresconnectiondialog.h"
 #include "ui/icons.h"
@@ -18,6 +20,7 @@
 #include <QMap>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QStorageInfo>
 #include <QThread>
 #include <QTreeWidget>
@@ -28,13 +31,6 @@
 namespace app {
 
 namespace {
-
-bool isSqliteFile(const QFileInfo &info)
-{
-    const QString suffix = info.suffix().toLower();
-    return suffix == QLatin1String("sqlite") || suffix == QLatin1String("sqlite3")
-        || suffix == QLatin1String("db");
-}
 
 QString normalizedPath(const QString &path)
 {
@@ -56,6 +52,30 @@ bool isPostgresProviderKey(const QString &key)
 
 } // namespace
 
+class BrowserTree : public QTreeWidget
+{
+public:
+    explicit BrowserTree(BrowserDock *dock, QWidget *parent = nullptr)
+        : QTreeWidget(parent)
+        , mDock(dock)
+    {
+    }
+
+protected:
+    QMimeData *mimeData(const QList<QTreeWidgetItem *> &items) const override
+    {
+        if (items.size() != 1)
+            return nullptr;
+        const BrowserDock::NodeData data = mDock->mNodes.value(items.first());
+        if (data.kind != BrowserDock::NodeKind::OsmFile || data.path.isEmpty())
+            return nullptr;
+        return createBrowserFileMimeData(data.path);
+    }
+
+private:
+    BrowserDock *mDock = nullptr;
+};
+
 BrowserDock::BrowserDock(QWidget *parent, const QString &settingsFile)
     : QDockWidget(tr("浏览器"), parent)
     , mSettings(settingsFile)
@@ -64,7 +84,7 @@ BrowserDock::BrowserDock(QWidget *parent, const QString &settingsFile)
     setAllowedAreas(Qt::AllDockWidgetAreas);
     setMinimumWidth(200);
 
-    mTree = new QTreeWidget(this);
+    mTree = new BrowserTree(this, this);
     mTree->setObjectName(QStringLiteral("BrowserTree"));
     mTree->setHeaderHidden(true);
     mTree->setUniformRowHeights(true);
@@ -72,6 +92,9 @@ BrowserDock::BrowserDock(QWidget *parent, const QString &settingsFile)
     mTree->setSelectionMode(QAbstractItemView::SingleSelection);
     mTree->setContextMenuPolicy(Qt::CustomContextMenu);
     mTree->setExpandsOnDoubleClick(true);
+    mTree->setDragEnabled(true);
+    mTree->setDragDropMode(QAbstractItemView::DragOnly);
+    mTree->setDefaultDropAction(Qt::CopyAction);
     setWidget(mTree);
 
     connect(mTree, &QTreeWidget::itemExpanded, this, &BrowserDock::onItemExpanded);
@@ -410,14 +433,25 @@ void BrowserDock::loadFolder(QTreeWidgetItem *item, const QString &path)
         addPlaceholder(child);
     }
     for (const QFileInfo &entry : entries) {
-        if (!entry.isFile() || !isSqliteFile(entry))
+        if (!entry.isFile())
             continue;
-        NodeData childData;
-        childData.kind = NodeKind::SqliteFile;
-        childData.providerKey = QStringLiteral("sqlite");
-        childData.path = normalizedPath(entry.absoluteFilePath());
-        makeItem(item, entry.fileName(), QStringLiteral("browser-sqlite"),
-                 NodeKind::SqliteFile, childData);
+        const QString absolute = normalizedPath(entry.absoluteFilePath());
+        if (isOsmMapFile(absolute)) {
+            NodeData childData;
+            childData.kind = NodeKind::OsmFile;
+            childData.path = absolute;
+            QTreeWidgetItem *child = makeItem(
+                item, entry.fileName(), QStringLiteral("browser-osm"),
+                NodeKind::OsmFile, childData);
+            child->setToolTip(0, absolute);
+        } else if (isSqliteDatabaseFile(absolute)) {
+            NodeData childData;
+            childData.kind = NodeKind::SqliteFile;
+            childData.providerKey = QStringLiteral("sqlite");
+            childData.path = absolute;
+            makeItem(item, entry.fileName(), QStringLiteral("browser-sqlite"),
+                     NodeKind::SqliteFile, childData);
+        }
     }
 
     data = mNodes.value(item);

@@ -29,6 +29,61 @@ QTreeWidgetItem *findTopLevelItem(QTreeWidget *tree, const QString &text)
     return nullptr;
 }
 
+QTreeWidgetItem *findChildItem(QTreeWidgetItem *parent, const QString &text)
+{
+    for (int i = 0; i < parent->childCount(); ++i) {
+        if (parent->child(i)->text(0) == text)
+            return parent->child(i);
+    }
+    return nullptr;
+}
+
+QString driveRootFor(const QString &path)
+{
+#ifdef Q_OS_WIN
+    const QString absolute = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    return absolute.left(2); // "C:"
+#else
+    Q_UNUSED(path);
+    return QStringLiteral("/");
+#endif
+}
+
+QTreeWidgetItem *expandToFolder(QTreeWidget *tree, const QString &path)
+{
+    const QString root = driveRootFor(path);
+    QTreeWidgetItem *item = nullptr;
+    for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+        const QString label = tree->topLevelItem(i)->text(0);
+        if (label.startsWith(root, Qt::CaseInsensitive)) {
+            item = tree->topLevelItem(i);
+            break;
+        }
+    }
+    if (!item)
+        return nullptr;
+
+    tree->expandItem(item);
+    const QString absolute = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    const QStringList parts = absolute.mid(root.size()).split(
+        QLatin1Char('/'), Qt::SkipEmptyParts);
+    for (const QString &part : parts) {
+        QTreeWidgetItem *next = nullptr;
+        for (int i = 0; i < item->childCount(); ++i) {
+            if (item->child(i)->text(0)
+                    .compare(part, Qt::CaseInsensitive) == 0) {
+                next = item->child(i);
+                break;
+            }
+        }
+        if (!next)
+            return nullptr;
+        item = next;
+        tree->expandItem(item);
+    }
+    return item;
+}
+
 } // namespace
 
 using namespace app;
@@ -43,6 +98,8 @@ private slots:
 
     void fileTypeDetection();
     void browserFileMimeRoundTrip();
+    void folderListsLoadableFiles();
+    void osmFileHasNoChildren();
     void dialogValidationAndAutoName();
     void dialogDuplicateNameRejected();
     void dialogEditKeepsId();
@@ -111,6 +168,61 @@ void TestBrowser::browserFileMimeRoundTrip()
     garbage.setData(QLatin1String(kBrowserFileMimeType),
                     QByteArray::fromHex("fffe"));
     QVERIFY(browserFileFromMimeData(&garbage).isEmpty());
+}
+
+void TestBrowser::folderListsLoadableFiles()
+{
+    // Browser 不列出隐藏目录；系统临时目录通常位于隐藏的 AppData 下，
+    // 因此把测试目录放在当前构建目录里，确保逐级展开时路径可见。
+    QTemporaryDir dir(QDir::currentPath() + QStringLiteral("/browser-test-XXXXXX"));
+    QVERIFY(dir.isValid());
+    QVERIFY(QDir(dir.path()).mkdir(QStringLiteral("sub")));
+    for (const QString &name : {QStringLiteral("a.osm"), QStringLiteral("b.pbf"),
+                                QStringLiteral("c.osmx"), QStringLiteral("d.sqlite"),
+                                QStringLiteral("e.txt")}) {
+        QFile file(dir.filePath(name));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("x");
+    }
+
+    BrowserDock dock(nullptr, mIni);
+    auto *tree = dock.findChild<QTreeWidget *>(QStringLiteral("BrowserTree"));
+    QVERIFY(tree);
+    QTreeWidgetItem *folder = expandToFolder(tree, dir.path());
+    QVERIFY(folder);
+
+    QStringList texts;
+    for (int i = 0; i < folder->childCount(); ++i)
+        texts.append(folder->child(i)->text(0));
+    QCOMPARE(texts, QStringList({QStringLiteral("sub"), QStringLiteral("a.osm"),
+                                 QStringLiteral("b.pbf"), QStringLiteral("c.osmx"),
+                                 QStringLiteral("d.sqlite")}));
+}
+
+void TestBrowser::osmFileHasNoChildren()
+{
+    // Browser 不列出隐藏目录；系统临时目录通常位于隐藏的 AppData 下，
+    // 因此把测试目录放在当前构建目录里，确保逐级展开时路径可见。
+    QTemporaryDir dir(QDir::currentPath() + QStringLiteral("/browser-test-XXXXXX"));
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("roads.osm"));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("<osm version=\"0.6\"/>");
+    file.close();
+
+    BrowserDock dock(nullptr, mIni);
+    auto *tree = dock.findChild<QTreeWidget *>(QStringLiteral("BrowserTree"));
+    QVERIFY(tree);
+    QTreeWidgetItem *folder = expandToFolder(tree, dir.path());
+    QVERIFY(folder);
+    QTreeWidgetItem *osm = findChildItem(folder, QStringLiteral("roads.osm"));
+    QVERIFY(osm);
+    QCOMPARE(osm->childCount(), 0);
+    QCOMPARE(osm->toolTip(0),
+             QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
+    tree->expandItem(osm);
+    QCOMPARE(osm->childCount(), 0);
 }
 
 void TestBrowser::dialogValidationAndAutoName()
