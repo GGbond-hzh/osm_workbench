@@ -52,13 +52,14 @@ void TestBrowserWorker::sqliteListing()
     QCOMPARE(args.at(2).toString(), QString());
 
     const auto layers = args.at(1).value<QVector<core::DataProviderLayerInfo>>();
-    QCOMPARE(layers.size(), 3);
+    QCOMPARE(layers.size(), 4);
     QStringList names;
     for (const auto &layer : layers)
         names.append(layer.name);
     names.sort();
     QCOMPARE(names, (QStringList{ QStringLiteral("nokey"),
                                   QStringLiteral("parcels"),
+                                  QStringLiteral("plain"),
                                   QStringLiteral("roads") }));
 }
 

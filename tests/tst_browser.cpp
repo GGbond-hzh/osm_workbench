@@ -1,8 +1,12 @@
 #include "browser/browserdrag.h"
 #include "browser/browserfiletypes.h"
 #include "browser/browsersettings.h"
+#include "databasetable.h"
+#include "io/provider/DataSourceURI.h"
+#include "io/provider/SqlSession.h"
 #include "ui/docks/browserdock.h"
 #include "ui/dialogs/postgresconnectiondialog.h"
+#include "vectorlayers.h"
 
 #include <QByteArray>
 #include <QDir>
@@ -108,6 +112,8 @@ private slots:
     void postgresRootShowsSavedConnections();
     void addSqliteDatabaseAddsOnce();
     void addSqliteDatabaseRejectsMissingFile();
+    void databaseTableMimeRoundTrip();
+    void sqliteTableContextMenuAndPayload();
 
 private:
     QTemporaryDir mTempDir;
@@ -454,6 +460,107 @@ void TestBrowser::addSqliteDatabaseRejectsMissingFile()
     dock.addSqliteDatabase(mTempDir.filePath(QStringLiteral("missing.sqlite")));
     QCOMPARE(spy.count(), 1);
     QVERIFY(spy.first().at(0).toString().contains(QStringLiteral("不存在")));
+}
+
+void TestBrowser::databaseTableMimeRoundTrip()
+{
+    DatabaseTable table;
+    table.providerKey = QStringLiteral("postgresql");
+    table.host = QStringLiteral("db.example");
+    table.port = 5432;
+    table.database = QStringLiteral("gis");
+    table.userName = QStringLiteral("alice");
+    table.password = QStringLiteral("topsecret");
+    table.schema = QStringLiteral("public");
+    table.name = QStringLiteral("roads");
+    table.geometryColumn = QStringLiteral("geom");
+    table.keyColumn = QStringLiteral("fid");
+    table.wkbTypeName = QStringLiteral("LineString");
+    table.crsAuthId = QStringLiteral("EPSG:4326");
+
+    std::unique_ptr<QMimeData> mime(createDatabaseTableMimeData(table));
+    QVERIFY(mime);
+    QVERIFY(isDatabaseTableMime(mime.get()));
+
+    DatabaseTable parsed;
+    QVERIFY(databaseTableFromMimeData(mime.get(), &parsed));
+    QCOMPARE(parsed.displayName(), QStringLiteral("public.roads"));
+    QCOMPARE(parsed.providerKey, QStringLiteral("postgresql"));
+    QCOMPARE(parsed.geometryColumn, QStringLiteral("geom"));
+    QCOMPARE(parsed.keyColumn, QStringLiteral("fid"));
+    QCOMPARE(parsed.layerId(), table.layerId());
+    // 密码随载荷在本进程内传递，但展示文本里绝不能出现
+    QCOMPARE(parsed.password, QStringLiteral("topsecret"));
+    QVERIFY(!parsed.sourceText().contains(QStringLiteral("topsecret")));
+
+    // 与 OSM 文件的 MIME 互不干扰
+    QMimeData other;
+    DatabaseTable ignored;
+    QVERIFY(!isDatabaseTableMime(&other));
+    QVERIFY(!databaseTableFromMimeData(&other, &ignored));
+    QVERIFY(!databaseTableFromMimeData(nullptr, &ignored));
+
+    QMimeData garbage;
+    garbage.setData(QLatin1String(kDatabaseTableMimeType), QByteArrayLiteral("not json"));
+    // 格式存在即认为是数据库表载荷；但内容损坏时必须解析失败（由调用方弹窗提示）
+    QVERIFY(isDatabaseTableMime(&garbage));
+    QVERIFY(!databaseTableFromMimeData(&garbage, &ignored));
+}
+
+void TestBrowser::sqliteTableContextMenuAndPayload()
+{
+    const QString path = mTempDir.filePath(QStringLiteral("catalog2.sqlite"));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.close();
+
+    // 用 core 的建表接口造一张属性表：不依赖 mod_spatialite，重点验证菜单与载荷。
+    core::DataSourceURI uri;
+    uri.setProviderKey(QStringLiteral("sqlite"));
+    uri.setPath(path);
+    core::TableDefinition definition;
+    definition.name = QStringLiteral("poi");
+    definition.spatial = false;
+    definition.fields = {{QStringLiteral("name"), core::SqlFieldType::Text}};
+    QString error;
+    QVERIFY2(core::createTable(uri, definition, &error), qPrintable(error));
+
+    BrowserDock dock(nullptr, mIni);
+    auto *tree = dock.findChild<QTreeWidget *>(QStringLiteral("BrowserTree"));
+    QVERIFY(tree);
+    dock.addSqliteDatabase(path);
+
+    QTreeWidgetItem *root = findTopLevelItem(tree, QStringLiteral("SQLite"));
+    QVERIFY(root);
+    QTreeWidgetItem *dbItem = root->child(0);
+    QVERIFY(dbItem);
+
+    // 库节点：新建表格 / 执行 SQL / 刷新
+    QCOMPARE(dock.contextMenuActionTexts(dbItem),
+             (QStringList{QStringLiteral("新建表格…"), QStringLiteral("执行 SQL…"),
+                          QStringLiteral("刷新")}));
+
+    // 表格节点：多出「导入到图层」，且排在最前（仿 QGIS 的右键顺序）
+    tree->expandItem(dbItem);
+    QTRY_VERIFY_WITH_TIMEOUT(findChildItem(dbItem, QStringLiteral("poi")) != nullptr, 15000);
+    QTreeWidgetItem *tableItem = findChildItem(dbItem, QStringLiteral("poi"));
+    QVERIFY(tableItem);
+    QCOMPARE(dock.contextMenuActionTexts(tableItem),
+             (QStringList{QStringLiteral("导入到图层"), QStringLiteral("新建表格…"),
+                          QStringLiteral("执行 SQL…"), QStringLiteral("刷新")}));
+
+    // 拖放载荷：拖到图层面板/画布时随行的是这张表的完整描述
+    std::unique_ptr<QMimeData> mime(
+        tree->model()->mimeData({tree->indexFromItem(tableItem)}));
+    QVERIFY(mime);
+    DatabaseTable table;
+    QVERIFY(databaseTableFromMimeData(mime.get(), &table));
+    QCOMPARE(table.providerKey, QStringLiteral("sqlite"));
+    QCOMPARE(table.name, QStringLiteral("poi"));
+    QCOMPARE(table.path, QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
+    QVERIFY(!table.spatial);
+    // 属性表被拖进画布时，主窗口正是拿这个原因弹警告框
+    QVERIFY(!unsupportedTableReason(table).isEmpty());
 }
 
 QTEST_MAIN(TestBrowser)
