@@ -28,6 +28,7 @@ add_library(osm_core STATIC
     io/provider/DataProvider.cpp
     io/provider/DataSourceURI.cpp
     io/provider/FeatureIterator.cpp
+    io/provider/SqlSession.cpp
     io/provider/MemoryDataProvider.cpp
     io/provider/PostgresDataProvider.cpp
     io/provider/DataProviderRegistry.cpp

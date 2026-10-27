@@ -27,6 +27,12 @@ struct DataProviderLayerInfo
     WkbType wkbType = WkbType::Unknown;
     CoordinateReferenceSystem crs;
     QString issue;             ///< 非空表示该层无法由 Provider 打开的原因
+    /**
+     * 是否空间表（含几何列）。false 表示普通属性表：它可以出现在 Browser 里
+     * 供用户识别数据库内容、执行 SQL，但不能作为图层打开。
+     * 缺省 true 保持既有调用点的语义不变。
+     */
+    bool spatial = true;
 };
 
 class DataProviderCatalog

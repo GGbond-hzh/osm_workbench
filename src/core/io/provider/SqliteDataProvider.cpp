@@ -497,30 +497,20 @@ public:
         if (!mDb && !open(error))
             return false;
 
-        {
-            Statement stmt;
-            if (!prepareSql(mDb,
-                            QStringLiteral("SELECT 1 FROM sqlite_master "
-                                           "WHERE name = 'geometry_columns' COLLATE NOCASE LIMIT 1"),
-                            stmt.out(), error)) {
-                return false;
-            }
-            if (sqlite3_step(stmt.get()) != SQLITE_ROW) {
-                *error = QStringLiteral("不是 SpatiaLite 空间数据库（缺少 geometry_columns）");
-                return false;
-            }
-        }
+        // 先判断是否 SpatiaLite 库。普通 SQLite 库同样要能浏览——用户需要
+        // 看到库里有哪些表、对它们执行 SQL，只是这些表不能作为图层打开。
+        const bool spatialite = hasGeometryColumns(error);
+        if (!error->isEmpty())
+            return false;
 
-        QVector<DataProviderLayerInfo> result;
-        QHash<QString, QString> keyCache;
-        QHash<QString, QString> issueCache;
-        {
+        // 表清单以 sqlite_master 为准（普通表 + 空间表都在里面）；
+        // 几何信息再从 geometry_columns 关联，两边都按名字大小写不敏感匹配。
+        QHash<QString, DataProviderLayerInfo> geometryByTable;
+        if (spatialite) {
             Statement stmt;
             const QString sql = QStringLiteral(
                 "SELECT g.f_table_name, g.f_geometry_column, g.geometry_type, g.srid "
                 "FROM geometry_columns g "
-                "JOIN sqlite_master m "
-                "  ON m.name = g.f_table_name COLLATE NOCASE AND m.type = 'table' "
                 "ORDER BY g.f_table_name COLLATE NOCASE, g.f_geometry_column COLLATE NOCASE");
             if (!prepareSql(mDb, sql, stmt.out(), error))
                 return false;
@@ -536,21 +526,76 @@ public:
                 const int srid = sqlite3_column_int(stmt.get(), 3);
                 if (srid > 0)
                     info.crs = CoordinateReferenceSystem::fromEpsgCode(srid);
-
-                if (!keyCache.contains(info.name)) {
-                    QString key;
-                    QString issue;
-                    if (!determineSqliteKey(mDb, info.name, &key, &issue, error))
-                        return false;
-                    keyCache.insert(info.name, key);
-                    issueCache.insert(info.name, issue);
-                }
-                info.keyColumn = keyCache.value(info.name);
-                info.issue = issueCache.value(info.name);
-                result.append(info);
+                // 同一张表可能有多个几何列：第一列决定节点身份，其余列
+                // 以「名字 + 几何列」区分成额外条目。
+                const QString key = info.name.toCaseFolded();
+                if (!geometryByTable.contains(key))
+                    geometryByTable.insert(key, info);
+                else
+                    geometryByTable.insert(key + QLatin1Char('\n') + info.geometryColumn, info);
             }
             if (rc != SQLITE_DONE) {
                 *error = sqliteMessage(mDb, QStringLiteral("读取 geometry_columns 失败"));
+                return false;
+            }
+        }
+
+        QVector<DataProviderLayerInfo> result;
+        QHash<QString, QString> keyCache;
+        QHash<QString, QString> issueCache;
+        {
+            Statement stmt;
+            if (!prepareSql(mDb,
+                            QStringLiteral("SELECT name FROM sqlite_master "
+                                           "WHERE type = 'table' ORDER BY name COLLATE NOCASE"),
+                            stmt.out(), error)) {
+                return false;
+            }
+            int rc = SQLITE_OK;
+            while ((rc = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+                const QString table = QString::fromUtf8(
+                    reinterpret_cast<const char *>(sqlite3_column_text(stmt.get(), 0)));
+                if (isInternalTable(table))
+                    continue;
+
+                const QString folded = table.toCaseFolded();
+                DataProviderLayerInfo info;
+                if (geometryByTable.contains(folded)) {
+                    info = geometryByTable.value(folded);
+                } else {
+                    info.name = table;
+                    info.spatial = false;
+                }
+                if (info.name.isEmpty())
+                    info.name = table;
+
+                if (!keyCache.contains(table)) {
+                    QString key;
+                    QString issue;
+                    if (!determineSqliteKey(mDb, table, &key, &issue, error))
+                        return false;
+                    keyCache.insert(table, key);
+                    // 属性表不需要主键就能浏览，因此不把「缺主键」当问题报出来。
+                    issueCache.insert(table, info.spatial ? issue : QString());
+                }
+                info.keyColumn = keyCache.value(table);
+                info.issue = issueCache.value(table);
+                if (!info.spatial)
+                    info.issue.clear();
+                result.append(info);
+
+                // 追加同表的其他几何列（多几何列的表在 Browser 里显示为多行）。
+                for (auto it = geometryByTable.constBegin(); it != geometryByTable.constEnd(); ++it) {
+                    if (!it.key().startsWith(folded + QLatin1Char('\n')))
+                        continue;
+                    DataProviderLayerInfo extra = it.value();
+                    extra.keyColumn = keyCache.value(table);
+                    extra.issue = issueCache.value(table);
+                    result.append(extra);
+                }
+            }
+            if (rc != SQLITE_DONE) {
+                *error = sqliteMessage(mDb, QStringLiteral("读取 sqlite_master 失败"));
                 return false;
             }
         }
@@ -560,6 +605,60 @@ public:
     }
 
 private:
+    /// geometry_columns 是否存在；查询失败时写入 @a error。
+    bool hasGeometryColumns(QString *error)
+    {
+        Statement stmt;
+        if (!prepareSql(mDb,
+                        QStringLiteral("SELECT 1 FROM sqlite_master "
+                                       "WHERE name = 'geometry_columns' COLLATE NOCASE LIMIT 1"),
+                        stmt.out(), error)) {
+            return false;
+        }
+        return sqlite3_step(stmt.get()) == SQLITE_ROW;
+    }
+
+    /// SpatiaLite / SQLite 自身维护的元数据表，不属于用户数据。
+    static bool isInternalTable(const QString &name)
+    {
+        if (name.startsWith(QLatin1String("sqlite_"), Qt::CaseInsensitive))
+            return true;
+        // SpatiaLite 的元数据表：InitSpatialMetadata() 一次会建出十几张，除
+        // geometry_columns 本身外还有 *_auth / *_field_infos / *_statistics /
+        // *_time 等派生表，逐张列举既冗长又容易漏，这里按族前缀统一排除。
+        static const QStringList families = {
+            QStringLiteral("geometry_columns"),
+            QStringLiteral("views_geometry_columns"),
+            QStringLiteral("virts_geometry_columns"),
+        };
+        for (const QString &family : families) {
+            if (name.startsWith(family, Qt::CaseInsensitive))
+                return true;
+        }
+        static const QStringList internal = {
+            QStringLiteral("spatial_ref_sys"),
+            QStringLiteral("spatial_ref_sys_aux"),
+            QStringLiteral("spatialite_history"),
+            QStringLiteral("topologies"),
+            QStringLiteral("topology_layers"),
+            QStringLiteral("sql_statements_log"),
+            QStringLiteral("data_licenses"),
+            QStringLiteral("ElementaryGeometries"),
+            QStringLiteral("SpatialIndex"),
+            QStringLiteral("KNN"),
+            QStringLiteral("KNN2"),
+            QStringLiteral("sqlite_stat1"),
+        };
+        for (const QString &candidate : internal) {
+            if (name.compare(candidate, Qt::CaseInsensitive) == 0)
+                return true;
+        }
+        // SpatialIndex 虚拟表的 R*Tree 影子表（idx_<表>_<列>）
+        if (name.startsWith(QLatin1String("idx_"), Qt::CaseInsensitive))
+            return true;
+        return false;
+    }
+
     // 目录浏览优先以 SQLITE_OPEN_READONLY 打开；若只读打开失败（例如热日志恢复
     // 需要写权限），或只读连接下 SpatiaLite 扩展加载失败，则回退到
     // SQLITE_OPEN_READWRITE。目录查询仍只执行 SELECT/PRAGMA，不修改数据库内容。
