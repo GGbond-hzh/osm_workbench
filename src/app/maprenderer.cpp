@@ -150,7 +150,7 @@ MapRenderFrame renderMapFrame(const MapRenderRequest &request, MapProgress progr
             return {};
         flushLines();
         painter.resetTransform();
-        if ((layers & 1) && (scene.points.size() < 2000 || request.zoom >= 8)) {
+        if ((layers & 1) && (scene.densePoints || scene.points.size() < 2000 || request.zoom >= 8)) {
             const auto candidates = scene.queryPoints(visible);
             frame.pointCandidates += candidates.size();
             QSet<quint64> occupied;

@@ -32,6 +32,9 @@ struct MapScene {
     QVector<qint64> pointIds;
     QHash<int, QVector<osm::Tag>> pointTags; // Only tagged nodes allocate a tag entry.
     osm::Bounds bounds;
+    // 数据库图层（点表）没有「未标注节点」的概念，也不该受 OSM 的点密度保护
+    // 限制——否则缩到全国范围时用户会以为表是空的。
+    bool densePoints = false;
     static constexpr int GridSize = 64;
     QVector<QVector<int>> featureCells;
     QVector<QVector<int>> pointCells;
