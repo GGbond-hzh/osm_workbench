@@ -97,6 +97,15 @@ private:
     bool beginWriteScope(bool *autoTransaction, QString *error);
     bool endWriteScope(bool success, bool autoTransaction, QString *error);
 
+    /**
+     * 迭代器销毁时回调。QSqlQuery 内部持有 QSqlDriver 指针，而 close() 会
+     * removeDatabase()；若还有活着的迭代器就移除连接，查询析构时访问的是已
+     * 释放的驱动，表现为 Qt6Sql.dll 里的 0xC0000005（导入完成即闪退）。
+     * 因此 close() 在还有迭代器时只标记「待关闭」，等最后一个迭代器销毁后
+     * 才真正移除连接。
+     */
+    void releaseIterator();
+
     QString mConnectionName;   // 唯一 Qt 连接名；URL 里不出现密码
     QString mSchema;
     QString mTable;
@@ -106,8 +115,10 @@ private:
     CoordinateReferenceSystem mCrs;
     WkbType mWkbType = WkbType::Unknown;
     int mSrid = 0;
+    int mActiveIterators = 0;  // 未销毁的 FeatureIterator 数量
     bool mOpen = false;
     bool mInTransaction = false;
+    bool mClosePending = false;
 };
 
 } // namespace core

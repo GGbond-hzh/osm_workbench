@@ -50,6 +50,7 @@ private slots:
 
     void openAndMetadata();
     void iterate();
+    void iteratorOutlivesProviderClose();
     void filters();
     void crudAndPersistence();
     void batchIsAtomic();
@@ -320,6 +321,46 @@ void TestPostgresProvider::iterate()
 
     const Feature noGeom = features.value(3);
     QVERIFY(noGeom.geometry().isNull());
+}
+
+// 回归：迭代器比 provider->close() 活得久时不能崩。
+// QSqlQuery 内部保存 QSqlDriver 裸指针，close() 里的 removeDatabase() 若在查询
+// 还活着时执行，查询析构就会访问已释放的驱动——线上表现为「导入完成即闪退，
+// 故障模块 Qt6Sql.dll、异常码 0xC0000005」。close() 现在会等到最后一个迭代器
+// 销毁后才真正移除连接。
+void TestPostgresProvider::iteratorOutlivesProviderClose()
+{
+    if (!requireAvailable())
+        return;
+    const QString schema = createFixture(QStringLiteral("closeorder"));
+    QVERIFY2(!schema.isEmpty(), qPrintable(mFixtureError));
+
+    QString error;
+    auto provider = PostgresDataProvider::fromUri(makeUri(schema, QStringLiteral("roads")),
+                                                  &error);
+    QVERIFY2(provider, qPrintable(error));
+
+    {
+        FeatureIterator it = provider->getFeatures();
+        Feature f;
+        int count = 0;
+        while (it.nextFeature(f))
+            ++count;
+        QCOMPARE(count, 3);
+        provider->close();
+        QVERIFY(!provider->isValid());
+        // 关键：迭代器在 close() 之后才析构
+    }
+
+    // 关闭后重新打开同一张表必须正常（连接名不能残留、也不能互相干扰）
+    auto reopened = PostgresDataProvider::fromUri(makeUri(schema, QStringLiteral("roads")),
+                                                  &error);
+    QVERIFY2(reopened, qPrintable(error));
+    FeatureIterator again = reopened->getFeatures();
+    Feature f;
+    QVERIFY(again.nextFeature(f));
+    QVERIFY(again.lastError().isEmpty());
+    again.close();
 }
 
 void TestPostgresProvider::filters()

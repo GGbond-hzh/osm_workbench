@@ -488,68 +488,82 @@ VectorLayerResult buildVectorLayer(const DatabaseTable &table, std::atomic_bool 
         transform = [](QPointF point) { return fromWebMercator(point); };
 
     auto scene = std::make_shared<MapScene>();
-    auto iterator = provider->getFeatures();
     core::Feature feature;
     qint64 imported = 0;
     qint64 skipped = 0;
     bool truncated = false;
+    bool cancelled = false;
+    QString iterationError;
 
-    while (iterator.nextFeature(feature)) {
-        if (cancel && cancel->load(std::memory_order_relaxed)) {
-            provider->close();
-            result.error = QStringLiteral("已取消导入");
-            return result;
-        }
-        if (imported >= kMaxImportedFeatures) {
-            truncated = true;
-            break;
-        }
+    // 迭代器必须在 provider->close() 之前析构。
+    // PostgreSQL 的 QSqlQuery 内部持有 QSqlDriver 指针，provider->close() 会
+    // removeDatabase()；若此时查询对象还活着，它析构访问的就是已经释放的驱动，
+    // 表现为 Qt6Sql.dll 里的 0xC0000005（导入完成后立刻闪退）。
+    // 顺带在 SQL 层就加上 LIMIT：否则 PostGIS 会把整表结果读到客户端，
+    // 大表导入时内存会先被撑爆，而不是像这里一样稳定地截断。
+    {
+        auto iterator = provider->getFeatures(
+            core::FeatureRequest().setLimit(int(kMaxImportedFeatures)));
+        while (iterator.nextFeature(feature)) {
+            if (cancel && cancel->load(std::memory_order_relaxed)) {
+                cancelled = true;
+                break;
+            }
+            if (imported >= kMaxImportedFeatures) {
+                truncated = true;
+                break;
+            }
 
-        const QByteArray wkb = feature.geometry().asWkb();
-        WkbDecodeResult decoded;
-        QString decodeError;
-        if (wkb.isEmpty() || !decodeWkbGeometry(wkb, &decoded, &decodeError, transform)) {
-            ++skipped;
-            continue;
-        }
+            const QByteArray wkb = feature.geometry().asWkb();
+            WkbDecodeResult decoded;
+            QString decodeError;
+            if (wkb.isEmpty()
+                || !decodeWkbGeometry(wkb, &decoded, &decodeError, transform)) {
+                ++skipped;
+                continue;
+            }
 
-        const qint64 id = feature.id().value();
-        for (const QPointF &point : std::as_const(decoded.points)) {
-            scene->points.append(point);
-            scene->pointIds.append(id);
+            const qint64 id = feature.id().value();
+            for (const QPointF &point : std::as_const(decoded.points)) {
+                scene->points.append(point);
+                scene->pointIds.append(id);
+            }
+            if (decoded.boundsValid)
+                includeBounds(&scene->bounds, decoded.bounds());
+            if (decoded.hasArea && !decoded.areas.isEmpty()) {
+                MapFeature mapFeature;
+                mapFeature.id = id;
+                mapFeature.path = decoded.areas;
+                mapFeature.path.setFillRule(Qt::OddEvenFill);
+                mapFeature.bounds = decoded.areas.boundingRect();
+                mapFeature.style = MapFeature::Generic;
+                mapFeature.layer = 2;
+                mapFeature.area = true;
+                includeBounds(&scene->bounds, mapFeature.bounds);
+                scene->features.append(std::move(mapFeature));
+            }
+            if (decoded.hasLine && !decoded.lines.isEmpty()) {
+                MapFeature mapFeature;
+                mapFeature.id = id;
+                mapFeature.path = decoded.lines;
+                mapFeature.bounds = decoded.lines.boundingRect();
+                mapFeature.style = MapFeature::Generic;
+                mapFeature.layer = 1;
+                mapFeature.area = false;
+                includeBounds(&scene->bounds, mapFeature.bounds);
+                scene->features.append(std::move(mapFeature));
+            }
+            ++imported;
         }
-        if (decoded.boundsValid)
-            includeBounds(&scene->bounds, decoded.bounds());
-        if (decoded.hasArea && !decoded.areas.isEmpty()) {
-            MapFeature mapFeature;
-            mapFeature.id = id;
-            mapFeature.path = decoded.areas;
-            mapFeature.path.setFillRule(Qt::OddEvenFill);
-            mapFeature.bounds = decoded.areas.boundingRect();
-            mapFeature.style = MapFeature::Generic;
-            mapFeature.layer = 2;
-            mapFeature.area = true;
-            includeBounds(&scene->bounds, mapFeature.bounds);
-            scene->features.append(std::move(mapFeature));
-        }
-        if (decoded.hasLine && !decoded.lines.isEmpty()) {
-            MapFeature mapFeature;
-            mapFeature.id = id;
-            mapFeature.path = decoded.lines;
-            mapFeature.bounds = decoded.lines.boundingRect();
-            mapFeature.style = MapFeature::Generic;
-            mapFeature.layer = 1;
-            mapFeature.area = false;
-            includeBounds(&scene->bounds, mapFeature.bounds);
-            scene->features.append(std::move(mapFeature));
-        }
-        ++imported;
-    }
-
-    const QString iterationError = iterator.lastError();
-    iterator.close();
+        iterationError = iterator.lastError();
+        iterator.close();
+    }   // 迭代器在这里析构，之后才允许关连接
     provider->close();
 
+    if (cancelled) {
+        result.error = QStringLiteral("已取消导入");
+        return result;
+    }
     if (!iterationError.isEmpty()) {
         result.error = QStringLiteral("读取「%1」失败：%2").arg(result.displayName, iterationError);
         return result;

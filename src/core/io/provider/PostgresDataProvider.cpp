@@ -15,6 +15,7 @@
 
 #include <QtCore/qatomic.h>
 #include <QtCore/qdatetime.h>
+#include <QtCore/qpointer.h>
 #include <QtCore/qstringlist.h>
 #include <QtCore/qurl.h>
 #include <QtSql/qsqldatabase.h>
@@ -399,12 +400,13 @@ private:
 class PostgresFeatureIteratorBackend : public FeatureIteratorBackend
 {
 public:
-    PostgresFeatureIteratorBackend(const PostgresDataProvider *provider,
+    PostgresFeatureIteratorBackend(PostgresDataProvider *provider,
                                    const FeatureRequest &request)
         : mProvider(provider)
         , mRequest(request)
         , mQuery(QSqlDatabase::database(provider->mConnectionName, false))
     {
+        ++mProvider->mActiveIterators;
         if (!provider->mOpen) {
             mValid = false;
             mError = QStringLiteral("数据源已关闭");
@@ -508,6 +510,17 @@ public:
         mValid = false;
     }
 
+    ~PostgresFeatureIteratorBackend() override
+    {
+        // 先把结果集和查询对象本身释放掉，再通知 Provider：这样即使 Provider
+        // 此刻正等着移除连接，也不会再有 QSqlQuery 握着已释放的驱动。
+        if (mQuery.isActive())
+            mQuery.finish();
+        mQuery = QSqlQuery();
+        if (mProvider)
+            mProvider->releaseIterator();
+    }
+
     bool isValid() const override { return mValid; }
     QString lastError() const override { return mError; }
 
@@ -562,6 +575,10 @@ private:
         if (!prepareQuery(mQuery, sql, QStringLiteral("准备查询失败"), error))
             return false;
 
+        // 只向前遍历：QPSQL 在非 forward-only 模式下会把整个结果集缓存在
+        // 客户端，几十万行的几何一次性读进内存会明显拖慢导入，也可能把进程撑爆。
+        mQuery.setForwardOnly(true);
+
         int pos = 0;
         if (mRequest.hasFilterFids()) {
             for (const FeatureId id : mRequest.filterFids())
@@ -581,7 +598,7 @@ private:
         return true;
     }
 
-    const PostgresDataProvider *mProvider = nullptr;
+    QPointer<PostgresDataProvider> mProvider;
     FeatureRequest mRequest;
     QSqlQuery mQuery;
     QSet<int> mSubset;
@@ -1614,9 +1631,31 @@ void PostgresDataProvider::close()
         }
     }
 
+    // 还有迭代器活着就不能移除连接：QSqlQuery 里保存的是 QSqlDriver 裸指针，
+    // removeDatabase() 之后查询对象析构会访问已释放的内存，进程直接 0xC0000005。
+    // 这里只登记待关闭，由最后一个迭代器的析构回调真正执行。
+    mOpen = false;
+    if (mActiveIterators > 0) {
+        mClosePending = true;
+        return;
+    }
+
     QSqlDatabase::removeDatabase(mConnectionName);
     mConnectionName.clear();
-    mOpen = false;
+}
+
+void PostgresDataProvider::releaseIterator()
+{
+    if (mActiveIterators > 0)
+        --mActiveIterators;
+    if (mActiveIterators > 0 || !mClosePending)
+        return;
+
+    mClosePending = false;
+    if (mConnectionName.isEmpty())
+        return;
+    QSqlDatabase::removeDatabase(mConnectionName);
+    mConnectionName.clear();
 }
 
 } // namespace core

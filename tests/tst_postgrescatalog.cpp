@@ -186,8 +186,9 @@ QString TestPostgresCatalog::createFixture(const QString &suffix, QString *error
                     " code integer NOT NULL,"
                     " label text, geom geometry(Point, 3857))").arg(q), error)
         || !execOn(db, QStringLiteral(
-                    "CREATE UNIQUE INDEX %1_code_uq ON %1.custom (code)")
-                       .arg(q), error)
+                    // 索引名不能写成 %1_code_uq：%1 已经是带引号的标识符，
+                    // 拼出来会得到 "schema"_code_uq 这种非法名字。
+                    "CREATE UNIQUE INDEX ON %1.custom (code)").arg(q), error)
         || !execOn(db, QStringLiteral(
                     "CREATE TABLE %1.nokey ("
                     " name text PRIMARY KEY, geom geometry(Point, 4326))").arg(q), error)
@@ -240,7 +241,9 @@ void TestPostgresCatalog::listsSpatialLayers()
         if (layer.schema == schema)
             ours.append(layer);
     }
-    QCOMPARE(ours.size(), 3);
+    // 目录列出库里全部用户表：三张空间表 + plain（属性表）。
+    // 属性表只是不能当图层用，仍然要能被浏览和右键建表/执行 SQL。
+    QCOMPARE(ours.size(), 4);
 
     QHash<QString, DataProviderLayerInfo> byTable;
     for (const DataProviderLayerInfo &layer : std::as_const(ours))
@@ -248,7 +251,11 @@ void TestPostgresCatalog::listsSpatialLayers()
     QVERIFY(byTable.contains(QStringLiteral("roads")));
     QVERIFY(byTable.contains(QStringLiteral("custom")));
     QVERIFY(byTable.contains(QStringLiteral("nokey")));
-    QVERIFY(!byTable.contains(QStringLiteral("plain")));
+    QVERIFY(byTable.contains(QStringLiteral("plain")));
+
+    const DataProviderLayerInfo plain = byTable.value(QStringLiteral("plain"));
+    QVERIFY(!plain.spatial);
+    QVERIFY(plain.geometryColumn.isEmpty());
 
     const DataProviderLayerInfo roads = byTable.value(QStringLiteral("roads"));
     QCOMPARE(roads.geometryColumn, QStringLiteral("geom"));
