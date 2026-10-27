@@ -269,6 +269,33 @@ QIcon makeIcon(const QString &key, const QColor &color, int size)
         p.drawLine(QPointF(13, 11), QPointF(18, 11));
         p.drawLine(QPointF(13, 14.5), QPointF(18, 14.5));
         p.drawLine(QPointF(13, 18), QPointF(18, 18));
+    } else if (key == QLatin1String("browser-point")) {
+        // 点图层：三个实心圆，与 QGIS 的点符号一致
+        p.setBrush(color);
+        p.drawEllipse(QPointF(8, 8), 2.4, 2.4);
+        p.drawEllipse(QPointF(16, 10), 2.0, 2.0);
+        p.drawEllipse(QPointF(11, 16), 1.8, 1.8);
+        p.setBrush(Qt::NoBrush);
+    } else if (key == QLatin1String("browser-line")) {
+        // 线图层：折线 + 两个端点
+        p.drawPolyline(QPolygonF({ QPointF(3.5, 18), QPointF(9.5, 9), QPointF(15, 14),
+                                   QPointF(20.5, 5) }));
+        p.setBrush(color);
+        p.drawEllipse(QPointF(18.5, 8.5), 1.4, 1.4);
+        p.setBrush(Qt::NoBrush);
+    } else if (key == QLatin1String("browser-polygon")) {
+        // 面图层：带填充的多边形
+        QPainterPath polygon;
+        polygon.moveTo(5, 6);
+        polygon.lineTo(18, 4);
+        polygon.lineTo(21, 15);
+        polygon.lineTo(12, 21);
+        polygon.lineTo(3, 16);
+        polygon.closeSubpath();
+        QColor fill = color;
+        fill.setAlpha(60);
+        p.fillPath(polygon, fill);
+        p.drawPath(polygon);
     } else if (key == QLatin1String("browser-table")) {
         p.drawRect(QRectF(3, 4, 18, 16));
         p.drawLine(QPointF(3, 9), QPointF(21, 9));

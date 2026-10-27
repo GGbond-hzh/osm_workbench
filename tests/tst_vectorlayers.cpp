@@ -1,0 +1,376 @@
+// ============================================================================
+// tst_vectorlayers.cpp —— 数据库表 → MapScene 的转换测试
+//
+// 覆盖：
+//   · 坐标系白名单（4326/4490 直通，3857/900913 反算，其余拒绝）
+//   · 几何类型白名单
+//   · unsupportedTableReason：属性表 / 无 SRID / 不支持的坐标系给出可读原因
+//   · WKB 解码：点、线、面、EWKB 的 SRID 头、ISO 的 Z 偏移、截断载荷
+//   · buildVectorLayer 端到端：真读一张 SpatiaLite 表，校验要素数与范围
+// 依赖：SQLite + 运行期可用的 mod_spatialite；缺失时相关用例 QSKIP。
+// ============================================================================
+
+#include "databasetable.h"
+#include "vectorlayers.h"
+
+#include "support/spatialitefixture.h"
+
+#include <QFile>
+#include <QTemporaryDir>
+#include <QtTest>
+
+#include <cmath>
+#include <cstring>
+#include <memory>
+
+using namespace app;
+using namespace core;
+
+namespace {
+
+void appendU32(QByteArray &out, quint32 value)
+{
+    for (int i = 0; i < 4; ++i)
+        out.append(char((value >> (8 * i)) & 0xFFu));
+}
+
+void appendDouble(QByteArray &out, double value)
+{
+    quint64 bits = 0;
+    std::memcpy(&bits, &value, sizeof(double));
+    for (int i = 0; i < 8; ++i)
+        out.append(char((bits >> (8 * i)) & 0xFFu));
+}
+
+QByteArray wkbPoint(double x, double y, bool ewkb = false, quint32 srid = 0)
+{
+    QByteArray out;
+    out.append(char(1));   // little endian
+    quint32 type = 1u;
+    if (ewkb)
+        type |= 0x20000000u;   // EWKB SRID 标志
+    appendU32(out, type);
+    if (ewkb)
+        appendU32(out, srid);
+    appendDouble(out, x);
+    appendDouble(out, y);
+    return out;
+}
+
+QByteArray wkbLineString(const QVector<QPointF> &points)
+{
+    QByteArray out;
+    out.append(char(1));
+    appendU32(out, 2u);
+    appendU32(out, quint32(points.size()));
+    for (const QPointF &point : points) {
+        appendDouble(out, point.x());
+        appendDouble(out, point.y());
+    }
+    return out;
+}
+
+/** 一个外环（闭合）的多边形。 */
+QByteArray wkbPolygon(const QVector<QPointF> &ring)
+{
+    QByteArray out;
+    out.append(char(1));
+    appendU32(out, 3u);
+    appendU32(out, 1u);              // 环数
+    appendU32(out, quint32(ring.size()));
+    for (const QPointF &point : ring) {
+        appendDouble(out, point.x());
+        appendDouble(out, point.y());
+    }
+    return out;
+}
+
+DatabaseTable pointTable(const QString &path)
+{
+    DatabaseTable table;
+    table.providerKey = QStringLiteral("sqlite");
+    table.path = path;
+    table.name = QStringLiteral("poi");
+    table.geometryColumn = QStringLiteral("geom");
+    table.keyColumn = QStringLiteral("fid");
+    table.spatial = true;
+    table.wkbTypeName = QStringLiteral("Point");
+    table.crsAuthId = QStringLiteral("EPSG:4326");
+    return table;
+}
+
+} // namespace
+
+class TestVectorLayers : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void initTestCase();
+    void crsWhitelist();
+    void geometryTypeWhitelist();
+    void rejectsUnsupportedTables();
+    void decodesPointAndEwkb();
+    void decodesLineString();
+    void decodesPolygon();
+    void appliesTransform();
+    void rejectsTruncatedWkb();
+    void buildsLayerFromSpatialite();
+    void buildsLayerFromWebMercator();
+
+private:
+    QTemporaryDir mTempDir;
+    QString mSpatialitePath;   // 含 4326 点表 poi
+    QString mMercatorPath;     // 含 3857 面表 zones
+    QString mProbeError;
+    bool mSpatialite = false;
+};
+
+void TestVectorLayers::initTestCase()
+{
+    QVERIFY(mTempDir.isValid());
+    mSpatialite = test_support::probeSpatialite(&mProbeError);
+    if (!mSpatialite)
+        return;   // 集成用例逐个 QSKIP；纯函数用例不依赖数据库
+
+    const auto build = [this](const QString &name, const QString &sql, QString *path) {
+        *path = mTempDir.filePath(name);
+        QFile::remove(*path);
+        sqlite3 *db = nullptr;
+        if (sqlite3_open(QFile::encodeName(*path).constData(), &db) != SQLITE_OK) {
+            sqlite3_close(db);
+            return false;
+        }
+        QString error;
+        bool ok = test_support::loadSpatialite(db, &error)
+               && test_support::execSqlite(db, QStringLiteral("SELECT InitSpatialMetadata(1)"), &error)
+               && test_support::execSqlite(db, sql, &error);
+        sqlite3_close(db);
+        if (!ok)
+            qWarning("%s", qPrintable(error));
+        return ok;
+    };
+
+    mSpatialitePath = mTempDir.filePath(QStringLiteral("vector.sqlite"));
+    QVERIFY(build(QStringLiteral("vector.sqlite"),
+                  QStringLiteral("CREATE TABLE poi (fid INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT);"
+                                 "SELECT AddGeometryColumn('poi', 'geom', 4326, 'POINT', 'XY');"
+                                 "INSERT INTO poi (name, geom) VALUES "
+                                 "('a', GeomFromText('POINT(8 47)', 4326)),"
+                                 "('b', GeomFromText('POINT(9 48)', 4326)),"
+                                 "('c', GeomFromText('POINT(10 49)', 4326));"),
+                  &mSpatialitePath));
+
+    mMercatorPath = mTempDir.filePath(QStringLiteral("mercator.sqlite"));
+    const QString mercatorSql = QStringLiteral(
+        "CREATE TABLE zones (fid INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT);"
+        "SELECT AddGeometryColumn('zones', 'geom', 3857, 'POLYGON', 'XY');"
+        "INSERT INTO zones (name, geom) VALUES ('z', GeomFromText('POLYGON(("
+        "890555 1113255, 1000000 1113255, 1000000 1200000, 890555 1200000, 890555 1113255))', 3857));");
+    QString ignored;
+    QVERIFY(build(QStringLiteral("mercator.sqlite"), mercatorSql, &ignored));
+}
+
+void TestVectorLayers::crsWhitelist()
+{
+    QVERIFY(isSupportedCrs(CoordinateReferenceSystem::fromAuthId(QStringLiteral("EPSG:4326"))));
+    QVERIFY(isSupportedCrs(CoordinateReferenceSystem::fromAuthId(QStringLiteral("EPSG:4490"))));
+    QVERIFY(isSupportedCrs(CoordinateReferenceSystem::fromAuthId(QStringLiteral("EPSG:3857"))));
+    QVERIFY(isSupportedCrs(CoordinateReferenceSystem::fromAuthId(QStringLiteral("EPSG:900913"))));
+    // CGCS2000 的三度带投影需要 PROJ，明确拒绝
+    QVERIFY(!isSupportedCrs(CoordinateReferenceSystem::fromAuthId(QStringLiteral("EPSG:4547"))));
+    QVERIFY(!isSupportedCrs(CoordinateReferenceSystem()));
+
+    QVERIFY(isGeographicCrs(CoordinateReferenceSystem::fromAuthId(QStringLiteral("EPSG:4326"))));
+    QVERIFY(!isGeographicCrs(CoordinateReferenceSystem::fromAuthId(QStringLiteral("EPSG:3857"))));
+    QVERIFY(!supportedCrsList().isEmpty());
+}
+
+void TestVectorLayers::geometryTypeWhitelist()
+{
+    QVERIFY(isSupportedGeometryType(WkbType::Point));
+    QVERIFY(isSupportedGeometryType(WkbType::LineString));
+    QVERIFY(isSupportedGeometryType(WkbType::Polygon));
+    QVERIFY(isSupportedGeometryType(WkbType::MultiPolygon));
+    QVERIFY(isSupportedGeometryType(WkbType::GeometryCollection));
+    QVERIFY(!isSupportedGeometryType(WkbType::Unknown));
+}
+
+void TestVectorLayers::rejectsUnsupportedTables()
+{
+    // 属性表：不能作为图层
+    DatabaseTable table = pointTable(QStringLiteral("/tmp/x.sqlite"));
+    table.spatial = false;
+    const QString plain = unsupportedTableReason(table);
+    QVERIFY(!plain.isEmpty());
+    QVERIFY(plain.contains(QStringLiteral("属性表")));
+
+    // 目录已经诊断出问题：原样透传
+    table = pointTable(QStringLiteral("/tmp/x.sqlite"));
+    table.issue = QStringLiteral("没有整数主键");
+    QCOMPARE(unsupportedTableReason(table), QStringLiteral("没有整数主键"));
+
+    // 没有 SRID
+    table = pointTable(QStringLiteral("/tmp/x.sqlite"));
+    table.crsAuthId.clear();
+    QVERIFY(unsupportedTableReason(table).contains(QStringLiteral("SRID")));
+
+    // 坐标系不在白名单
+    table = pointTable(QStringLiteral("/tmp/x.sqlite"));
+    table.crsAuthId = QStringLiteral("EPSG:4547");
+    const QString crs = unsupportedTableReason(table);
+    QVERIFY(crs.contains(QStringLiteral("EPSG:4547")));
+    QVERIFY(crs.contains(QStringLiteral("暂不支持")));
+
+    // 完全合法的表：空串
+    QVERIFY(unsupportedTableReason(pointTable(QStringLiteral("/tmp/x.sqlite"))).isEmpty());
+}
+
+void TestVectorLayers::decodesPointAndEwkb()
+{
+    WkbDecodeResult result;
+    QString error;
+    QVERIFY2(decodeWkbGeometry(wkbPoint(8.5, 47.25), &result, &error), qPrintable(error));
+    QCOMPARE(result.points.size(), 1);
+    QCOMPARE(result.points.first(), QPointF(8.5, 47.25));
+    QVERIFY(result.boundsValid);
+    QCOMPARE(result.bounds(), QRectF(QPointF(8.5, 47.25), QPointF(8.5, 47.25)));
+    QVERIFY(!result.hasArea);
+    QVERIFY(!result.hasLine);
+
+    // EWKB：带 SRID 头，坐标不变
+    result = WkbDecodeResult{};
+    QVERIFY2(decodeWkbGeometry(wkbPoint(1.0, 2.0, true, 4326), &result, &error), qPrintable(error));
+    QCOMPARE(result.points.size(), 1);
+    QCOMPARE(result.points.first(), QPointF(1.0, 2.0));
+
+    // ISO 的 Z 变体（1001）：附加坐标被跳过
+    result = WkbDecodeResult{};
+    QByteArray zPoint;
+    zPoint.append(char(1));
+    appendU32(zPoint, 1001u);
+    appendDouble(zPoint, 3.0);
+    appendDouble(zPoint, 4.0);
+    appendDouble(zPoint, 5.0);
+    QVERIFY2(decodeWkbGeometry(zPoint, &result, &error), qPrintable(error));
+    QCOMPARE(result.points.first(), QPointF(3.0, 4.0));
+}
+
+void TestVectorLayers::decodesLineString()
+{
+    WkbDecodeResult result;
+    QString error;
+    const QVector<QPointF> points{QPointF(0, 0), QPointF(1, 1), QPointF(2, 0)};
+    QVERIFY2(decodeWkbGeometry(wkbLineString(points), &result, &error), qPrintable(error));
+    QVERIFY(result.hasLine);
+    QVERIFY(!result.hasArea);
+    QCOMPARE(result.lines.elementCount(), 3);
+    QCOMPARE(result.bounds(), QRectF(QPointF(0, 0), QPointF(2, 1)));
+}
+
+void TestVectorLayers::decodesPolygon()
+{
+    WkbDecodeResult result;
+    QString error;
+    const QVector<QPointF> ring{QPointF(0, 0), QPointF(2, 0), QPointF(2, 2),
+                                QPointF(0, 2), QPointF(0, 0)};
+    QVERIFY2(decodeWkbGeometry(wkbPolygon(ring), &result, &error), qPrintable(error));
+    QVERIFY(result.hasArea);
+    QCOMPARE(result.areas.elementCount(), 5);
+    QCOMPARE(result.bounds(), QRectF(QPointF(0, 0), QPointF(2, 2)));
+    QVERIFY(result.areas.contains(QPointF(1, 1)));
+    QVERIFY(!result.areas.contains(QPointF(5, 5)));
+}
+
+void TestVectorLayers::appliesTransform()
+{
+    WkbDecodeResult result;
+    QString error;
+    // Web 墨卡托 → 经纬度的粗略换算由调用方提供；这里只验证转换被逐点应用
+    const auto transform = [](QPointF point) { return QPointF(point.x() * 2.0, point.y() * 3.0); };
+    QVERIFY(decodeWkbGeometry(wkbLineString({QPointF(1, 1), QPointF(2, 2)}),
+                              &result, &error, transform));
+    QCOMPARE(result.bounds(), QRectF(QPointF(2, 3), QPointF(4, 6)));
+}
+
+void TestVectorLayers::rejectsTruncatedWkb()
+{
+    WkbDecodeResult result;
+    QString error;
+    const QByteArray full = wkbLineString({QPointF(0, 0), QPointF(1, 1)});
+    QVERIFY(!decodeWkbGeometry(full.left(full.size() - 4), &result, &error));
+    QVERIFY(!error.isEmpty());
+
+    // 空载荷不报错，但也没有任何几何
+    result = WkbDecodeResult{};
+    error.clear();
+    QVERIFY(decodeWkbGeometry(QByteArray(), &result, &error));
+    QVERIFY(result.points.isEmpty());
+    QVERIFY(!result.boundsValid);
+    QVERIFY(result.bounds().isNull());
+}
+
+void TestVectorLayers::buildsLayerFromSpatialite()
+{
+    if (!mSpatialite)
+        QSKIP(qPrintable(mProbeError));
+
+    const auto result = buildVectorLayer(pointTable(mSpatialitePath));
+    QVERIFY2(result.ok(), qPrintable(result.error));
+    QCOMPARE(result.importedCount, qint64(3));
+    QCOMPARE(result.skippedCount, qint64(0));
+    QCOMPARE(result.geometryTypeName, QStringLiteral("Point"));
+    QCOMPARE(result.crsAuthId, QStringLiteral("EPSG:4326"));
+    QCOMPARE(result.layerId, pointTable(mSpatialitePath).layerId());
+
+    QVERIFY(result.scene != nullptr);
+    QCOMPARE(result.scene->points.size(), 3);
+    QVERIFY(result.scene->densePoints);
+    QVERIFY(result.scene->bounds.valid);
+    QCOMPARE(result.scene->bounds.minLon, 8.0);
+    QCOMPARE(result.scene->bounds.maxLon, 10.0);
+    QCOMPARE(result.scene->bounds.minLat, 47.0);
+    QCOMPARE(result.scene->bounds.maxLat, 49.0);
+
+    // 不可导入的表在进入 provider 之前就被拦下
+    DatabaseTable plain = pointTable(mSpatialitePath);
+    plain.spatial = false;
+    const auto rejected = buildVectorLayer(plain);
+    QVERIFY(!rejected.ok());
+    QVERIFY(rejected.error.contains(QStringLiteral("属性表")));
+}
+
+void TestVectorLayers::buildsLayerFromWebMercator()
+{
+    if (!mSpatialite)
+        QSKIP(qPrintable(mProbeError));
+
+    DatabaseTable table;
+    table.providerKey = QStringLiteral("sqlite");
+    table.path = mMercatorPath;
+    table.name = QStringLiteral("zones");
+    table.geometryColumn = QStringLiteral("geom");
+    table.keyColumn = QStringLiteral("fid");
+    table.spatial = true;
+    table.wkbTypeName = QStringLiteral("Polygon");
+    table.crsAuthId = QStringLiteral("EPSG:3857");
+
+    const auto result = buildVectorLayer(table);
+    QVERIFY2(result.ok(), qPrintable(result.error));
+    QCOMPARE(result.importedCount, qint64(1));
+    QVERIFY(result.scene != nullptr);
+    QCOMPARE(result.scene->features.size(), 1);
+    QCOMPARE(result.scene->features.first().layer, 2);   // 面
+    QVERIFY(result.scene->features.first().area);
+
+    // 3857 的 890555 m 约等于 8°E；关键回归点是「没有被当成十进制度直通」
+    QVERIFY(result.scene->bounds.valid);
+    QVERIFY(result.scene->bounds.minLon < 90.0);
+    QVERIFY(std::abs(result.scene->bounds.minLon - 8.0) < 0.05);
+    QVERIFY(result.scene->bounds.minLat > 9.0);
+    QVERIFY(result.scene->bounds.minLat < 11.0);
+}
+
+QTEST_GUILESS_MAIN(TestVectorLayers)
+
+#include "tst_vectorlayers.moc"

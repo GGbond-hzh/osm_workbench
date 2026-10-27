@@ -1,0 +1,110 @@
+// ============================================================================
+// app/vectorlayers.h —— 把「数据库里的一张空间表」变成可渲染的 MapScene
+//
+// 职责：唯一把 DataProvider 的要素转换成 QPainterPath / 点集的地方。
+// 设计：
+//   - 输出仍是 MapScene（经纬度 + 路径），于是渲染、缩放、拾取、图层开关、
+//     「缩放到图层」全部复用 OSM 的既有实现，不新增第二套渲染路径；
+//   - 无 PROJ：只换算 EPSG:4326/4490（经纬度直通）与 EPSG:3857/900913
+//     （Web 墨卡托反算），其余坐标系明确拒绝并给出原因，不做“看起来对”的
+//     近似；
+//   - 纯函数、可脱离界面单测：给定 SQLite 表即可断言点数/线数/范围。
+// ============================================================================
+
+#pragma once
+
+#include "databasetable.h"
+#include "mapscene.h"
+
+#include "data/geometry/CoordinateReferenceSystem.h"
+#include "data/geometry/WkbType.h"
+
+#include <QtCore/qrect.h>
+#include <QtCore/qvector.h>
+#include <QtGui/qpainterpath.h>
+
+#include <atomic>
+#include <functional>
+#include <memory>
+
+namespace app {
+
+/** 单表导入要素上限：超过后截断，避免一张百万行表把内存吃干净。 */
+inline constexpr qint64 kMaxImportedFeatures = 500000;
+
+/** 一次导入的结果；error 非空即失败，warning 非空表示成功但有提示。 */
+struct VectorLayerResult
+{
+    QString layerId;
+    QString displayName;
+    QString sourceText;
+    QString crsAuthId;
+    QString geometryTypeName;
+    qint64 featureCount = 0;     ///< Provider 报告的要素数；未知为 -1
+    qint64 importedCount = 0;    ///< 实际转换出的要素数
+    qint64 skippedCount = 0;     ///< 几何为空或解码失败的要素数
+    QString error;
+    QString warning;
+    std::shared_ptr<const MapScene> scene;
+
+    bool ok() const { return error.isEmpty() && scene != nullptr; }
+};
+
+/** 该坐标系能否在不引入重投影库的前提下换算到经纬度。 */
+bool isSupportedCrs(const core::CoordinateReferenceSystem &crs);
+/** 支持列表的中文说明（警告框正文用）。 */
+QString supportedCrsList();
+/** 坐标系数值是否直通（经纬度）。 */
+bool isGeographicCrs(const core::CoordinateReferenceSystem &crs);
+
+/** 该几何类型能否导入（点/线/面及其 Multi/Collection）。 */
+bool isSupportedGeometryType(core::WkbType type);
+
+/** 空字符串表示可以导入；否则是给用户看的拒绝原因。 */
+QString unsupportedTableReason(const DatabaseTable &table);
+
+/** WKB 解码产物：点进 points，线与环进 lines/areas（坐标已换算）。 */
+struct WkbDecodeResult
+{
+    QVector<QPointF> points;
+    QPainterPath lines;
+    QPainterPath areas;
+    bool hasArea = false;
+    bool hasLine = false;
+    bool boundsValid = false;
+    double minLon = 0.0;
+    double minLat = 0.0;
+    double maxLon = 0.0;
+    double maxLat = 0.0;
+
+    /** 已解码坐标的包围盒；没有任何坐标时返回空矩形。 */
+    QRectF bounds() const;
+};
+
+/**
+ * 解析一条 OGC/ISO WKB（忽略 Z/M 附加坐标与 EWKB 的 SRID 头）。
+ * @param transform 可选坐标换算（输入图层 CRS，输出经度/纬度）；为空即直通。
+ */
+bool decodeWkbGeometry(const QByteArray &wkb, WkbDecodeResult *result, QString *error = nullptr,
+                       const std::function<QPointF(QPointF)> &transform = {});
+
+/** 已导入工作区的数据库图层：只读显示快照，不参与解析/编辑/导出。 */
+struct VectorLayer
+{
+    QString id;                 ///< DatabaseTable::layerId()，重复导入时覆盖
+    QString name;               ///< schema.table
+    QString source;             ///< 不含密码的数据源说明
+    QString crsAuthId;
+    QString geometryType;
+    qint64 featureCount = 0;
+    bool visible = true;
+    std::shared_ptr<const MapScene> scene;
+};
+
+/** 读取整张表并构造场景；不做任何界面交互（失败原因写在 result.error）。 */
+VectorLayerResult buildVectorLayer(const DatabaseTable &table,
+                                   std::atomic_bool *cancel = nullptr);
+
+} // namespace app
+
+Q_DECLARE_METATYPE(app::VectorLayerResult)

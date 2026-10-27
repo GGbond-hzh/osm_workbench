@@ -2,6 +2,7 @@
 #include "appcontroller.h"
 #include "browser/browserdrag.h"
 #include "ui/formatutils.h"
+#include "ui/icons.h"
 #include "ui/thememanager.h"
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -18,11 +19,26 @@
 
 namespace app {
 namespace {
+constexpr int kIdRole = Qt::UserRole;
+constexpr int kElementRole = Qt::UserRole + 1;
+constexpr int kVectorRole = Qt::UserRole + 3;   // 该项是数据库图层
+
 QString itemId(QTreeWidgetItem *item)
 {
     if (!item)
         return {};
-    return (item->parent() ? item->parent() : item)->data(0, Qt::UserRole).toString();
+    return (item->parent() ? item->parent() : item)->data(0, kIdRole).toString();
+}
+
+QString geometryIconKey(const QString &geometryType)
+{
+    if (geometryType.contains(QLatin1String("Point")))
+        return QStringLiteral("browser-point");
+    if (geometryType.contains(QLatin1String("LineString")))
+        return QStringLiteral("browser-line");
+    if (geometryType.contains(QLatin1String("Polygon")))
+        return QStringLiteral("browser-polygon");
+    return QStringLiteral("browser-geometry");
 }
 }
 
@@ -55,7 +71,7 @@ LayersDock::LayersDock(AppController *ctrl, QWidget *parent)
     m_tree = new QTreeWidget(container);
     m_tree->setObjectName(QStringLiteral("FileLayerTree"));
     m_tree->setColumnCount(2);
-    m_tree->setHeaderLabels({tr("文件 / 要素类型"), tr("要素数 / 状态")});
+    m_tree->setHeaderLabels({tr("图层 / 要素类型"), tr("要素数 / 状态")});
     m_tree->setUniformRowHeights(true);
     m_tree->setFrameShape(QFrame::NoFrame);
     m_tree->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -71,7 +87,12 @@ LayersDock::LayersDock(AppController *ctrl, QWidget *parent)
     m_tree->viewport()->setAcceptDrops(false);
     connect(m_add, &QToolButton::clicked, this, &LayersDock::addFilesRequested);
     connect(m_remove, &QToolButton::clicked, this, [this] {
-        const auto id=itemId(m_tree->currentItem());
+        auto *current = m_tree->currentItem();
+        const auto id = itemId(current);
+        if (isVectorItem(current)) {
+            m_ctrl->removeVectorLayer(id);
+            return;
+        }
         if (m_ctrl->editing()||m_ctrl->hasUnsavedEdits(id)) emit removeLayerRequested(id);
         else m_ctrl->removeFileLayer(id);
     });
@@ -85,6 +106,11 @@ LayersDock::LayersDock(AppController *ctrl, QWidget *parent)
     connect(m_tree, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem *item) {
         if (m_updating)
             return;
+        // 数据库图层不是「活动文件」：它没有解析/编辑语义，选中只影响按钮状态。
+        if (isVectorItem(item)) {
+            updateButtons();
+            return;
+        }
         const auto id = itemId(item);
         if (!id.isEmpty() && !m_ctrl->activateLayer(id))
             refreshSelection();
@@ -97,20 +123,28 @@ LayersDock::LayersDock(AppController *ctrl, QWidget *parent)
         const auto id = itemId(item);
         m_tree->setCurrentItem(item);
         QMenu menu(this);
-        auto *fit = menu.addAction(tr("缩放到此文件"));
+        auto *fit = menu.addAction(tr("缩放到此图层"));
         auto *up = menu.addAction(tr("上移图层"));
         auto *down = menu.addAction(tr("下移图层"));
         menu.addSeparator();
         auto *remove = menu.addAction(tr("移除图层"));
+        const bool vector = isVectorItem(item);
         up->setEnabled(!m_ctrl->busy());
         down->setEnabled(!m_ctrl->busy());
         remove->setEnabled(!m_ctrl->busy());
         const auto *selected = menu.exec(m_tree->viewport()->mapToGlobal(position));
         if (selected == fit) emit fitLayerRequested(id);
-        if (selected == up) m_ctrl->moveFileLayer(id, 1);
-        if (selected == down) m_ctrl->moveFileLayer(id, -1);
+        if (selected == up) {
+            if (vector) m_ctrl->moveVectorLayer(id, 1);
+            else m_ctrl->moveFileLayer(id, 1);
+        }
+        if (selected == down) {
+            if (vector) m_ctrl->moveVectorLayer(id, -1);
+            else m_ctrl->moveFileLayer(id, -1);
+        }
         if (selected == remove) {
-            if (m_ctrl->editing()||m_ctrl->hasUnsavedEdits(id)) emit removeLayerRequested(id);
+            if (vector) m_ctrl->removeVectorLayer(id);
+            else if (m_ctrl->editing()||m_ctrl->hasUnsavedEdits(id)) emit removeLayerRequested(id);
             else m_ctrl->removeFileLayer(id);
         }
     });
@@ -124,13 +158,20 @@ LayersDock::LayersDock(AppController *ctrl, QWidget *parent)
     refreshTree();
 }
 
+bool LayersDock::isVectorItem(QTreeWidgetItem *item) const
+{
+    return item && !item->parent() && item->data(0, kVectorRole).toBool();
+}
+
 void LayersDock::onItemChanged(QTreeWidgetItem *item, int column)
 {
     if (m_updating || column != 0)
         return;
     const bool visible = item->checkState(0) == Qt::Checked;
     const QString id = itemId(item);
-    if (item->parent())
+    if (isVectorItem(item))
+        m_ctrl->setVectorLayerVisible(id, visible);
+    else if (item->parent())
         m_ctrl->setFileLayerElementVisible(id, item->data(0, Qt::UserRole + 1).toInt(), visible);
     else
         m_ctrl->setFileLayerVisible(id, visible);
@@ -148,10 +189,35 @@ void LayersDock::refreshTree()
     m_updating = true;
     m_tree->clear();
     const auto &files = m_ctrl->fileLayers();
+    const auto &vectors = m_ctrl->vectorLayers();
     const auto &theme = ThemeManager::instance().theme();
     const QString titles[] = {tr("节点 Node"), tr("路径 Way"), tr("关系 Relation")};
     const QColor colors[] = {theme.blue, theme.green, theme.yellow};
-    // Top row is painted last, as in common GIS layer lists.
+    // Top row is painted last, as in common GIS layer lists. 数据库图层画在
+    // 文件图层之上（见 AppController::visibleMapLayers），所以它们排在列表最上面。
+    for (qsizetype i = vectors.size(); i-- > 0;) {
+        const auto &layer = vectors[i];
+        auto *root = new QTreeWidgetItem(m_tree);
+        root->setData(0, kIdRole, layer.id);
+        root->setData(0, kVectorRole, true);
+        root->setText(0, layer.name);
+        QString tip = layer.source;
+        if (!layer.geometryType.isEmpty())
+            tip += "\n" + tr("几何类型：%1").arg(layer.geometryType);
+        if (!layer.crsAuthId.isEmpty())
+            tip += "\n" + tr("坐标系：%1").arg(layer.crsAuthId);
+        tip += "\n" + tr("要素数：%1").arg(formatCount(layer.featureCount));
+        tip += "\n" + tr("数据库图层为只读快照，重新导入即可刷新");
+        root->setToolTip(0, tip);
+        root->setCheckState(0, layer.visible ? Qt::Checked : Qt::Unchecked);
+        const QColor color = layer.geometryType.contains(QLatin1String("Point")) ? theme.blue
+                           : layer.geometryType.contains(QLatin1String("LineString")) ? theme.green
+                                                                                     : theme.yellow;
+        root->setIcon(0, makeIcon(geometryIconKey(layer.geometryType), color, 14));
+        root->setText(1, formatCount(layer.featureCount));
+        root->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
+        root->setFlags(root->flags() & ~Qt::ItemIsDropEnabled);
+    }
     for (qsizetype i = files.size(); i-- > 0;) {
         const auto &file = files[i];
         auto *root = new QTreeWidgetItem(m_tree);
@@ -199,14 +265,18 @@ void LayersDock::refreshSelection()
 
 void LayersDock::updateButtons()
 {
+    auto *current = m_tree->currentItem();
+    const bool hasId = !itemId(current).isEmpty() || !m_ctrl->activeLayerId().isEmpty();
     m_add->setEnabled(!m_ctrl->busy());
-    m_remove->setEnabled(!m_ctrl->busy() && !m_ctrl->activeLayerId().isEmpty());
-    m_fit->setEnabled(!m_ctrl->activeLayerId().isEmpty());
+    m_remove->setEnabled(!m_ctrl->busy() && hasId);
+    m_fit->setEnabled(hasId);
 }
 
 void LayersDock::dragEnterEvent(QDragEnterEvent *event)
 {
-    if (!browserFileFromMimeData(event->mimeData()).isEmpty())
+    app::DatabaseTable table;
+    if (databaseTableFromMimeData(event->mimeData(), &table)
+        || !browserFileFromMimeData(event->mimeData()).isEmpty())
         event->acceptProposedAction();
     else
         event->ignore();
@@ -214,6 +284,12 @@ void LayersDock::dragEnterEvent(QDragEnterEvent *event)
 
 void LayersDock::dropEvent(QDropEvent *event)
 {
+    app::DatabaseTable table;
+    if (databaseTableFromMimeData(event->mimeData(), &table)) {
+        event->acceptProposedAction();
+        emit databaseTableDropped(table);
+        return;
+    }
     const QString path = browserFileFromMimeData(event->mimeData());
     if (path.isEmpty()) {
         event->ignore();

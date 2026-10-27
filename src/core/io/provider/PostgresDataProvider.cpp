@@ -265,34 +265,65 @@ public:
             return false;
         }
 
+        // 先列出库里所有用户表（QGIS 的 Browser 同样把属性表摆在树里），
+        // 再用 geometry_columns 标注哪些是空间表。未装 PostGIS 时
+        // geometry_columns 不存在，此时降级为「全部属性表」，不整表失败。
         QVector<DataProviderLayerInfo> result;
         {
             QSqlQuery query(db);
             const QString sql = QStringLiteral(
-                "SELECT g.f_table_schema, g.f_table_name, g.f_geometry_column, g.srid, g.type "
-                "FROM geometry_columns g "
-                "JOIN information_schema.tables t "
-                "  ON t.table_schema = g.f_table_schema "
-                " AND t.table_name = g.f_table_name "
-                " AND t.table_type = 'BASE TABLE' "
-                "WHERE g.f_table_schema NOT IN ('pg_catalog', 'information_schema') "
-                "  AND g.f_table_schema NOT LIKE 'pg\\_%' ESCAPE '\\' "
-                "ORDER BY g.f_table_schema, g.f_table_name, g.f_geometry_column");
+                "SELECT t.table_schema, t.table_name "
+                "FROM information_schema.tables t "
+                "WHERE t.table_type = 'BASE TABLE' "
+                "  AND t.table_schema NOT IN ('pg_catalog', 'information_schema') "
+                "  AND t.table_schema NOT LIKE 'pg\\_%' ESCAPE '\\' "
+                "ORDER BY t.table_schema, t.table_name");
             if (!query.prepare(sql) || !query.exec()) {
-                *error = queryError(
-                    QStringLiteral("读取空间表目录失败（数据库是否安装 PostGIS？）"), query);
+                *error = queryError(QStringLiteral("读取表目录失败"), query);
                 return false;
             }
             while (query.next()) {
                 DataProviderLayerInfo info;
                 info.schema = query.value(0).toString();
                 info.name = query.value(1).toString();
-                info.geometryColumn = query.value(2).toString();
-                const int srid = query.value(3).toInt();
-                info.wkbType = wkbTypeFromName(query.value(4).toString());
-                if (srid > 0)
-                    info.crs = CoordinateReferenceSystem::fromEpsgCode(srid);
+                info.spatial = false;
                 result.append(info);
+            }
+        }
+
+        {
+            QSqlQuery query(db);
+            const QString sql = QStringLiteral(
+                "SELECT g.f_table_schema, g.f_table_name, g.f_geometry_column, g.srid, g.type "
+                "FROM geometry_columns g "
+                "ORDER BY g.f_table_schema, g.f_table_name, g.f_geometry_column");
+            if (query.prepare(sql) && query.exec()) {
+                while (query.next()) {
+                    DataProviderLayerInfo info;
+                    info.schema = query.value(0).toString();
+                    info.name = query.value(1).toString();
+                    info.geometryColumn = query.value(2).toString();
+                    const int srid = query.value(3).toInt();
+                    info.wkbType = wkbTypeFromName(query.value(4).toString());
+                    if (srid > 0)
+                        info.crs = CoordinateReferenceSystem::fromEpsgCode(srid);
+
+                    // 同表多几何列：第一列升级已有条目，其余列追加成独立条目。
+                    bool merged = false;
+                    for (DataProviderLayerInfo &existing : result) {
+                        if (existing.schema == info.schema && existing.name == info.name
+                            && !existing.spatial) {
+                            existing = info;
+                            merged = true;
+                            break;
+                        }
+                    }
+                    if (!merged)
+                        result.append(info);
+                }
+            } else {
+                // PostGIS 缺失或权限不足：属性表仍然可用，忽略几何标注。
+                query.finish();
             }
         }
 
@@ -330,7 +361,8 @@ public:
         for (DataProviderLayerInfo &info : result) {
             const QString tableKey = info.schema + QLatin1Char('\n') + info.name;
             info.keyColumn = keyByTable.value(tableKey);
-            if (info.keyColumn.isEmpty())
+            // 属性表不需要主键就能浏览与执行 SQL，只有要作为图层打开时才卡。
+            if (info.spatial && info.keyColumn.isEmpty())
                 info.issue = QStringLiteral("缺少整数主键或单列整数唯一索引");
         }
 

@@ -1,6 +1,8 @@
 #pragma once
 
+#include "databasetable.h"
 #include "io/provider/DataProviderCatalog.h"
+#include "vectorlayers.h"
 
 #include <QtCore/QObject>
 #include <QtCore/QString>
@@ -71,6 +73,8 @@ public slots:
     void listPostgres(quint64 requestId, const PostgresCatalogRequest &request);
     void listSqlite(quint64 requestId, const SqliteCatalogRequest &request);
     void loadTableMetadata(quint64 requestId, const TableMetadataRequest &request);
+    /** 读取整张表并构造显示场景；结果里同时带失败原因与提示。 */
+    void loadVectorTable(quint64 requestId, const app::DatabaseTable &table);
 
 signals:
     void postgresLayersListed(quint64 requestId,
@@ -82,6 +86,7 @@ signals:
     void tableMetadataLoaded(quint64 requestId,
                              const core::DataProviderLayerInfo &layer,
                              const app::BrowserTableMetadata &metadata);
+    void vectorTableLoaded(quint64 requestId, const app::VectorLayerResult &result);
 };
 
 } // namespace app

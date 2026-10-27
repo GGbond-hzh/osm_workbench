@@ -58,6 +58,8 @@ BrowserWorker::BrowserWorker(QObject *parent)
     qRegisterMetaType<SqliteCatalogRequest>();
     qRegisterMetaType<TableMetadataRequest>();
     qRegisterMetaType<BrowserTableMetadata>();
+    qRegisterMetaType<app::DatabaseTable>();
+    qRegisterMetaType<app::VectorLayerResult>();
 }
 
 void BrowserWorker::listPostgres(quint64 requestId,
@@ -141,6 +143,11 @@ void BrowserWorker::loadTableMetadata(quint64 requestId,
     provider->close();
 
     emit tableMetadataLoaded(requestId, layer, metadata);
+}
+
+void BrowserWorker::loadVectorTable(quint64 requestId, const app::DatabaseTable &table)
+{
+    emit vectorTableLoaded(requestId, app::buildVectorLayer(table));
 }
 
 } // namespace app

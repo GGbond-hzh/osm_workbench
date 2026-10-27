@@ -52,6 +52,7 @@ qt_add_executable(tst_mapcanvas
     ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
     ${CMAKE_SOURCE_DIR}/src/app/maprenderer.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapoverview.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/widgets/mapcanvaswidget.cpp
     ${CMAKE_SOURCE_DIR}/src/app/browser/browserdrag.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/theme.cpp
@@ -78,6 +79,8 @@ qt_add_executable(tst_layers
     ${CMAKE_SOURCE_DIR}/src/app/exportworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/topologyworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/tagcountmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/vectorlayers.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
     ${CMAKE_SOURCE_DIR}/src/app/maprenderer.cpp
@@ -85,6 +88,7 @@ qt_add_executable(tst_layers
     ${CMAKE_SOURCE_DIR}/src/app/ui/widgets/mapcanvaswidget.cpp
     ${CMAKE_SOURCE_DIR}/src/app/browser/browserdrag.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/docks/layersdock.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/icons.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/theme.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/thememanager.cpp
 )
@@ -110,8 +114,14 @@ qt_add_executable(tst_browser
     ${CMAKE_SOURCE_DIR}/src/app/browser/browserfiletypes.cpp
     ${CMAKE_SOURCE_DIR}/src/app/browser/browsersettings.cpp
     ${CMAKE_SOURCE_DIR}/src/app/browser/browserworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/vectorlayers.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/docks/browserdock.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/dialogs/postgresconnectiondialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/dialogs/sqlconsoledialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/dialogs/newtabledialog.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/icons.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/theme.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/thememanager.cpp)
@@ -150,10 +160,30 @@ if(OSM_WB_WITH_SQLITE)
 
     qt_add_executable(tst_browserworker
         tst_browserworker.cpp
-        ${CMAKE_SOURCE_DIR}/src/app/browser/browserworker.cpp)
+        ${CMAKE_SOURCE_DIR}/src/app/browser/browserworker.cpp
+        ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
+        ${CMAKE_SOURCE_DIR}/src/app/vectorlayers.cpp
+        ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+        ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp)
     target_include_directories(tst_browserworker PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
-    target_link_libraries(tst_browserworker PRIVATE osm_core Qt6::Test SQLite3::SQLite3)
+    target_link_libraries(tst_browserworker PRIVATE osm_core Qt6::Test Qt6::Gui SQLite3::SQLite3)
     add_test(NAME tst_browserworker COMMAND tst_browserworker)
+
+    # SQL 会话：脚本拆分 + 执行 + 建表（空间表用例需要 mod_spatialite）
+    qt_add_executable(tst_sqlsession tst_sqlsession.cpp)
+    target_link_libraries(tst_sqlsession PRIVATE osm_core Qt6::Test SQLite3::SQLite3)
+    add_test(NAME tst_sqlsession COMMAND tst_sqlsession)
+
+    # 数据库表 → MapScene：坐标系/几何类型白名单、WKB 解码、端到端导入
+    qt_add_executable(tst_vectorlayers
+        tst_vectorlayers.cpp
+        ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
+        ${CMAKE_SOURCE_DIR}/src/app/vectorlayers.cpp
+        ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+        ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp)
+    target_include_directories(tst_vectorlayers PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+    target_link_libraries(tst_vectorlayers PRIVATE osm_core Qt6::Test Qt6::Gui SQLite3::SQLite3)
+    add_test(NAME tst_vectorlayers COMMAND tst_vectorlayers)
 endif()
 
 qt_add_executable(tst_postgrescatalog tst_postgrescatalog.cpp)

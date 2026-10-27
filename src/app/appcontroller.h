@@ -19,6 +19,7 @@
 #include "mapscene.h"
 #include "filelayer.h"
 #include "editmodel.h"
+#include "vectorlayers.h"
 
 #include <QAbstractItemModel>
 #include <QObject>
@@ -68,6 +69,18 @@ public:
     QString filePath() const { return m_filePath; }
     void setFilePath(const QString &path);
     const QVector<app::FileLayer> &fileLayers() const { return m_fileLayers; }
+
+    // ---- 数据库图层（只读显示快照，独立于 OSM 文件图层）----
+    // 刻意不与 FileLayer 混在一个列表：文件图层承载解析/编辑/导出/拓扑语义，
+    // 数据库图层只是「把表里的几何画出来」，混在一起会让导出、编辑、拓扑检查
+    // 都要额外分支判断。
+    const QVector<app::VectorLayer> &vectorLayers() const { return m_vectorLayers; }
+    bool addVectorLayer(const app::VectorLayer &layer);
+    bool removeVectorLayer(const QString &id);
+    void setVectorLayerVisible(const QString &id, bool visible);
+    void moveVectorLayer(const QString &id, int offset);
+    bool hasVectorLayer(const QString &id) const;
+
     QString activeLayerId() const { return m_activeLayerId; }
     bool filesLoading() const { return m_batchLoading; }
     bool addFiles(const QStringList &paths);
@@ -209,6 +222,7 @@ private:
     bool m_busy = false;
     QString m_filePath;
     QVector<app::FileLayer> m_fileLayers;
+    QVector<app::VectorLayer> m_vectorLayers;
     QString m_activeLayerId;
     QStringList m_pendingFiles;
     bool m_batchLoading = false;

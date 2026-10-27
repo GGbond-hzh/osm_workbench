@@ -245,6 +245,7 @@ void AppController::clearWorkspace(bool discardChanges)
     stopEditing();
     osm::io::discardParsedData();
     m_fileLayers.clear();
+    m_vectorLayers.clear();
     m_pendingFiles.clear();
     m_activeLayerId.clear();
     restoreActiveLayer();
@@ -291,6 +292,10 @@ QVector<app::MapSceneLayer> AppController::visibleMapLayers() const
     for (const auto &file : m_fileLayers)
         if (file.visible && file.scene && file.elements != 0)
             layers.append({file.id, file.scene, file.elements});
+    // 数据库图层画在文件图层之上：它们是用户刚刚显式导入的对象。
+    for (const auto &vector : m_vectorLayers)
+        if (vector.visible && vector.scene)
+            layers.append({vector.id, vector.scene, 7});
     return layers;
 }
 
@@ -300,7 +305,75 @@ osm::Bounds AppController::workspaceBounds(bool visibleOnly) const
     for (const auto &file : m_fileLayers)
         if (file.scene && (!visibleOnly || (file.visible && file.elements != 0)))
             includeBounds(bounds, file.scene->bounds);
+    for (const auto &vector : m_vectorLayers)
+        if (vector.scene && (!visibleOnly || vector.visible))
+            includeBounds(bounds, vector.scene->bounds);
     return bounds;
+}
+
+// ---- 数据库图层 ----
+
+bool AppController::addVectorLayer(const app::VectorLayer &layer)
+{
+    if (layer.id.isEmpty() || !layer.scene)
+        return false;
+    for (auto &existing : m_vectorLayers) {
+        if (existing.id != layer.id)
+            continue;
+        // 同一张表重复导入：原位替换，保持图层顺序与可见性语义由调用方决定。
+        existing = layer;
+        emit layersChanged();
+        return true;
+    }
+    m_vectorLayers.append(layer);
+    emit layersChanged();
+    return true;
+}
+
+bool AppController::removeVectorLayer(const QString &id)
+{
+    for (int i = 0; i < m_vectorLayers.size(); ++i) {
+        if (m_vectorLayers.at(i).id != id)
+            continue;
+        m_vectorLayers.removeAt(i);
+        emit layersChanged();
+        return true;
+    }
+    return false;
+}
+
+void AppController::setVectorLayerVisible(const QString &id, bool visible)
+{
+    for (auto &layer : m_vectorLayers) {
+        if (layer.id != id || layer.visible == visible)
+            continue;
+        layer.visible = visible;
+        emit layersChanged();
+        return;
+    }
+}
+
+void AppController::moveVectorLayer(const QString &id, int offset)
+{
+    int index = -1;
+    for (int i = 0; i < m_vectorLayers.size(); ++i)
+        if (m_vectorLayers.at(i).id == id) {
+            index = i;
+            break;
+        }
+    const int destination = index + offset;
+    if (index < 0 || destination < 0 || destination >= m_vectorLayers.size())
+        return;
+    m_vectorLayers.move(index, destination);
+    emit layersChanged();
+}
+
+bool AppController::hasVectorLayer(const QString &id) const
+{
+    for (const auto &layer : m_vectorLayers)
+        if (layer.id == id)
+            return true;
+    return false;
 }
 
 bool AppController::activeLayerVisible() const
