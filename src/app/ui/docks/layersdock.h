@@ -1,11 +1,16 @@
 // 文件图层树：文件可见性、要素类型开关、活动文件选择与图层顺序。
+// 数据库图层（只读显示快照）以无子项的顶层条目出现在同一个树里：它们画在
+// 文件图层之上，列表顺序也与绘制顺序一致。
 #pragma once
+
+#include "databasetable.h"
 
 #include <QDockWidget>
 
 QT_BEGIN_NAMESPACE
 class QDragEnterEvent;
 class QDropEvent;
+class QMimeData;
 class QTreeWidget;
 class QTreeWidgetItem;
 class QToolButton;
@@ -31,6 +36,8 @@ signals:
     void addFilesRequested();
     void fitLayerRequested(const QString &id);
     void browserFileDropped(const QString &path);
+    /** 数据库表格被拖进图层面板；由主窗口统一确认并导入。 */
+    void databaseTableDropped(const app::DatabaseTable &table);
 
 private slots:
     void refreshTree();
@@ -39,6 +46,8 @@ private slots:
     void onItemChanged(QTreeWidgetItem *item, int column);
 
 private:
+    bool isVectorItem(QTreeWidgetItem *item) const;
+
     AppController *m_ctrl = nullptr;
     QTreeWidget *m_tree = nullptr;
     QToolButton *m_add = nullptr;

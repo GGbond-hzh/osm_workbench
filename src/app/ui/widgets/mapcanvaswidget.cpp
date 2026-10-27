@@ -1131,13 +1131,21 @@ void MapCanvasWidget::wheelEvent(QWheelEvent *event)
 
 void MapCanvasWidget::dragEnterEvent(QDragEnterEvent *event)
 {
-    if (!browserFileFromMimeData(event->mimeData()).isEmpty()
+    app::DatabaseTable table;
+    if (databaseTableFromMimeData(event->mimeData(), &table)
+        || !browserFileFromMimeData(event->mimeData()).isEmpty()
         || event->mimeData()->hasUrls())
         event->acceptProposedAction();
 }
 
 void MapCanvasWidget::dropEvent(QDropEvent *event)
 {
+    app::DatabaseTable table;
+    if (databaseTableFromMimeData(event->mimeData(), &table)) {
+        emit databaseTableDropped(table);
+        event->acceptProposedAction();
+        return;
+    }
     const QString browserPath = browserFileFromMimeData(event->mimeData());
     if (!browserPath.isEmpty()) {
         emit browserFileDropped(browserPath);

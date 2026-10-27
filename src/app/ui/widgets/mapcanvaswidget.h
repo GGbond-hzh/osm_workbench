@@ -7,6 +7,7 @@
 #pragma once
 
 #include "data/osm/osmdata.h"
+#include "databasetable.h"
 #include "mapscene.h"
 #include "maprenderer.h"
 
@@ -108,6 +109,8 @@ signals:
     void fileDropped(const QString &localPath);
     void filesDropped(const QStringList &paths);
     void browserFileDropped(const QString &path);
+    /** 数据库表格被拖到画布上：由主窗口确认后导入为图层。 */
+    void databaseTableDropped(const app::DatabaseTable &table);
     void cursorMoved(double lon, double lat);
     void zoomChanged(double zoom);
     void renderRequested(app::MapRenderRequest request);

@@ -26,6 +26,10 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     editmodel.cpp
     editmodel.h
     appcontroller.cpp
+    databasetable.cpp
+    databasetable.h
+    vectorlayers.cpp
+    vectorlayers.h
     filelayers.cpp
     filelayer.h
     appcontroller.h
@@ -68,6 +72,10 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/formatutils.h
     ui/dialogs/postgresconnectiondialog.cpp
     ui/dialogs/postgresconnectiondialog.h
+    ui/dialogs/sqlconsoledialog.cpp
+    ui/dialogs/sqlconsoledialog.h
+    ui/dialogs/newtabledialog.cpp
+    ui/dialogs/newtabledialog.h
 
     # ---- 自绘控件 ----
     ui/widgets/mapcanvaswidget.cpp

@@ -19,6 +19,8 @@
 #include "appcontroller.h"
 #include "algo/qa/topologycheck.h"
 #include "browser/browserfiletypes.h"
+#include "databasetable.h"
+#include "vectorlayers.h"
 #include "ui/docks/eventlogdock.h"
 #include "ui/docks/featureinfodock.h"
 #include "ui/docks/editordock.h"
@@ -656,7 +658,13 @@ void MainWindow::buildDocks()
         for (const auto &file : m_ctrl->fileLayers()) {
             if (file.id == id && file.scene && file.scene->bounds.valid) {
                 m_canvas->setBounds(file.scene->bounds);
-                break;
+                return;
+            }
+        }
+        for (const auto &vector : m_ctrl->vectorLayers()) {
+            if (vector.id == id && vector.scene && vector.scene->bounds.valid) {
+                m_canvas->setBounds(vector.scene->bounds);
+                return;
             }
         }
     });
@@ -665,6 +673,16 @@ void MainWindow::buildDocks()
             this, &MainWindow::confirmBrowserFileDrop);
     connect(m_layersDock, &LayersDock::browserFileDropped,
             this, &MainWindow::confirmBrowserFileDrop);
+    // 数据库表格：拖到画布/图层面板就立即导入（不弹确认框），拖来的通常是
+    // 用户刚刚在 Browser 里挑中的表，再确认一遍只会碍事。
+    connect(m_canvas, &MapCanvasWidget::databaseTableDropped, this,
+            [this](const DatabaseTable &table) { importDatabaseTable(table, false); });
+    connect(m_layersDock, &LayersDock::databaseTableDropped, this,
+            [this](const DatabaseTable &table) { importDatabaseTable(table, false); });
+    connect(m_browserDock, &BrowserDock::vectorLayerReady,
+            this, &MainWindow::onVectorLayerReady);
+    connect(m_browserDock, &BrowserDock::importTableRequested, this,
+            [this](const DatabaseTable &table) { importDatabaseTable(table, true); });
     connect(m_canvas, &MapCanvasWidget::cursorMoved, this, [this](double lon, double lat) {
         Q_UNUSED(lon);
         Q_UNUSED(lat);
@@ -1517,6 +1535,85 @@ void MainWindow::confirmBrowserFileDrop(const QString &path)
     if (!id.isEmpty())
         m_ctrl->setFileLayerVisible(id, true);
 }
+
+void MainWindow::importDatabaseTable(const DatabaseTable &table, bool askFirst)
+{
+    if (m_ctrl->busy()) {
+        setStatusText(tr("正在解析，请稍后再导入数据库图层"), QStringLiteral("accent"));
+        return;
+    }
+    if (m_ctrl->editing()) {
+        showNotice(this, QMessageBox::Information, tr("编辑提示"),
+                   tr("请先停止编辑，再导入数据库图层。"));
+        return;
+    }
+
+    // 不支持的数据一律在这里拦下并弹窗告警：把原因讲清楚，而不是静默失败。
+    const QString reason = unsupportedTableReason(table);
+    if (!reason.isEmpty()) {
+        addEvent(tr("无法导入 %1：%2").arg(table.displayName(), reason), EventKind::Warning);
+        showNotice(this, QMessageBox::Warning, tr("不支持的数据"),
+                   tr("「%1」无法作为图层显示。\n\n%2\n\n当前支持的坐标系：%3")
+                       .arg(table.displayName(), reason, supportedCrsList()));
+        return;
+    }
+
+    if (askFirst) {
+        QString text = tr("将数据库表「%1」导入为图层并在地图上显示？").arg(table.displayName());
+        text += QStringLiteral("\n\n") + tr("数据源：%1").arg(table.sourceText());
+        if (!table.geometryColumn.isEmpty())
+            text += QStringLiteral("\n")
+                  + tr("几何列：%1（%2，SRID %3）")
+                        .arg(table.geometryColumn, table.wkbTypeName, table.crsAuthId);
+        text += QStringLiteral("\n\n")
+              + tr("导入的是只读快照，最多 %1 个要素；源表不会被修改。")
+                    .arg(formatCount(kMaxImportedFeatures));
+        if (!askConfirm(this, tr("导入到图层"), text, tr("导入并显示"), tr("取消")))
+            return;
+    } else {
+        setStatusText(tr("正在读取「%1」…").arg(table.displayName()), QStringLiteral("accent"));
+    }
+
+    if (m_browserDock)
+        m_browserDock->importTable(table);
+}
+
+void MainWindow::onVectorLayerReady(const VectorLayerResult &result)
+{
+    if (!result.ok()) {
+        addEvent(tr("导入数据库图层失败：%1").arg(result.error), EventKind::Error);
+        showNotice(this, QMessageBox::Warning, tr("导入失败"), result.error);
+        setStatusText(tr("导入数据库图层失败"), QStringLiteral("red"));
+        return;
+    }
+
+    VectorLayer layer;
+    layer.id = result.layerId;
+    layer.name = result.displayName;
+    layer.source = result.sourceText;
+    layer.crsAuthId = result.crsAuthId;
+    layer.geometryType = result.geometryTypeName;
+    layer.featureCount = result.importedCount;
+    layer.visible = true;
+    layer.scene = result.scene;
+    if (!m_ctrl->addVectorLayer(layer)) {
+        showNotice(this, QMessageBox::Warning, tr("导入失败"),
+                   tr("无法把「%1」登记到图层列表。").arg(result.displayName));
+        return;
+    }
+
+    addEvent(tr("已导入数据库图层：%1（%2 个要素）")
+                 .arg(result.displayName, formatCount(result.importedCount)),
+             EventKind::Success);
+    if (!result.warning.isEmpty())
+        addEvent(tr("%1：%2").arg(result.displayName, result.warning), EventKind::Warning);
+    if (result.scene && result.scene->bounds.valid)
+        m_canvas->setBounds(result.scene->bounds);
+    setStatusText(tr("已导入 %1，共 %2 个要素")
+                      .arg(result.displayName, formatCount(result.importedCount)),
+                  QStringLiteral("green"));
+}
+
 
 void MainWindow::addEvent(const QString &message, EventKind kind)
 {

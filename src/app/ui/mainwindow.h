@@ -37,6 +37,8 @@ class AppController;
 namespace app {
 
 enum class EventKind;
+struct DatabaseTable;
+struct VectorLayerResult;
 
 class EventLogDock;
 class EditorDock;
@@ -134,6 +136,12 @@ private:
     void loadFiles(const QStringList &paths);
     bool addFilesInternal(const QStringList &paths, bool confirmLargeFile);
     void confirmBrowserFileDrop(const QString &path);
+    // 数据库表格（来自 Browser 右键菜单或拖放）导入的统一入口：忙碌/编辑拦截 →
+    // 不支持数据的警告弹窗 →（askFirst 时）确认框 → 交给 BrowserDock 后台读取。
+    // 拖放路径不弹确认框，落下即导入（仿 QGIS 的直接显示）。
+    void importDatabaseTable(const DatabaseTable &table, bool askFirst);
+    // 后台导入完成：成功则登记成数据库图层并缩放到其范围，失败弹窗告警。
+    void onVectorLayerReady(const VectorLayerResult &result);
     void refreshTopologyView();
     osm::Bounds m_workspaceBounds;
     void addEvent(const QString &message, EventKind kind);

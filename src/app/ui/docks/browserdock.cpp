@@ -3,13 +3,16 @@
 #include "browser/browserdrag.h"
 #include "browser/browserfiletypes.h"
 #include "io/provider/DataProviderRegistry.h"
+#include "ui/dialogs/newtabledialog.h"
 #include "ui/dialogs/postgresconnectiondialog.h"
+#include "ui/dialogs/sqlconsoledialog.h"
 #include "ui/icons.h"
 #include "ui/thememanager.h"
 
 #include <QAbstractItemView>
 #include <QAction>
 #include <QColor>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -67,9 +70,15 @@ protected:
         if (items.size() != 1)
             return nullptr;
         const BrowserDock::NodeData data = mDock->mNodes.value(items.first());
-        if (data.kind != BrowserDock::NodeKind::OsmFile || data.path.isEmpty())
-            return nullptr;
-        return createBrowserFileMimeData(data.path);
+        if (data.kind == BrowserDock::NodeKind::OsmFile && !data.path.isEmpty())
+            return createBrowserFileMimeData(data.path);
+        // 表格节点拖出去 = 「把这张表画到地图上」；不支持的表由接收方弹窗说明。
+        if (data.kind == BrowserDock::NodeKind::Table) {
+            app::DatabaseTable table;
+            if (mDock->tableFromItem(items.first(), &table))
+                return createDatabaseTableMimeData(table);
+        }
+        return nullptr;
     }
 
 private:
@@ -116,12 +125,16 @@ BrowserDock::BrowserDock(QWidget *parent, const QString &settingsFile)
             &BrowserWorker::listSqlite, Qt::QueuedConnection);
     connect(this, &BrowserDock::tableMetadataRequested, mWorker,
             &BrowserWorker::loadTableMetadata, Qt::QueuedConnection);
+    connect(this, &BrowserDock::vectorTableRequested, mWorker,
+            &BrowserWorker::loadVectorTable, Qt::QueuedConnection);
     connect(mWorker, &BrowserWorker::postgresLayersListed, this,
             &BrowserDock::onPostgresLayersListed, Qt::QueuedConnection);
     connect(mWorker, &BrowserWorker::sqliteLayersListed, this,
             &BrowserDock::onSqliteLayersListed, Qt::QueuedConnection);
     connect(mWorker, &BrowserWorker::tableMetadataLoaded, this,
             &BrowserDock::onTableMetadataLoaded, Qt::QueuedConnection);
+    connect(mWorker, &BrowserWorker::vectorTableLoaded, this,
+            &BrowserDock::onVectorTableLoaded, Qt::QueuedConnection);
     mThread->start();
 
     buildTree();
@@ -691,7 +704,15 @@ void BrowserDock::applyTableTooltip(QTreeWidgetItem *item,
     QStringList lines;
     if (!layer.schema.isEmpty())
         lines.append(tr("schema: %1").arg(layer.schema));
+    if (!layer.spatial) {
+        lines.append(tr("普通属性表（没有几何列，不能导入地图）"));
+        if (!layer.keyColumn.isEmpty())
+            lines.append(tr("key: %1").arg(layer.keyColumn));
+        item->setToolTip(0, lines.join(QStringLiteral("\n")));
+        return;
+    }
     lines.append(tr("几何列: %1").arg(layer.geometryColumn));
+    lines.append(tr("几何类型: %1").arg(core::wkbTypeName(layer.wkbType)));
     lines.append(tr("CRS: %1").arg(
         layer.crs.isValid() ? layer.crs.authId() : tr("未知")));
     lines.append(tr("key: %1").arg(
@@ -699,6 +720,27 @@ void BrowserDock::applyTableTooltip(QTreeWidgetItem *item,
     if (!layer.issue.isEmpty())
         lines.append(tr("issue: %1").arg(layer.issue));
     item->setToolTip(0, lines.join(QStringLiteral("\n")));
+}
+
+QString BrowserDock::geometryIconKey(const core::DataProviderLayerInfo &layer) const
+{
+    if (!layer.spatial)
+        return QStringLiteral("browser-table");
+    switch (layer.wkbType) {
+    case core::WkbType::Point:
+    case core::WkbType::MultiPoint:
+        return QStringLiteral("browser-point");
+    case core::WkbType::LineString:
+    case core::WkbType::MultiLineString:
+        return QStringLiteral("browser-line");
+    case core::WkbType::Polygon:
+    case core::WkbType::MultiPolygon:
+        return QStringLiteral("browser-polygon");
+    case core::WkbType::GeometryCollection:
+    case core::WkbType::Unknown:
+        break;
+    }
+    return QStringLiteral("browser-geometry");
 }
 
 void BrowserDock::addLayersUnderConnection(
@@ -738,7 +780,7 @@ void BrowserDock::addLayersUnderConnection(
             tableData.layerInfo = layer;
             QTreeWidgetItem *tableItem = makeItem(
                 schemaItem, tableText(layer, geometryCounts),
-                QStringLiteral("browser-table"), NodeKind::Table, tableData);
+                geometryIconKey(layer), NodeKind::Table, tableData);
             applyTableTooltip(tableItem, layer);
             if (!layer.issue.isEmpty()) {
                 addErrorChild(tableItem, layer.issue);
@@ -771,7 +813,7 @@ void BrowserDock::addLayersUnderSqlite(
         tableData.keyColumn = layer.keyColumn;
         tableData.layerInfo = layer;
         QTreeWidgetItem *tableItem = makeItem(
-            item, tableText(layer, geometryCounts), QStringLiteral("browser-table"),
+            item, tableText(layer, geometryCounts), geometryIconKey(layer),
             NodeKind::Table, tableData);
         applyTableTooltip(tableItem, layer);
         if (!layer.issue.isEmpty()) {
@@ -902,6 +944,116 @@ void BrowserDock::onTableMetadataLoaded(
         makeItem(item, QStringLiteral("%1 : %2").arg(field.name, field.typeName),
                  QStringLiteral("browser-field"), NodeKind::Field, attributeData);
     }
+}
+
+namespace {
+
+QStringList tableMenuTexts()
+{
+    // 单一来源：右键菜单与 contextMenuActionTexts() 都读这里，避免文案漂移。
+    return { QCoreApplication::translate("app::BrowserDock", "导入到图层"),
+             QCoreApplication::translate("app::BrowserDock", "新建表格…"),
+             QCoreApplication::translate("app::BrowserDock", "执行 SQL…"),
+             QCoreApplication::translate("app::BrowserDock", "刷新") };
+}
+
+QStringList databaseMenuTexts()
+{
+    return { QCoreApplication::translate("app::BrowserDock", "新建表格…"),
+             QCoreApplication::translate("app::BrowserDock", "执行 SQL…"),
+             QCoreApplication::translate("app::BrowserDock", "刷新") };
+}
+
+} // namespace
+
+bool BrowserDock::tableFromItem(QTreeWidgetItem *item, app::DatabaseTable *table) const
+{
+    if (!item || !table || !mNodes.contains(item))
+        return false;
+    const NodeData data = mNodes.value(item);
+    if (data.kind != NodeKind::Table && data.kind != NodeKind::Schema
+        && data.kind != NodeKind::PostgresConnection && data.kind != NodeKind::SqliteFile) {
+        return false;
+    }
+
+    app::DatabaseTable result;
+    result.providerKey = data.providerKey;
+    result.schema = data.schema;
+    if (isPostgresProviderKey(data.providerKey)) {
+        PostgresConnectionProfile profile;
+        if (!findProfile(data.connectionId, &profile))
+            return false;
+        result.host = profile.host;
+        result.port = profile.port;
+        result.database = profile.database;
+        result.userName = profile.userName;
+        result.password = mPasswords.value(data.connectionId);
+    } else if (data.providerKey == QLatin1String("sqlite")) {
+        result.path = data.path;
+        if (result.path.isEmpty())
+            return false;
+    } else {
+        return false;
+    }
+
+    if (data.kind == NodeKind::Table) {
+        result.name = data.layer;
+        result.geometryColumn = data.geometryColumn;
+        result.keyColumn = data.keyColumn;
+        result.spatial = data.layerInfo.spatial;
+        result.wkbTypeName = core::wkbTypeName(data.layerInfo.wkbType);
+        result.crsAuthId = data.layerInfo.crs.authId();
+        result.issue = data.layerInfo.issue;
+    }
+    *table = result;
+    return true;
+}
+
+void BrowserDock::importTable(const app::DatabaseTable &table)
+{
+    if (table.providerKey.isEmpty() || table.name.isEmpty()) {
+        QMessageBox::warning(this, tr("无法导入"), tr("没有选中可导入的数据库表。"));
+        return;
+    }
+
+    const QString reason = app::unsupportedTableReason(table);
+    if (!reason.isEmpty()) {
+        QMessageBox::warning(this, tr("无法导入该表"), reason);
+        emit errorOccurred(tr("「%1」不能作为图层导入").arg(table.displayName()));
+        return;
+    }
+
+    if (mPendingVectorImports.values().contains(table.layerId())) {
+        emit infoOccurred(tr("「%1」正在读取，请稍候").arg(table.displayName()));
+        return;
+    }
+    startVectorImport(table);
+}
+
+void BrowserDock::startVectorImport(const app::DatabaseTable &table)
+{
+    const quint64 requestId = mNextRequestId++;
+    mPendingVectorImports.insert(requestId, table.layerId());
+    emit infoOccurred(tr("正在读取表「%1」…").arg(table.displayName()));
+    emit vectorTableRequested(requestId, table);
+}
+
+void BrowserDock::onVectorTableLoaded(quint64 requestId,
+                                      const app::VectorLayerResult &result)
+{
+    if (!mPendingVectorImports.contains(requestId))
+        return;
+    mPendingVectorImports.remove(requestId);
+
+    if (!result.error.isEmpty()) {
+        emit errorOccurred(tr("导入「%1」失败").arg(
+            result.displayName.isEmpty() ? tr("数据库表") : result.displayName));
+        QMessageBox::warning(this, tr("导入失败"), result.error);
+        return;
+    }
+    if (!result.warning.isEmpty())
+        emit infoOccurred(result.warning);
+    emit vectorLayerReady(result);
 }
 
 bool BrowserDock::findProfile(const QString &id,
@@ -1110,6 +1262,77 @@ void BrowserDock::addSqliteDatabase(const QString &path)
     mTree->setCurrentItem(item);
 }
 
+QTreeWidgetItem *BrowserDock::catalogNodeFor(QTreeWidgetItem *item) const
+{
+    // 目录刷新只会重建子节点，容器节点本身稳定，所以对话框回调必须捕获容器，
+    // 而不是会被 reloadSqliteCatalog() 删掉的表格节点。
+    for (QTreeWidgetItem *current = item; current; current = current->parent()) {
+        const NodeData data = mNodes.value(current);
+        if (data.kind == NodeKind::PostgresConnection)
+            return current;
+        if (data.kind == NodeKind::SqliteFile && !data.path.isEmpty())
+            return current;
+    }
+    return nullptr;
+}
+
+void BrowserDock::reloadCatalogFor(QTreeWidgetItem *item)
+{
+    QTreeWidgetItem *node = catalogNodeFor(item);
+    if (!node || !mNodes.contains(node))
+        return;
+    const NodeData data = mNodes.value(node);
+    if (data.kind == NodeKind::SqliteFile) {
+        reloadSqliteCatalog(node);
+        if (node->isExpanded())
+            node->setExpanded(true);
+        return;
+    }
+    // PostgreSQL：有缓存密码就直接重连，没有则走原有的展开流程（会提示密码）
+    if (mPasswords.contains(data.connectionId)) {
+        PostgresConnectionProfile profile;
+        if (findProfile(data.connectionId, &profile))
+            startPostgresCatalog(node, profile, mPasswords.value(data.connectionId));
+    } else {
+        refreshPostgresConnection(node);
+    }
+}
+
+void BrowserDock::openSqlConsole(const app::DatabaseTable &target, QTreeWidgetItem *item)
+{
+    QTreeWidgetItem *catalog = catalogNodeFor(item);
+    SqlConsoleDialog dialog(target, this);
+    connect(&dialog, &SqlConsoleDialog::schemaChanged, this,
+            [this, catalog] { reloadCatalogFor(catalog); });
+    dialog.exec();
+    // 表结构可能已变（DDL），关闭后统一刷一次，保证树是最新的。
+    reloadCatalogFor(catalog);
+}
+
+void BrowserDock::openNewTableDialog(const app::DatabaseTable &target, QTreeWidgetItem *item)
+{
+    QTreeWidgetItem *catalog = catalogNodeFor(item);
+    NewTableDialog dialog(target, this);
+    connect(&dialog, &NewTableDialog::schemaChanged, this,
+            [this, catalog] { reloadCatalogFor(catalog); });
+    if (dialog.exec() == QDialog::Accepted)
+        reloadCatalogFor(catalog);
+}
+
+QStringList BrowserDock::contextMenuActionTexts(QTreeWidgetItem *item) const
+{
+    if (!item || !mNodes.contains(item))
+        return {};
+    const NodeKind kind = mNodes.value(item).kind;
+    if (kind == NodeKind::Table)
+        return tableMenuTexts();
+    if (kind == NodeKind::Schema || kind == NodeKind::PostgresConnection
+        || kind == NodeKind::SqliteFile) {
+        return databaseMenuTexts();
+    }
+    return {};
+}
+
 void BrowserDock::showContextMenu(const QPoint &position)
 {
     QTreeWidgetItem *item = mTree->itemAt(position);
@@ -1139,12 +1362,22 @@ void BrowserDock::showContextMenu(const QPoint &position)
         break;
     }
     case NodeKind::PostgresConnection: {
-        QAction *refresh = menu.addAction(tr("刷新"));
+        const QStringList dbTexts = databaseMenuTexts();
+        QAction *newTable = menu.addAction(dbTexts.at(0));
+        QAction *sql = menu.addAction(dbTexts.at(1));
+        menu.addSeparator();
+        QAction *refresh = menu.addAction(dbTexts.at(2));
         QAction *edit = menu.addAction(tr("编辑连接…"));
         menu.addSeparator();
         QAction *remove = menu.addAction(tr("移除连接"));
         QAction *selected = menu.exec(global);
-        if (selected == refresh)
+        app::DatabaseTable target;
+        const bool hasTarget = tableFromItem(item, &target);
+        if (selected == newTable && hasTarget)
+            openNewTableDialog(target, item);
+        else if (selected == sql && hasTarget)
+            openSqlConsole(target, item);
+        else if (selected == refresh)
             refreshPostgresConnection(item);
         else if (selected == edit)
             editPostgresConnection(item);
@@ -1153,8 +1386,18 @@ void BrowserDock::showContextMenu(const QPoint &position)
         break;
     }
     case NodeKind::Schema: {
-        QAction *refresh = menu.addAction(tr("刷新"));
-        if (menu.exec(global) == refresh) {
+        const QStringList dbTexts = databaseMenuTexts();
+        QAction *newTable = menu.addAction(dbTexts.at(0));
+        QAction *sql = menu.addAction(dbTexts.at(1));
+        QAction *refresh = menu.addAction(dbTexts.at(2));
+        QAction *selected = menu.exec(global);
+        app::DatabaseTable target;
+        const bool hasTarget = tableFromItem(item, &target);
+        if (selected == newTable && hasTarget)
+            openNewTableDialog(target, item);
+        else if (selected == sql && hasTarget)
+            openSqlConsole(target, item);
+        else if (selected == refresh) {
             QTreeWidgetItem *connection = parentConnectionItem(item);
             if (connection)
                 refreshPostgresConnection(connection);
@@ -1162,8 +1405,23 @@ void BrowserDock::showContextMenu(const QPoint &position)
         break;
     }
     case NodeKind::Table: {
-        QAction *refresh = menu.addAction(tr("刷新"));
-        if (menu.exec(global) == refresh)
+        const QStringList texts = tableMenuTexts();
+        QAction *import = menu.addAction(texts.at(0));
+        QAction *newTable = menu.addAction(texts.at(1));
+        QAction *sql = menu.addAction(texts.at(2));
+        menu.addSeparator();
+        QAction *refresh = menu.addAction(texts.at(3));
+        QAction *selected = menu.exec(global);
+        app::DatabaseTable table;
+        const bool hasTable = tableFromItem(item, &table);
+        if (selected == import && hasTable)
+            // 交给主窗口确认后再真正导入（拖放路径不确认，见 MainWindow）。
+            emit importTableRequested(table);
+        else if (selected == newTable && hasTable)
+            openNewTableDialog(table, item);
+        else if (selected == sql && hasTable)
+            openSqlConsole(table, item);
+        else if (selected == refresh)
             reloadTableMetadata(item);
         break;
     }
@@ -1177,7 +1435,10 @@ void BrowserDock::showContextMenu(const QPoint &position)
             else if (selected == refresh)
                 populateSqliteRoot();
         } else {
-            QAction *refresh = menu.addAction(tr("刷新"));
+            const QStringList dbTexts = databaseMenuTexts();
+            QAction *newTable = menu.addAction(dbTexts.at(0));
+            QAction *sql = menu.addAction(dbTexts.at(1));
+            QAction *refresh = menu.addAction(dbTexts.at(2));
             QAction *remove = nullptr;
             QTreeWidgetItem *parent = item->parent();
             // 只有 SQLite 根源列表中的条目才提供“从列表移除”；
@@ -1188,7 +1449,13 @@ void BrowserDock::showContextMenu(const QPoint &position)
                 remove = menu.addAction(tr("从列表移除"));
             }
             QAction *selected = menu.exec(global);
-            if (selected == refresh)
+            app::DatabaseTable target;
+            const bool hasTarget = tableFromItem(item, &target);
+            if (selected == newTable && hasTarget)
+                openNewTableDialog(target, item);
+            else if (selected == sql && hasTarget)
+                openSqlConsole(target, item);
+            else if (selected == refresh)
                 reloadSqliteCatalog(item);
             else if (remove && selected == remove)
                 removeSqliteEntry(item);
