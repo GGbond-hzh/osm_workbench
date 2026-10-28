@@ -20,6 +20,8 @@
 #include "algo/qa/topologycheck.h"
 #include "browser/browserfiletypes.h"
 #include "databasetable.h"
+#include "fileassociation.h"
+#include "io/format/projectfile.h"
 #include "vectorlayers.h"
 #include "ui/docks/eventlogdock.h"
 #include "ui/docks/featureinfodock.h"
@@ -371,9 +373,13 @@ void MainWindow::buildMenus()
     // ---------------- 文件 ----------------
     QMenu *fileMenu = bar->addMenu(tr("文件"));
     fileMenu->addAction(m_actions.value(QStringLiteral("file.new")));
+    fileMenu->addAction(m_actions.value(QStringLiteral("file.project.open")));
     fileMenu->addAction(m_actions.value(QStringLiteral("file.open")));
     m_recentMenu = fileMenu->addMenu(tr("最近打开"));
     rebuildRecentMenu();
+    fileMenu->addSeparator();
+    fileMenu->addAction(m_actions.value(QStringLiteral("file.project.save")));
+    fileMenu->addAction(m_actions.value(QStringLiteral("file.project.saveas")));
     fileMenu->addSeparator();
     fileMenu->addAction(m_actions.value(QStringLiteral("file.parse")));
     fileMenu->addAction(m_actions.value(QStringLiteral("file.cancel")));
@@ -725,9 +731,19 @@ void MainWindow::connectController()
     connect(m_ctrl, &AppController::filePathChanged, this, &MainWindow::onFilePathChanged);
     connect(m_ctrl, &AppController::statsChanged, this, &MainWindow::onStatsChanged);
     connect(m_ctrl, &AppController::layersChanged, this, &MainWindow::onLayersChanged);
+    // 图层集合变了（增删、显隐、要素开关、叠放顺序）就意味着工程文件该重写了
+    connect(m_ctrl, &AppController::layersChanged, this, &MainWindow::markProjectDirty);
     connect(m_ctrl, &AppController::filesLoadFinished, this, [this] {
         setStatusText(tr("文件图层加载完成"), QString());
         updateActionStates();
+        // 工程打开时的两件收尾：切回工程里记录的选中图层；把"加载导致的变化"
+        // 与"用户改动"区分开，避免刚打开就显示「工程未保存」
+        activateProjectLayer();
+        if (m_projectRestorePending) {
+            m_projectRestorePending = false;
+            m_projectDirty = false;
+            updateWindowTitle();
+        }
     });
     connect(m_ctrl, &AppController::boundsChanged, this, &MainWindow::onBoundsChanged);
     connect(m_ctrl, &AppController::parseFinished, this, &MainWindow::onParseFinished);
@@ -800,6 +816,10 @@ void MainWindow::registerHandlers()
         { QStringLiteral("tool.zoomout"), [this] { m_canvas->setTool(MapCanvasWidget::Tool::ZoomOut); } },
         { QStringLiteral("file.new"), [this] { actNewWorkspace(); } },
         { QStringLiteral("file.open"), [this] { actOpenFile(); } },
+        { QStringLiteral("file.project.open"), [this] { actOpenProject(); } },
+        { QStringLiteral("file.project.save"), [this] { actSaveProject(); } },
+        { QStringLiteral("file.project.saveas"), [this] { actSaveProjectAs(); } },
+        { QStringLiteral("file.project.associate"), [this] { actRegisterProjectAssociation(); } },
         { QStringLiteral("file.close"), [this] { actCloseFile(); } },
         { QStringLiteral("file.parse"), [this] { actParse(); } },
         { QStringLiteral("file.cancel"), [this] { actCancel(); } },
@@ -869,10 +889,16 @@ bool MainWindow::confirmDiscardEdits(const QString &id)
 }
 void MainWindow::actNewWorkspace()
 {
+    if (!maybeSaveProject()) return;
     if (!confirmDiscardEdits()) return;
     m_ctrl->clearWorkspace(true);
     m_editorDock->finishSession();
     m_eventDock->clearEvents();
+    // 新建工作区 = 换一个工程：路径与状态都清掉，标题回到「OSM Workbench」
+    m_projectPath.clear();
+    m_projectDirty = false;
+    m_projectRestorePending = false;
+    m_projectActiveLayerPath.clear();
     addEvent(tr("已新建工作区"), EventKind::Info);
     setStatusText(tr("就绪"), QString());
     updateWindowTitle();
@@ -892,6 +918,328 @@ void MainWindow::actOpenFile()
            "所有文件 (*)"));
     if (!paths.isEmpty())
         loadFiles(paths);
+}
+
+// ============================================================================
+// 工程文件（.osmwp）—— 只存配置，不存数据
+// ============================================================================
+//
+// 设计取舍：
+//   · 工程文件记录「图层用了哪些源文件、顺序、显隐、要素开关、当前选中项」，
+//     不记录任何要素内容；打开时按路径重新解析，所以文件只有几 KB，也不会
+//     因为源数据更新而过期。
+//   · 「保存工程」不等于「保存数据」：已应用的编辑属于数据，仍要走导出。若存在
+//     未导出的编辑，保存工程后会在事件日志里明确提示，避免用户误以为已经存住了。
+//   · 未保存提示只在「已经有一个工程路径」时才出现；临时打开几个文件看看数据
+//     的用户不会每次退出都被问一次。
+
+void MainWindow::markProjectDirty()
+{
+    if (m_projectRestorePending || m_projectPath.isEmpty() || m_projectDirty)
+        return;
+    m_projectDirty = true;
+    updateWindowTitle();
+}
+
+void MainWindow::activateProjectLayer()
+{
+    if (m_projectActiveLayerPath.isEmpty())
+        return;
+    const QString path = m_projectActiveLayerPath;
+    m_projectActiveLayerPath.clear();
+    const QString id = m_ctrl->fileLayerId(path);
+    if (!id.isEmpty())
+        m_ctrl->activateLayer(id);
+}
+
+void MainWindow::actOpenProject()
+{
+    if (m_ctrl->busy()) {
+        setStatusText(tr("正在解析，请稍后再打开工程"), QStringLiteral("accent"));
+        return;
+    }
+    const QString startDir =
+        !m_projectPath.isEmpty() ? QFileInfo(m_projectPath).absolutePath()
+        : (m_ctrl->filePath().isEmpty() ? QDir::homePath()
+                                        : QFileInfo(m_ctrl->filePath()).absolutePath());
+    const QString path = QFileDialog::getOpenFileName(this, tr("打开工程"), startDir,
+                                                     osm::project::projectFilter());
+    if (!path.isEmpty())
+        openProject(path);
+}
+
+bool MainWindow::openProject(const QString &path)
+{
+    if (m_ctrl->busy()) {
+        setStatusText(tr("正在解析，请稍后再打开工程"), QStringLiteral("accent"));
+        return false;
+    }
+    const QString absolute = QFileInfo(path).absoluteFilePath();
+
+    const osm::project::LoadResult loaded = osm::project::read(absolute);
+    if (!loaded.ok()) {
+        addEvent(tr("打开工程失败：%1").arg(loaded.error), EventKind::Warning);
+        showNotice(this, QMessageBox::Warning, tr("无法打开工程"), loaded.error);
+        return false;
+    }
+
+    // 先解析路径、再决定要不要清空工作区：一个源文件全丢了的工程不应该把用户
+    // 手头正在看的数据清掉。
+    struct ResolvedLayer
+    {
+        QString absolutePath;
+        const osm::project::Layer *entry;
+    };
+    QVector<ResolvedLayer> resolved;
+    QStringList missing;
+    for (const osm::project::Layer &layer : loaded.project.layers) {
+        QString attempted;
+        const QString found = osm::project::resolveLayerPath(absolute, layer, &attempted);
+        if (found.isEmpty())
+            missing.append(attempted);
+        else
+            resolved.append({ found, &layer });
+    }
+    if (!loaded.project.layers.isEmpty() && resolved.isEmpty()) {
+        QString text = tr("工程里记录的 %1 个数据源都找不到，当前工作区未做改动：\n")
+                           .arg(loaded.project.layers.size());
+        const int shown = qMin(int(missing.size()), 8);
+        for (int i = 0; i < shown; ++i)
+            text += QStringLiteral("\n%1").arg(missing.at(i));
+        if (missing.size() > shown)
+            text += tr("\n…另有 %1 个").arg(missing.size() - shown);
+        addEvent(tr("打开工程失败：所有数据源都不存在（%1）").arg(absolute), EventKind::Warning);
+        showNotice(this, QMessageBox::Warning, tr("无法打开工程"), text);
+        return false;
+    }
+
+    if (!maybeSaveProject())
+        return false;
+    if (!confirmDiscardEdits())
+        return false;
+
+    // 开始替换工作区：这之后的 layersChanged 都来自"加载"而不是"用户改动"
+    m_projectRestorePending = true;
+    m_ctrl->clearWorkspace(true);
+    m_editorDock->finishSession();
+    m_eventDock->clearEvents();
+
+    QStringList paths;
+    paths.reserve(resolved.size());
+    for (const ResolvedLayer &item : std::as_const(resolved))
+        paths.append(item.absolutePath);
+
+    // 记下要恢复的选中图层：批量解析过程中控制器会把它改到"正在解析的文件"，
+    // 所以要等 filesLoadFinished 之后再切回来
+    m_projectActiveLayerPath.clear();
+    if (!loaded.project.activeLayer.isEmpty()) {
+        for (const ResolvedLayer &item : std::as_const(resolved)) {
+            if (item.entry->path == loaded.project.activeLayer) {
+                m_projectActiveLayerPath = item.absolutePath;
+                break;
+            }
+        }
+    }
+
+    if (!paths.isEmpty())
+        m_ctrl->addFiles(paths);
+
+    // 还原每个数据源的显隐与要素开关。控制器用规范化路径当图层 id，
+    // fileLayerId() 走的是同一套规则，所以这里回查一定命中刚加进去的图层。
+    for (const ResolvedLayer &item : std::as_const(resolved)) {
+        const QString id = m_ctrl->fileLayerId(item.absolutePath);
+        if (id.isEmpty())
+            continue;
+        m_ctrl->setFileLayerVisible(id, item.entry->visible);
+        m_ctrl->setFileLayerElementVisible(id, 0, item.entry->nodes);
+        m_ctrl->setFileLayerElementVisible(id, 1, item.entry->ways);
+        m_ctrl->setFileLayerElementVisible(id, 2, item.entry->relations);
+    }
+
+    m_projectPath = absolute;
+    m_projectDirty = !missing.isEmpty();   // 丢了条目：内存里的工作区已与磁盘不同
+    if (paths.isEmpty()) {
+        m_projectRestorePending = false;
+        activateProjectLayer();
+    } else if (!m_ctrl->filesLoading()) {
+        // 全部文件都已在内存里（重复打开同一工程时可能如此），不会有加载结束信号
+        m_projectRestorePending = false;
+        activateProjectLayer();
+    }
+
+    addRecentFile(absolute);
+    addEvent(tr("已打开工程：%1（%2 个图层数据源）")
+                 .arg(QFileInfo(absolute).fileName())
+                 .arg(resolved.size()),
+             EventKind::Success);
+    for (const QString &warning : loaded.warnings)
+        addEvent(warning, EventKind::Warning);
+    if (!missing.isEmpty()) {
+        for (const QString &item : std::as_const(missing))
+            addEvent(tr("工程数据源不存在，已跳过：%1").arg(item), EventKind::Warning);
+        QString text = tr("以下 %1 个数据源找不到，已跳过：\n").arg(missing.size());
+        const int shown = qMin(int(missing.size()), 8);
+        for (int i = 0; i < shown; ++i)
+            text += QStringLiteral("\n%1").arg(missing.at(i));
+        if (missing.size() > shown)
+            text += tr("\n…另有 %1 个").arg(missing.size() - shown);
+        text += tr("\n\n如果现在保存工程，这些条目会从工程文件里被移除。");
+        showNotice(this, QMessageBox::Warning, tr("部分数据源缺失"), text);
+    }
+    setStatusText(tr("已打开工程：%1").arg(QFileInfo(absolute).completeBaseName()), QString());
+    updateWindowTitle();
+    return true;
+}
+
+bool MainWindow::actSaveProject()
+{
+    if (m_projectPath.isEmpty())
+        return actSaveProjectAs();
+    return saveProjectTo(m_projectPath);
+}
+
+bool MainWindow::actSaveProjectAs()
+{
+    const QString dir = !m_projectPath.isEmpty()
+                            ? QFileInfo(m_projectPath).absolutePath()
+                            : (m_ctrl->filePath().isEmpty()
+                                   ? QDir::homePath()
+                                   : QFileInfo(m_ctrl->filePath()).absolutePath());
+    const QString suggested = QDir(dir).filePath(tr("未命名") + osm::project::projectSuffix());
+    QString path = QFileDialog::getSaveFileName(this, tr("工程另存为"), suggested,
+                                                osm::project::projectFilter());
+    if (path.isEmpty())
+        return false;
+    // 静态 getSaveFileName 不会按过滤器补扩展名，这里补上；
+    // 否则会存出一个没有后缀、"双击也打不开"的文件
+    if (!osm::project::isProjectPath(path))
+        path += osm::project::projectSuffix();
+    return saveProjectTo(path);
+}
+
+bool MainWindow::saveProjectTo(const QString &projectPath)
+{
+    if (m_ctrl->busy()) {
+        setStatusText(tr("正在解析，请稍后再保存工程"), QStringLiteral("accent"));
+        return false;
+    }
+
+    osm::project::Project project;
+    project.applicationVersion = QCoreApplication::applicationVersion();
+    for (const app::FileLayer &layer : m_ctrl->fileLayers()) {
+        const osm::project::Layer entry = osm::project::makeLayer(
+            projectPath, layer.path, layer.visible,
+            (layer.elements & 1) != 0, (layer.elements & 2) != 0, (layer.elements & 4) != 0);
+        // activeLayer 存的是写入后的 path 文本（可能是相对路径），读回时按同一
+        // 字段比对，工程文件被整体搬走也不会错位
+        if (layer.id == m_ctrl->activeLayerId())
+            project.activeLayer = entry.path;
+        project.layers.append(entry);
+    }
+
+    QString error;
+    if (!osm::project::write(projectPath, project, &error)) {
+        addEvent(tr("保存工程失败：%1").arg(error), EventKind::Warning);
+        showNotice(this, QMessageBox::Critical, tr("保存工程失败"), error);
+        return false;
+    }
+
+    m_projectPath = QFileInfo(projectPath).absoluteFilePath();
+    m_projectDirty = false;
+    m_projectRestorePending = false;
+    addRecentFile(m_projectPath);
+    updateWindowTitle();
+
+    QString message = tr("已保存工程：%1（%2 个图层数据源，%3）")
+                          .arg(QFileInfo(m_projectPath).fileName())
+                          .arg(project.layers.size())
+                          .arg(formatBytes(QFileInfo(m_projectPath).size()));
+    if (!m_ctrl->vectorLayers().isEmpty()) {
+        // 数据库图层的连接串含密码，按项目约定不落盘；这里如实说明而不是静默丢弃
+        message += tr("；%1 个数据库图层未写入（连接信息不写进工程文件）")
+                       .arg(m_ctrl->vectorLayers().size());
+    }
+    int unsaved = 0;
+    for (const app::FileLayer &layer : m_ctrl->fileLayers())
+        if (layer.unsaved)
+            ++unsaved;
+    if (unsaved > 0) {
+        message += tr("；%1 个图层有未导出的编辑——工程文件只存路径，要素修改请用导出保存")
+                       .arg(unsaved);
+    }
+    addEvent(message, EventKind::Success);
+    setStatusText(tr("工程已保存：%1").arg(QFileInfo(m_projectPath).completeBaseName()),
+                  QStringLiteral("green"));
+    return true;
+}
+
+bool MainWindow::maybeSaveProject()
+{
+    // 只有"已经有一个工程文件"时才问：没存过工程的临时工作区不打扰用户
+    if (m_projectPath.isEmpty() || !m_projectDirty)
+        return true;
+
+    QMessageBox box(this);
+    box.setIcon(QMessageBox::Warning);
+    box.setWindowTitle(tr("工程尚未保存"));
+    box.setTextFormat(Qt::PlainText);
+    box.setText(tr("工程「%1」的图层配置有改动尚未保存。\n\n"
+                   "工程文件只记录图层与数据源路径，不含要素数据。")
+                    .arg(QFileInfo(m_projectPath).completeBaseName()));
+    QPushButton *save = box.addButton(tr("保存"), QMessageBox::AcceptRole);
+    box.addButton(tr("不保存"), QMessageBox::DestructiveRole);
+    QPushButton *cancel = box.addButton(tr("取消"), QMessageBox::RejectRole);
+    box.setDefaultButton(save);
+    box.setEscapeButton(cancel);
+    box.exec();
+
+    if (box.clickedButton() == cancel)
+        return false;
+    if (box.clickedButton() == save)
+        return actSaveProject();
+    return true;
+}
+
+void MainWindow::actRegisterProjectAssociation()
+{
+    if (app::isProjectAssociationRegistered()) {
+        const bool unregister = askConfirm(
+            this, tr("文件关联已就绪"),
+            tr("双击 .osmwp 已经由本程序打开：\n%1\n\n要取消这个关联吗？")
+                .arg(app::projectOpenCommand()),
+            tr("取消关联"), tr("保持关联"));
+        if (!unregister)
+            return;
+        QString error;
+        if (!app::unregisterProjectAssociation(&error)) {
+            addEvent(tr("取消文件关联失败：%1").arg(error), EventKind::Warning);
+            showNotice(this, QMessageBox::Warning, tr("取消关联失败"), error);
+            return;
+        }
+        addEvent(tr("已取消 .osmwp 文件关联"), EventKind::Info);
+        setStatusText(tr("已取消文件关联"), QString());
+        return;
+    }
+
+    const bool go = askConfirm(
+        this, tr("注册文件关联"),
+        tr("将把 .osmwp 工程文件关联到：\n%1\n\n"
+           "只写当前用户（HKEY_CURRENT_USER\\Software\\Classes），不需要管理员权限，"
+           "不影响其他用户；之后在资源管理器双击 .osmwp 就能打开本程序。")
+            .arg(app::projectOpenCommand()),
+        tr("注册"), tr("取消"));
+    if (!go)
+        return;
+
+    QString error;
+    if (!app::registerProjectAssociation(&error)) {
+        addEvent(tr("注册文件关联失败：%1").arg(error), EventKind::Warning);
+        showNotice(this, QMessageBox::Warning, tr("注册失败"), error);
+        return;
+    }
+    addEvent(tr("已注册 .osmwp 文件关联 → %1").arg(app::projectOpenCommand()),
+             EventKind::Success);
+    setStatusText(tr("已注册 .osmwp 文件关联"), QStringLiteral("green"));
 }
 
 void MainWindow::actCloseFile()
@@ -1452,6 +1800,12 @@ void MainWindow::onThemeChanged()
 
 void MainWindow::openFileFromCommandLine(const QString &path)
 {
+    // 双击 .osmwp（文件关联）或 `osm_workbench xxx.osmwp` 走的都是这里：
+    // 工程文件按「打开工程」处理，其余仍按数据源叠加成图层
+    if (osm::project::isProjectPath(path)) {
+        openProject(path);
+        return;
+    }
     loadFile(path);
 }
 
@@ -1470,8 +1824,14 @@ bool MainWindow::addFilesInternal(const QStringList &paths, bool confirmLargeFil
     if (m_ctrl->busy())
         return false;
     QStringList valid;
+    QStringList projectFiles;
     qint64 totalBytes = 0;
     for (const auto &path : paths) {
+        // 工程文件不是数据源：混进图层列表会被当成 OSM 文件解析并报格式错误
+        if (osm::project::isProjectPath(path)) {
+            projectFiles.append(path);
+            continue;
+        }
         const QFileInfo info(path);
         if (!info.exists() || !info.isFile()) {
             showNotice(this, QMessageBox::Warning, tr("无法打开文件"),
@@ -1480,6 +1840,12 @@ bool MainWindow::addFilesInternal(const QStringList &paths, bool confirmLargeFil
         }
         valid.append(info.absoluteFilePath());
         totalBytes += info.size();
+    }
+    if (!projectFiles.isEmpty()) {
+        showNotice(this, QMessageBox::Information, tr("这是工程文件"),
+                   tr("「%1」是工程文件，不是数据源。\n\n请用「文件 → 打开工程…」打开它"
+                      "（它会按工程里记录的路径加载各个数据源），或直接双击。")
+                       .arg(QFileInfo(projectFiles.first()).fileName()));
     }
     if (valid.isEmpty())
         return false;
@@ -1669,6 +2035,9 @@ void MainWindow::updateActionStates()
 
     setEnabled("file.new", !busy);
     setEnabled("file.open", !busy && !m_ctrl->editing());
+    setEnabled("file.project.open", !busy && !m_ctrl->editing());
+    setEnabled("file.project.save", !busy);
+    setEnabled("file.project.saveas", !busy);
     setEnabled("file.close", !busy && hasFile);
     setEnabled("file.parse", !busy && hasFile && !m_ctrl->editing());
     setEnabled("file.cancel", busy);
@@ -1720,8 +2089,14 @@ void MainWindow::updateWindowTitle()
 {
     const QString name = m_ctrl->sourceFileName();
     QString title = tr("OSM Workbench");
-    if (!name.isEmpty())
+    if (!m_projectPath.isEmpty()) {
+        // 打开了工程就以工程为单位命名：它才是"用户以为自己打开的那个东西"
+        title = tr("%1 — OSM Workbench").arg(QFileInfo(m_projectPath).completeBaseName());
+        if (m_projectDirty)
+            title += tr("（工程未保存）");
+    } else if (!name.isEmpty()) {
         title = tr("%1 — OSM Workbench").arg(name);
+    }
     if (m_ctrl->fileLayers().size() > 1)
         title += tr("（%1 个文件图层）").arg(m_ctrl->fileLayers().size());
     if (m_ctrl->hasUnsavedEdits()) title += QStringLiteral(" *");
@@ -1773,7 +2148,13 @@ void MainWindow::rebuildRecentMenu()
         auto *action = m_recentMenu->addAction(info.fileName());
         action->setToolTip(path);
         action->setStatusTip(path);
-        connect(action, &QAction::triggered, this, [this, path] { loadFile(path); });
+        // 最近列表里两种东西混在一起：工程（.osmwp）要整体打开，数据文件是加图层
+        connect(action, &QAction::triggered, this, [this, path] {
+            if (osm::project::isProjectPath(path))
+                openProject(path);
+            else
+                loadFile(path);
+        });
     }
     m_recentMenu->addSeparator();
     QAction *clear = m_recentMenu->addAction(tr("清除最近记录"));
@@ -1928,6 +2309,8 @@ void MainWindow::closeEvent(QCloseEvent *event)
         m_ctrl->cancel();
     }
     if (!confirmDiscardEdits()) {event->ignore();return;}
+    // 先问未导出的编辑，再问工程配置：前者是数据（丢了找不回来），后者只是配置
+    if (!maybeSaveProject()) {event->ignore();return;}
     writeSettings();
     event->accept();
 }
@@ -1944,8 +2327,30 @@ void MainWindow::dropEvent(QDropEvent *event)
     for (const auto &url : event->mimeData()->urls())
         if (url.isLocalFile())
             paths.append(url.toLocalFile());
-    loadFiles(paths);
     event->acceptProposedAction();
+
+    // 拖入工程文件时按"打开工程"处理，且不再叠加同批拖入的数据文件：
+    // 打开工程会清空工作区，先加进去的图层会立刻被替换掉，等于白解析一遍
+    QStringList projects;
+    QStringList dataFiles;
+    for (const QString &path : std::as_const(paths)) {
+        if (osm::project::isProjectPath(path))
+            projects.append(path);
+        else
+            dataFiles.append(path);
+    }
+    if (!projects.isEmpty()) {
+        if (projects.size() > 1)
+            addEvent(tr("一次只能打开一个工程，已使用「%1」")
+                         .arg(QFileInfo(projects.first()).fileName()),
+                     EventKind::Warning);
+        if (!dataFiles.isEmpty())
+            addEvent(tr("拖放中同时包含工程文件，已忽略其余 %1 个数据文件").arg(dataFiles.size()),
+                     EventKind::Warning);
+        openProject(projects.first());
+    } else {
+        loadFiles(dataFiles);
+    }
     show();
     raise();
     activateWindow();

@@ -1,0 +1,32 @@
+{
+    "application": "OSM Workbench",
+    "applicationVersion": "0.1",
+    "format": "osm-workbench-project",
+    "formatVersion": 1,
+    "savedAt": "2026-10-28T19:00:00",
+    "workspace": {
+        "activeLayer": "sample.osm",
+        "layers": [
+            {
+                "elements": {
+                    "nodes": true,
+                    "relations": true,
+                    "ways": true
+                },
+                "kind": "osm-file",
+                "path": "sample.osm",
+                "visible": true
+            },
+            {
+                "elements": {
+                    "nodes": true,
+                    "relations": false,
+                    "ways": true
+                },
+                "kind": "osm-file",
+                "path": "topology_sample.osm",
+                "visible": true
+            }
+        ]
+    }
+}

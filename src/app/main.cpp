@@ -17,6 +17,7 @@
 
 #include "appcontroller.h"
 #include "data/osm/osmdata.h"
+#include "io/format/projectfile.h"
 #include "ui/mainwindow.h"
 #include "ui/thememanager.h"
 
@@ -78,9 +79,22 @@ int main(int argc, char *argv[])
 
     window.show();
 
+    // 位置参数：文件关联双击 / 命令行 / 脚本冒烟测试都走这里。
+    // 工程文件（.osmwp）优先：打开工程本身会重建整个工作区，同一命令行里再
+    // 叠加数据文件没有意义，因此只认第一个工程，其余位置参数忽略。
     const QStringList positional = parser.positionalArguments();
-    if (!positional.isEmpty())
+    QString projectFile;
+    for (const QString &path : positional) {
+        if (osm::project::isProjectPath(path)) {
+            projectFile = path;
+            break;
+        }
+    }
+    if (!projectFile.isEmpty()) {
+        window.openProject(projectFile);
+    } else if (!positional.isEmpty()) {
         window.openFileFromCommandLine(positional.first());
+    }
 
     return app.exec();
 }

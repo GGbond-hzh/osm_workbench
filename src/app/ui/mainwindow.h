@@ -62,7 +62,10 @@ public:
     ~MainWindow() override;
 
     // 命令行/文件关联入口：添加文件图层，在后台解析并叠加显示。
+    // 传入 .osmwp 时按工程文件打开（双击工程文件即走这里）。
     void openFileFromCommandLine(const QString &path);
+    // 打开工程文件（供 main.cpp 的位置参数与拖放复用）；失败时已弹过提示
+    bool openProject(const QString &path);
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -111,6 +114,18 @@ private:
     // 已实现功能的处理器（在 registerHandlers() 中登记）
     void actNewWorkspace();
     void actOpenFile();
+    // ---- 工程文件（.osmwp）----
+    void actOpenProject();
+    bool actSaveProject();          // 有工程路径则直接保存；没有则转「另存为」
+    bool actSaveProjectAs();
+    void actRegisterProjectAssociation();
+    bool saveProjectTo(const QString &projectPath);
+    // 工程有未保存改动时问「保存/不保存/取消」；返回 false 表示用户取消了当前操作
+    bool maybeSaveProject();
+    void markProjectDirty();
+    // 批量解析结束后把选中图层切回工程里记录的那个（解析过程中控制器会逐个
+    // 设成"正在解析的文件"）
+    void activateProjectLayer();
     void actCloseFile();
     void actParse();
     void actCancel();
@@ -185,6 +200,17 @@ private:
     QMenu *m_recentMenu = nullptr;
     QStringList m_recentFiles;
     static constexpr int kMaxRecentFiles = 8;
+
+    // ---- 工程文件状态 ----
+    // m_projectPath 为空 = 还没把当前工作区存成工程（此时不提示「工程未保存」，
+    // 避免临时看看数据的用户每次退出都被问一次）
+    QString m_projectPath;
+    bool m_projectDirty = false;
+    // 打开工程期间为真：控制器在批量加载过程中会多次发 layersChanged（含全部
+    // 文件解析完的那一次），这些不是用户改动，不能把工程标脏
+    bool m_projectRestorePending = false;
+    // 打开工程时待激活的图层（绝对路径）；批量解析结束后才生效
+    QString m_projectActiveLayerPath;
 
     // 默认停靠宽度只在「首次显示且没有恢复过布局」时应用一次：
     // resizeDocks() 在 show() 之前调用会被随后的窗口尺寸分配冲掉，

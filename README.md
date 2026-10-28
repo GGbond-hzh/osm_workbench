@@ -215,6 +215,22 @@ osm_cli data/hubei260926/hubei-260926.osm.pbf --topology --topology-csv docs/rep
 
 自定义二进制格式：magic "OSMX"(4B) + version(quint32, LittleEndian) + 分段存储（header → nodes → ways → relations）。详见 [docs/design/osm-parser-design.md](docs/design/osm-parser-design.md)。
 
+## 工程文件 .osmwp（只存配置，不存数据）
+
+一个工作区（开了哪几个数据源、谁在上层、各自显示什么、当前选中哪个）可以整体存成 `.osmwp` 工程文件。工程文件**不包含任何要素数据**——打开时按路径重新解析各数据源，所以它通常只有几百字节，也不会因为源数据更新而过期。
+
+| 命令 | 快捷键 | 位置 |
+|------|--------|------|
+| 打开工程… | `Ctrl+Shift+O` | 文件菜单 |
+| 保存工程 | `Ctrl+S` | 文件菜单 |
+| 工程另存为… | `Ctrl+Shift+S` | 文件菜单 |
+| 注册 .osmwp 文件关联… | — | 工具 → 工程文件 |
+
+- **双击打开**：第一次用之前点「工具 → 工程文件 → 注册 .osmwp 文件关联…」。只写 `HKEY_CURRENT_USER\Software\Classes`，不需要管理员权限，不影响其他用户；程序被移动过会判为未关联，点同一菜单可重新注册或取消关联。未注册时也可以用「打开方式 → 其他应用」指定 `osm_workbench.exe`。
+- **路径策略**：优先存相对工程文件的相对路径（整个数据目录连工程一起搬走仍能打开），另存一份绝对路径兜底；源文件找不到时跳过，逐条写进事件日志并汇总提示一次，工程随即标记为「未保存」。
+- **不含的东西**：已应用的编辑（那属于数据，请用导出 `.osmx` / `.json` 保存）、数据库图层的连接信息（含密码，不落盘）。保存工程时若存在这两类内容，事件日志会明确提示，不会让人误以为已经存住了。
+- 样例：`data/sample/sample.osmwp`。格式、字段表与版本约定见 [docs/design/project-file-format.md](docs/design/project-file-format.md)。
+
 ## 测试数据
 
 - `data/sample/sample.osm`：手工构造的小型样例，覆盖 node/way/relation/标签

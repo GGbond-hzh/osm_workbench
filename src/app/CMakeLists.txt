@@ -32,6 +32,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     vectorlayers.h
     filelayers.cpp
     filelayer.h
+    fileassociation.cpp
+    fileassociation.h
     appcontroller.h
     exportworker.cpp
     exportworker.h
@@ -123,8 +125,9 @@ target_include_directories(osm_workbench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 # [改动] 新增：Windows 下链接 psapi 系统库，用于测量进程内存占用（GetProcessMemoryInfo）
 #               dwmapi 用于把窗口标题栏切换成深色（DwmSetWindowAttribute）
+#               shell32 提供 SHChangeNotify，注册 .osmwp 关联后通知外壳刷新
 if(WIN32)
-    target_link_libraries(osm_workbench PRIVATE psapi dwmapi)
+    target_link_libraries(osm_workbench PRIVATE psapi dwmapi shell32)
 endif()
 
 # 中文翻译。RESOURCE_PREFIX 必须显式写死为 "/i18n"——main.cpp 按

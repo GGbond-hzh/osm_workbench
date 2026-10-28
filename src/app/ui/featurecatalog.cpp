@@ -74,6 +74,10 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     const QString g3a = kTools + QLatin1Char('/') + tr("坐标与投影（作业3）");
     const QString g3b = kTools + QLatin1Char('/') + tr("标准化与导出（作业3）");
     const QString g4 = kTools + QLatin1Char('/') + tr("工具与效率（作业4）");
+    // 工程文件（.osmwp）相关的四条命令。menuPath 里带 '/' 的条目会被归入「工具」
+    // 菜单的同名子菜单，因此这里给的是「工具/工程文件」；「文件」菜单里手工再放
+    // 前三条（同一个 QAction，两处状态天然同步）。
+    const QString gProject = kTools + QLatin1Char('/') + tr("工程文件");
 
     QVector<FeatureSpec> v;
     v.reserve(56);
@@ -85,6 +89,28 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     add(D(F(QStringLiteral("file.new"), tr("新建工作区"), kFile, Impl, NoJob,
              QStringLiteral("new"), QStringLiteral("file"), 10, QKeySequence::New, tr("新建")),
           tr("清空当前数据与统计，回到未加载任何文件的初始状态")));
+    // ---- 工程文件（.osmwp）----
+    // 工程文件只存配置：图层用了哪些数据源、顺序、显隐、当前选中项；不含任何
+    // 要素数据，打开时按路径重新解析，因此几 KB 就能描述一个省级工作区。
+    // 三个命令同时挂在「文件」菜单（手工装配）与「工具 → 工程文件」（目录驱动），
+    // 用的是同一个 QAction，状态天然同步。
+    add(D(F(QStringLiteral("file.project.open"), tr("打开工程…"), gProject, Impl, NoJob,
+             QStringLiteral("open"), {}, 12, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_O)),
+          tr("打开 .osmwp 工程文件，按其中记录的路径重新加载各数据源图层"),
+          tr("读取工程文件里的图层清单与显示配置，逐个解析源文件；源文件缺失时跳过并在事件日志中列出"),
+          tr("还原上次的工作区：图层顺序、显隐与要素开关"), {}));
+    add(D(F(QStringLiteral("file.project.save"), tr("保存工程"), gProject, Impl, NoJob,
+             QStringLiteral("save"), {}, 14, QKeySequence::Save),
+          tr("把当前图层配置写回工程文件（只写路径与显示状态，不写数据）")));
+    add(D(F(QStringLiteral("file.project.saveas"), tr("工程另存为…"), gProject, Impl, NoJob,
+             {}, {}, 16, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S)),
+          tr("把当前图层配置写到新的 .osmwp 文件；路径优先存成相对新工程文件的相对路径")));
+    add(D(F(QStringLiteral("file.project.associate"), tr("注册 .osmwp 文件关联…"),
+             gProject, Impl, NoJob, {}, {}, 18),
+          tr("把工程文件类型关联到当前程序，之后在资源管理器双击 .osmwp 即可打开"),
+          tr("写 HKEY_CURRENT_USER\\Software\\Classes：扩展名 → ProgID → 本程序 open 命令，"
+             "并调用 SHChangeNotify 通知外壳刷新；不需要管理员权限"),
+          tr("资源管理器里双击 .osmwp 直接启动本程序"), {}));
     add(D(F(QStringLiteral("file.open"), tr("打开 OSM 文件…"), kFile, Impl, NoJob,
              QStringLiteral("open"), QStringLiteral("file"), 20, QKeySequence::Open, tr("打开…")),
           tr("选择 .osm / .pbf / .osmx 文件作为当前工作文件，可拖放到窗口直接打开")));

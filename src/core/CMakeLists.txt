@@ -19,6 +19,7 @@ add_library(osm_core STATIC
     io/format/osmbinaryreader.cpp
     io/format/osmbinarywriter.cpp
     io/format/osmjsonexporter.cpp
+    io/format/projectfile.cpp
     algo/stats/osmstats.cpp
     algo/qa/topologycheck.cpp
     algo/qa/attributecheck.cpp
