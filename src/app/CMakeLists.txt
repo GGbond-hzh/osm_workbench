@@ -72,6 +72,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/plannedfeaturedialog.cpp
     ui/plannedfeaturedialog.h
     ui/formatutils.h
+    ui/dialogs/databaseconnectdialog.cpp
+    ui/dialogs/databaseconnectdialog.h
     ui/dialogs/postgresconnectiondialog.cpp
     ui/dialogs/postgresconnectiondialog.h
     ui/dialogs/sqlconsoledialog.cpp

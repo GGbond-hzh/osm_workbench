@@ -18,8 +18,11 @@
 
 #include <QHash>
 #include <QMainWindow>
+#include <QSet>
 #include <QStringList>
 #include "data/osm/osmdata.h"
+#include "databasetable.h"
+#include "io/format/projectfile.h"
 
 #include <functional>
 
@@ -126,6 +129,37 @@ private:
     // 批量解析结束后把选中图层切回工程里记录的那个（解析过程中控制器会逐个
     // 设成"正在解析的文件"）
     void activateProjectLayer();
+
+    // ---- 工程里的数据库图层 ----
+    // 工程只存连接参数、不存密码，所以打开工程时要先让用户补密码；验证通过
+    // 后逐张表重新连库读取（Browser 的读取是异步的，一次只跑一张）。
+    struct PendingDbLayer
+    {
+        DatabaseTable table;   ///< 已填入本次输入的密码
+        QString id;            ///< VectorLayer 的 id（DatabaseTable::layerId）
+        QString name;          ///< schema.table，仅用于状态提示
+        bool visible = true;
+    };
+
+    /**
+     * 弹「连接数据库」对话框收集密码并验证（每台库真连一次）。
+     * @return false = 用户取消或验证失败；此时调用方必须放弃打开工程，
+     *         当前工作区保持原样。
+     */
+    bool promptDatabaseConnections(const QString &projectPath,
+                                   const QVector<const osm::project::Layer *> &dbLayers,
+                                   QHash<QString, QString> *passwords);
+    /** 由工程条目 + 密码还原出一张表引用；失败返回 false 并写明原因。 */
+    static bool databaseTableFromLayer(const QString &projectPath,
+                                       const osm::project::Layer &layer,
+                                       const QString &password, DatabaseTable *table,
+                                       QString *error);
+    /** 开始（或继续）恢复队列里的下一张表；队列空则收尾。 */
+    void startNextDatabaseRestore();
+    /** 文件与数据库图层都恢复完才真正结束「打开工程」流程。 */
+    void finishProjectRestore();
+    /** 放弃进行中的数据库恢复（新建/关闭工作区、再次打开工程前调用）。 */
+    void cancelDatabaseRestore();
     void actCloseFile();
     void actParse();
     void actCancel();
@@ -211,6 +245,22 @@ private:
     bool m_projectRestorePending = false;
     // 打开工程时待激活的图层（绝对路径）；批量解析结束后才生效
     QString m_projectActiveLayerPath;
+
+    // ---- 打开工程时恢复数据库图层用 ----
+    QVector<PendingDbLayer> m_pendingDbRestores;
+    // 连接键 → 本次运行内验证过的密码：同一台库重复打开工程时预填，
+    // 仍然会弹出对话框让用户确认（不静默连库）
+    QHash<QString, QString> m_dbPasswords;
+    int m_dbRestoreIndex = 0;
+    bool m_dbRestoreRunning = false;
+    // 正在等结果的那次 Browser 请求号；0 = 没有在等
+    quint64 m_dbRestoreRequestId = 0;
+    // 已取消的恢复请求：结果晚到时直接丢掉，别把图层塞进新的工作区
+    QSet<quint64> m_ignoredDbRequests;
+    // 恢复过程中丢了数据源（文件缺失 / 数据库连不上）：工程要标脏，
+    // 下次保存才会把失效条目清掉
+    bool m_projectRestoreLost = false;
+    QStringList m_dbRestoreErrors;
 
     // 默认停靠宽度只在「首次显示且没有恢复过布局」时应用一次：
     // resizeDocks() 在 show() 之前调用会被随后的窗口尺寸分配冲掉，

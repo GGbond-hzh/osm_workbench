@@ -39,7 +39,13 @@ public:
      * 右键菜单先发 importTableRequested() 让主窗口确认，拖放则由主窗口直接调用，
      * 两条路径最终都落到这里，保证口径一致。
      */
-    void importTable(const app::DatabaseTable &table);
+    /**
+     * 开始把一张表读成图层。
+     * @return 请求号；0 表示没有开始（表不支持、正在读取同一张表等）。
+     *         调用方可以拿它和 vectorLayerReady() 里的 VectorLayerResult::requestId
+     *         对账，避免把并发的结果张冠李戴。
+     */
+    quint64 importTable(const app::DatabaseTable &table);
 
     /**
      * 表格节点的右键菜单项文本（顺序与 showContextMenu 完全一致）。
@@ -136,7 +142,7 @@ private:
 
     // ---- 数据库表导入 / SQL / 建表 ----
     bool tableFromItem(QTreeWidgetItem *item, app::DatabaseTable *table) const;
-    void startVectorImport(const app::DatabaseTable &table);
+    quint64 startVectorImport(const app::DatabaseTable &table);
     void onVectorTableLoaded(quint64 requestId, const app::VectorLayerResult &result);
     void openSqlConsole(const app::DatabaseTable &target, QTreeWidgetItem *item);
     void openNewTableDialog(const app::DatabaseTable &target, QTreeWidgetItem *item);

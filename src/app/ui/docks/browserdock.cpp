@@ -1009,33 +1009,34 @@ bool BrowserDock::tableFromItem(QTreeWidgetItem *item, app::DatabaseTable *table
     return true;
 }
 
-void BrowserDock::importTable(const app::DatabaseTable &table)
+quint64 BrowserDock::importTable(const app::DatabaseTable &table)
 {
     if (table.providerKey.isEmpty() || table.name.isEmpty()) {
         QMessageBox::warning(this, tr("无法导入"), tr("没有选中可导入的数据库表。"));
-        return;
+        return 0;
     }
 
     const QString reason = app::unsupportedTableReason(table);
     if (!reason.isEmpty()) {
         QMessageBox::warning(this, tr("无法导入该表"), reason);
         emit errorOccurred(tr("「%1」不能作为图层导入").arg(table.displayName()));
-        return;
+        return 0;
     }
 
     if (mPendingVectorImports.values().contains(table.layerId())) {
         emit infoOccurred(tr("「%1」正在读取，请稍候").arg(table.displayName()));
-        return;
+        return 0;
     }
-    startVectorImport(table);
+    return startVectorImport(table);
 }
 
-void BrowserDock::startVectorImport(const app::DatabaseTable &table)
+quint64 BrowserDock::startVectorImport(const app::DatabaseTable &table)
 {
     const quint64 requestId = mNextRequestId++;
     mPendingVectorImports.insert(requestId, table.layerId());
     emit infoOccurred(tr("正在读取表「%1」…").arg(table.displayName()));
     emit vectorTableRequested(requestId, table);
+    return requestId;
 }
 
 void BrowserDock::onVectorTableLoaded(quint64 requestId,
@@ -1053,7 +1054,10 @@ void BrowserDock::onVectorTableLoaded(quint64 requestId,
     }
     if (!result.warning.isEmpty())
         emit infoOccurred(result.warning);
-    emit vectorLayerReady(result);
+    // 把请求号补进结果：主窗口在「打开工程恢复多个图层」时要靠它认领结果
+    app::VectorLayerResult tagged = result;
+    tagged.requestId = requestId;
+    emit vectorLayerReady(tagged);
 }
 
 bool BrowserDock::findProfile(const QString &id,

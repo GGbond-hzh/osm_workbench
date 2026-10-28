@@ -46,6 +46,16 @@ struct VectorLayerResult
     QString error;
     QString warning;
     std::shared_ptr<const MapScene> scene;
+    /**
+     * 导入所用的表引用（密码已清空）。保存工程时需要它把「图层来自哪张表」
+     * 写成配置；不带上就得反解析 sourceText，既脆弱又拿不到 schema/key。
+     */
+    DatabaseTable table;
+    /**
+     * 发起这次读取的请求号（BrowserDock 分配）。打开工程恢复多个图层时靠它
+     * 把「回来的结果」和「队列里正在等的那一张表」对上，而不是靠顺序猜。
+     */
+    quint64 requestId = 0;
 
     bool ok() const { return error.isEmpty() && scene != nullptr; }
 };
@@ -99,6 +109,12 @@ struct VectorLayer
     qint64 featureCount = 0;
     bool visible = true;
     std::shared_ptr<const MapScene> scene;
+    /**
+     * 来源表（密码为空）：保存工程时据此写出连接参数，打开工程时据此重连。
+     * 空 providerKey 表示来源不明（例如旧版本导入的图层），这类图层不会被
+     * 写进工程文件——宁可少存，也不要存一条打不开的条目。
+     */
+    DatabaseTable sourceTable;
 };
 
 /** 读取整张表并构造场景；不做任何界面交互（失败原因写在 result.error）。 */

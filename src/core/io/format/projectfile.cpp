@@ -45,11 +45,36 @@ QString absoluteOf(const QString &path)
     return normalized(QFileInfo(path).absoluteFilePath());
 }
 
+// 读一个可选的整数：类型不符时用默认值
+int optionalInt(const QJsonObject &object, const QString &key, int fallback)
+{
+    const QJsonValue value = object.value(key);
+    return value.isDouble() ? value.toInt(fallback) : fallback;
+}
+
 // 读一个可选的布尔字段：类型不符时用默认值，不报错
 bool optionalBool(const QJsonObject &object, const QString &key, bool fallback)
 {
     const QJsonValue value = object.value(key);
     return value.isBool() ? value.toBool() : fallback;
+}
+
+// 数据库图层的连接与表定位部分
+DatabaseSource readDatabaseSource(const QJsonObject &object)
+{
+    DatabaseSource source;
+    source.provider = object.value(QStringLiteral("provider")).toString().trimmed().toLower();
+    source.host = object.value(QStringLiteral("host")).toString().trimmed();
+    source.port = optionalInt(object, QStringLiteral("port"), 5432);
+    source.database = object.value(QStringLiteral("database")).toString().trimmed();
+    source.userName = object.value(QStringLiteral("user")).toString().trimmed();
+    source.schema = object.value(QStringLiteral("schema")).toString().trimmed();
+    source.table = object.value(QStringLiteral("table")).toString().trimmed();
+    source.geometryColumn =
+        object.value(QStringLiteral("geometryColumn")).toString().trimmed();
+    source.keyColumn = object.value(QStringLiteral("keyColumn")).toString().trimmed();
+    source.crsAuthId = object.value(QStringLiteral("crs")).toString().trimmed();
+    return source;
 }
 
 } // namespace
@@ -132,21 +157,65 @@ LoadResult read(const QString &filePath)
         const QJsonArray layers = layersValue.toArray();
         for (int i = 0; i < layers.size(); ++i) {
             const QJsonObject entry = layers.at(i).toObject();
+
+            // 先判类型：数据库图层没有文件路径，不能先按 path 过滤掉
+            const QString kind =
+                entry.value(QStringLiteral("kind")).toString(QLatin1String(kLayerKindOsmFile));
+
+            if (kind == QLatin1String(kLayerKindDatabase)) {
+                Layer layer;
+                layer.kind = kind;
+                layer.id = entry.value(QStringLiteral("id")).toString();
+                layer.path = normalized(entry.value(QStringLiteral("path")).toString());
+                layer.absolutePath =
+                    normalized(entry.value(QStringLiteral("absolutePath")).toString());
+                layer.visible = optionalBool(entry, QStringLiteral("visible"), true);
+                layer.database = readDatabaseSource(entry.value(QStringLiteral("database")).toObject());
+
+                // 半截条目（手改坏了、或别的程序写的）宁可跳过并说明，也不要
+                // 留下一个「打开就报错」的图层
+                if (!layer.database.isValid()) {
+                    result.warnings.append(
+                        QStringLiteral("第 %1 个数据库图层缺少 provider/table 字段，已跳过。")
+                            .arg(i + 1));
+                    continue;
+                }
+                if (layer.database.isSqlite() && layer.path.isEmpty()) {
+                    result.warnings.append(
+                        QStringLiteral("第 %1 个 SQLite 图层缺少 path 字段，已跳过。").arg(i + 1));
+                    continue;
+                }
+                if (layer.id.isEmpty()) {
+                    // id 只用于回查活动图层与去重；缺失时给一个稳定替代值
+                    layer.id = QStringLiteral("db:%1|%2|%3|%4")
+                                   .arg(layer.database.provider,
+                                        layer.database.database.isEmpty()
+                                            ? layer.path
+                                            : layer.database.database,
+                                        layer.database.schema.isEmpty()
+                                            ? layer.database.table
+                                            : layer.database.schema + QLatin1Char('.')
+                                                  + layer.database.table,
+                                        layer.database.geometryColumn);
+                }
+                project.layers.append(layer);
+                continue;
+            }
+
+            if (kind != QLatin1String(kLayerKindOsmFile)) {
+                // v1 程序读到数据库图层也走这里：明确跳过并记录，而不是当成
+                // OSM 文件硬解析
+                result.warnings.append(
+                    QStringLiteral("第 %1 个图层类型「%2」本版本不支持，已跳过。")
+                        .arg(i + 1)
+                        .arg(kind));
+                continue;
+            }
+
             const QString path = entry.value(QStringLiteral("path")).toString();
             if (path.isEmpty()) {
                 result.warnings.append(
                     QStringLiteral("第 %1 个图层缺少 path 字段，已跳过。").arg(i + 1));
-                continue;
-            }
-
-            // 图层类型判别：v1 只认 osm-file。别的类型（数据库图层等）留给后续
-            // 版本实现，这里明确跳过并记录，而不是当成 OSM 文件硬解析。
-            const QString kind = entry.value(QStringLiteral("kind")).toString();
-            if (!kind.isEmpty() && kind != QLatin1String(kLayerKindOsmFile)) {
-                result.warnings.append(
-                    QStringLiteral("第 %1 个图层类型「%2」本版本不支持，已跳过：%3")
-                        .arg(i + 1)
-                        .arg(kind, path));
                 continue;
             }
 
@@ -163,19 +232,19 @@ LoadResult read(const QString &filePath)
     }
 
     // 活动图层只在「确实指向一个读入的图层」时才保留：源文件缺失被跳过的图层
-    // 不该继续占据活动状态。
+    // 不该继续占据活动状态。数据库图层没有路径，用 id 作为键。
     const QString active = workspace.value(QStringLiteral("activeLayer")).toString();
     if (!active.isEmpty()) {
         const QString wanted = normalized(active);
         bool matched = false;
         for (const Layer &layer : std::as_const(project.layers)) {
-            if (layer.path == wanted) {
+            if (layer.key() == active || (!layer.path.isEmpty() && layer.path == wanted)) {
                 matched = true;
                 break;
             }
         }
         if (matched)
-            project.activeLayer = wanted;
+            project.activeLayer = active;
         else
             result.warnings.append(QStringLiteral("工程记录的当前图层「%1」不在图层列表中，已忽略。")
                                        .arg(active));
@@ -197,12 +266,45 @@ bool write(const QString &filePath, const Project &project, QString *error)
 
     QJsonArray layers;
     for (const Layer &layer : project.layers) {
+        QJsonObject entry;
+        if (layer.isDatabase()) {
+            const DatabaseSource &db = layer.database;
+            entry.insert(QStringLiteral("kind"), QLatin1String(kLayerKindDatabase));
+            if (!layer.id.isEmpty())
+                entry.insert(QStringLiteral("id"), layer.id);
+            // SQLite 的库文件路径与 OSM 文件图层共用同一套相对路径规则
+            if (!layer.path.isEmpty())
+                entry.insert(QStringLiteral("path"), layer.path);
+            if (!layer.absolutePath.isEmpty())
+                entry.insert(QStringLiteral("absolutePath"), layer.absolutePath);
+            entry.insert(QStringLiteral("visible"), layer.visible);
+
+            QJsonObject source;
+            source.insert(QStringLiteral("provider"), db.provider);
+            source.insert(QStringLiteral("host"), db.host);
+            source.insert(QStringLiteral("port"), db.port);
+            source.insert(QStringLiteral("database"), db.database);
+            source.insert(QStringLiteral("user"), db.userName);
+            if (!db.schema.isEmpty())
+                source.insert(QStringLiteral("schema"), db.schema);
+            source.insert(QStringLiteral("table"), db.table);
+            if (!db.geometryColumn.isEmpty())
+                source.insert(QStringLiteral("geometryColumn"), db.geometryColumn);
+            if (!db.keyColumn.isEmpty())
+                source.insert(QStringLiteral("keyColumn"), db.keyColumn);
+            if (!db.crsAuthId.isEmpty())
+                source.insert(QStringLiteral("crs"), db.crsAuthId);
+            // 密码永远不落盘：这里连字段都不写，避免有人从工程文件里读到它
+            entry.insert(QStringLiteral("database"), source);
+            layers.append(entry);
+            continue;
+        }
+
         QJsonObject elements;
         elements.insert(QStringLiteral("nodes"), layer.nodes);
         elements.insert(QStringLiteral("ways"), layer.ways);
         elements.insert(QStringLiteral("relations"), layer.relations);
 
-        QJsonObject entry;
         entry.insert(QStringLiteral("kind"), QLatin1String(kLayerKindOsmFile));
         entry.insert(QStringLiteral("path"), layer.path);
         if (!layer.absolutePath.isEmpty())
@@ -290,6 +392,24 @@ Layer makeLayer(const QString &projectFilePath, const QString &absoluteLayerPath
     layer.nodes = nodes;
     layer.ways = ways;
     layer.relations = relations;
+    return layer;
+}
+
+Layer makeDatabaseLayer(const QString &projectFilePath, const DatabaseSource &source,
+                        const QString &id, const QString &sqliteAbsPath, bool visible)
+{
+    Layer layer;
+    layer.kind = QLatin1String(kLayerKindDatabase);
+    layer.id = id;
+    layer.visible = visible;
+    layer.database = source;
+
+    if (source.isSqlite() && !sqliteAbsPath.isEmpty()) {
+        // SQLite 的库文件就是图层的数据来源，和 OSM 文件一样走相对路径换算
+        const Layer fileLike = makeLayer(projectFilePath, sqliteAbsPath, visible);
+        layer.path = fileLike.path;
+        layer.absolutePath = fileLike.absolutePath;
+    }
     return layer;
 }
 

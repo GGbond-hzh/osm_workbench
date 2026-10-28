@@ -1,7 +1,8 @@
 // ============================================================================
 // tst_projectfile.cpp —— 工程文件（.osmwp）读写单元测试
 // 覆盖：扩展名识别、往返读写、相对路径换算、跨目录相对路径、源文件缺失时的
-//       定位顺序、format/formatVersion 校验、未知图层类型、损坏 JSON。
+//       定位顺序、format/formatVersion 校验、未知图层类型、损坏 JSON，
+//       以及 v2 的数据库图层（只存连接参数、绝不落盘密码）。
 // 思路：全部在 QTemporaryDir 里造真实文件，不依赖仓库样例数据；断言同时检查
 //       磁盘上的 JSON 文本（确保「只存配置」——文件里不出现任何要素内容）。
 // ============================================================================
@@ -34,6 +35,10 @@ private slots:
     void warnsOnNewerVersion();
     void skipsUnknownLayerKind();
     void ignoresOrphanActiveLayer();
+    void databaseLayerRoundTripKeepsConnection();
+    void databaseLayerNeverWritesPassword();
+    void sqliteDatabaseLayerKeepsRelativePath();
+    void skipsDatabaseLayerWithoutSource();
 
 private:
     // 造一个内容无关紧要的「OSM 文件」：本模块只关心路径是否存在
@@ -226,8 +231,8 @@ void TestProjectFile::skipsUnknownLayerKind()
     fileLayer.insert(QStringLiteral("kind"), QStringLiteral("osm-file"));
     fileLayer.insert(QStringLiteral("path"), QStringLiteral("a.osm"));
     QJsonObject dbLayer;
-    dbLayer.insert(QStringLiteral("kind"), QStringLiteral("database"));
-    dbLayer.insert(QStringLiteral("path"), QStringLiteral("postgresql://host/roads"));
+    dbLayer.insert(QStringLiteral("kind"), QStringLiteral("wms"));
+    dbLayer.insert(QStringLiteral("path"), QStringLiteral("https://example.org/wms"));
     QJsonObject workspace;
     workspace.insert(QStringLiteral("layers"), QJsonArray{ fileLayer, dbLayer });
     QJsonObject root;
@@ -245,7 +250,7 @@ void TestProjectFile::skipsUnknownLayerKind()
     QCOMPARE(loaded.project.layers.size(), 1);
     QCOMPARE(loaded.project.layers.first().path, QStringLiteral("a.osm"));
     QCOMPARE(loaded.warnings.size(), 1);
-    QVERIFY(loaded.warnings.first().contains(QStringLiteral("database")));
+    QVERIFY(loaded.warnings.first().contains(QStringLiteral("wms")));
 }
 
 void TestProjectFile::ignoresOrphanActiveLayer()
@@ -273,6 +278,153 @@ void TestProjectFile::ignoresOrphanActiveLayer()
     QVERIFY(loaded.ok());
     QVERIFY(loaded.project.activeLayer.isEmpty());
     QCOMPARE(loaded.warnings.size(), 1);
+}
+
+void TestProjectFile::databaseLayerRoundTripKeepsConnection()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString projectPath = temp.filePath(QStringLiteral("db.osmwp"));
+
+    pf::DatabaseSource source;
+    source.provider = QStringLiteral("postgresql");
+    source.host = QStringLiteral("localhost");
+    source.port = 5433;
+    source.database = QStringLiteral("osm_test");
+    source.userName = QStringLiteral("postgres");
+    source.schema = QStringLiteral("public");
+    source.table = QStringLiteral("roads");
+    source.geometryColumn = QStringLiteral("geom");
+    source.keyColumn = QStringLiteral("id");
+    source.crsAuthId = QStringLiteral("EPSG:4326");
+    QVERIFY(source.isValid());
+    QVERIFY(source.needsPassword());
+    QVERIFY(!source.isSqlite());
+
+    pf::Project project;
+    project.layers.append(pf::makeDatabaseLayer(
+        projectPath, source, QStringLiteral("db:postgresql|...|public.roads|geom"), {},
+        /*visible=*/false));
+    project.activeLayer = project.layers.first().key();
+
+    QString error;
+    QVERIFY2(pf::write(projectPath, project, &error), qPrintable(error));
+
+    const pf::LoadResult loaded = pf::read(projectPath);
+    QVERIFY2(loaded.ok(), qPrintable(loaded.error));
+    QVERIFY(loaded.warnings.isEmpty());
+    QCOMPARE(loaded.project.layers.size(), 1);
+
+    const pf::Layer &layer = loaded.project.layers.first();
+    QVERIFY(layer.isDatabase());
+    QCOMPARE(layer.id, QStringLiteral("db:postgresql|...|public.roads|geom"));
+    QVERIFY(!layer.visible);
+    QCOMPARE(layer.database.provider, QStringLiteral("postgresql"));
+    QCOMPARE(layer.database.host, QStringLiteral("localhost"));
+    QCOMPARE(layer.database.port, 5433);
+    QCOMPARE(layer.database.database, QStringLiteral("osm_test"));
+    QCOMPARE(layer.database.userName, QStringLiteral("postgres"));
+    QCOMPARE(layer.database.schema, QStringLiteral("public"));
+    QCOMPARE(layer.database.table, QStringLiteral("roads"));
+    QCOMPARE(layer.database.geometryColumn, QStringLiteral("geom"));
+    QCOMPARE(layer.database.keyColumn, QStringLiteral("id"));
+    QCOMPARE(layer.database.crsAuthId, QStringLiteral("EPSG:4326"));
+    QCOMPARE(loaded.project.activeLayer, layer.key());
+}
+
+void TestProjectFile::databaseLayerNeverWritesPassword()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString projectPath = temp.filePath(QStringLiteral("secret.osmwp"));
+
+    pf::DatabaseSource source;
+    source.provider = QStringLiteral("postgresql");
+    source.host = QStringLiteral("db.internal");
+    source.database = QStringLiteral("gis");
+    source.userName = QStringLiteral("gis_user");
+    source.schema = QStringLiteral("public");
+    source.table = QStringLiteral("parcels");
+    source.crsAuthId = QStringLiteral("EPSG:3857");
+
+    pf::Project project;
+    project.layers.append(pf::makeDatabaseLayer(projectPath, source, QStringLiteral("db:1")));
+    QVERIFY(pf::write(projectPath, project));
+
+    QFile file(projectPath);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QString text = QString::fromUtf8(file.readAll());
+    file.close();
+
+    // 工程文件是明文，密码字段连"出现"都不允许
+    QVERIFY(!text.contains(QStringLiteral("password"), Qt::CaseInsensitive));
+    QVERIFY(!text.contains(QStringLiteral("passwd"), Qt::CaseInsensitive));
+    // 该有的连接参数一个不少，否则打开工程时无从重连
+    QVERIFY(text.contains(QStringLiteral("db.internal")));
+    QVERIFY(text.contains(QStringLiteral("parcels")));
+    QVERIFY(text.contains(QStringLiteral("\"kind\": \"database\"")));
+}
+
+void TestProjectFile::sqliteDatabaseLayerKeepsRelativePath()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString dbFile = touchFile(temp.filePath(QStringLiteral("data/city.sqlite")));
+    QVERIFY(!dbFile.isEmpty());
+    const QString projectPath = temp.filePath(QStringLiteral("q.osmwp"));
+
+    pf::DatabaseSource source;
+    source.provider = QStringLiteral("sqlite");
+    source.table = QStringLiteral("roads");
+    source.geometryColumn = QStringLiteral("geom");
+    source.crsAuthId = QStringLiteral("EPSG:4326");
+    QVERIFY(!source.needsPassword());   // SQLite 不需要密码
+
+    const pf::Layer layer =
+        pf::makeDatabaseLayer(projectPath, source, QStringLiteral("db:sqlite"), dbFile);
+    QCOMPARE(layer.path, QStringLiteral("data/city.sqlite"));
+    QCOMPARE(pf::resolveLayerPath(projectPath, layer), QDir::cleanPath(dbFile));
+
+    pf::Project project;
+    project.layers.append(layer);
+    QVERIFY(pf::write(projectPath, project));
+
+    const pf::LoadResult loaded = pf::read(projectPath);
+    QVERIFY(loaded.ok());
+    QCOMPARE(loaded.project.layers.size(), 1);
+    QVERIFY(loaded.project.layers.first().isDatabase());
+    QCOMPARE(loaded.project.layers.first().path, QStringLiteral("data/city.sqlite"));
+    QCOMPARE(pf::resolveLayerPath(projectPath, loaded.project.layers.first()),
+             QDir::cleanPath(dbFile));
+}
+
+void TestProjectFile::skipsDatabaseLayerWithoutSource()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString path = temp.filePath(QStringLiteral("half.osmwp"));
+
+    // 只有 kind、没有 database 对象：手改坏了或别的程序写的，跳过并告警
+    QJsonObject broken;
+    broken.insert(QStringLiteral("kind"), QStringLiteral("database"));
+    broken.insert(QStringLiteral("id"), QStringLiteral("db:broken"));
+    QJsonObject workspace;
+    workspace.insert(QStringLiteral("layers"), QJsonArray{ broken });
+    QJsonObject root;
+    root.insert(QStringLiteral("format"), QStringLiteral("osm-workbench-project"));
+    root.insert(QStringLiteral("formatVersion"), pf::kFormatVersion);
+    root.insert(QStringLiteral("workspace"), workspace);
+
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(QJsonDocument(root).toJson());
+    file.close();
+
+    const pf::LoadResult loaded = pf::read(path);
+    QVERIFY(loaded.ok());
+    QVERIFY(loaded.project.layers.isEmpty());
+    QCOMPARE(loaded.warnings.size(), 1);
+    QVERIFY(loaded.warnings.first().contains(QStringLiteral("provider")));
 }
 
 QTEST_MAIN(TestProjectFile)

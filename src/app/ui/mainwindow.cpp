@@ -22,7 +22,9 @@
 #include "databasetable.h"
 #include "fileassociation.h"
 #include "io/format/projectfile.h"
+#include "io/provider/SqlSession.h"
 #include "vectorlayers.h"
+#include "ui/dialogs/databaseconnectdialog.h"
 #include "ui/docks/eventlogdock.h"
 #include "ui/docks/featureinfodock.h"
 #include "ui/docks/editordock.h"
@@ -77,6 +79,16 @@
 namespace app {
 
 namespace {
+
+// 一台数据库连接的唯一键：同一台库上的多张表共享一次密码输入。
+// 刻意不含密码（不进任何持久化结构）与表名（同一台库上的表共用连接）。
+QString databaseConnectionKey(const osm::project::DatabaseSource &source)
+{
+    return QStringLiteral("%1|%2|%3|%4|%5")
+        .arg(source.provider, source.host)
+        .arg(source.port)
+        .arg(source.database, source.userName);
+}
 
 // 布局状态版本号：布局结构有破坏性变更时递增，可让旧设置自动失效
 constexpr int kLayoutStateVersion = 2;
@@ -736,14 +748,10 @@ void MainWindow::connectController()
     connect(m_ctrl, &AppController::filesLoadFinished, this, [this] {
         setStatusText(tr("文件图层加载完成"), QString());
         updateActionStates();
-        // 工程打开时的两件收尾：切回工程里记录的选中图层；把"加载导致的变化"
-        // 与"用户改动"区分开，避免刚打开就显示「工程未保存」
-        activateProjectLayer();
-        if (m_projectRestorePending) {
-            m_projectRestorePending = false;
-            m_projectDirty = false;
-            updateWindowTitle();
-        }
+        // 工程打开时的收尾：切回工程里记录的选中图层；把"加载导致的变化"
+        // 与"用户改动"区分开，避免刚打开就显示「工程未保存」。
+        // 还有数据库图层在读取时 finishProjectRestore() 会自己等下去。
+        finishProjectRestore();
     });
     connect(m_ctrl, &AppController::boundsChanged, this, &MainWindow::onBoundsChanged);
     connect(m_ctrl, &AppController::parseFinished, this, &MainWindow::onParseFinished);
@@ -891,6 +899,8 @@ void MainWindow::actNewWorkspace()
 {
     if (!maybeSaveProject()) return;
     if (!confirmDiscardEdits()) return;
+    // 正在恢复数据库图层时新建工作区：把队列丢掉，别让旧工程的结果落到新工作区
+    cancelDatabaseRestore();
     m_ctrl->clearWorkspace(true);
     m_editorDock->finishSession();
     m_eventDock->clearEvents();
@@ -974,6 +984,10 @@ bool MainWindow::openProject(const QString &path)
         setStatusText(tr("正在解析，请稍后再打开工程"), QStringLiteral("accent"));
         return false;
     }
+    if (m_dbRestoreRunning) {
+        setStatusText(tr("正在恢复数据库图层，请稍候再打开工程"), QStringLiteral("accent"));
+        return false;
+    }
     const QString absolute = QFileInfo(path).absoluteFilePath();
 
     const osm::project::LoadResult loaded = osm::project::read(absolute);
@@ -983,16 +997,20 @@ bool MainWindow::openProject(const QString &path)
         return false;
     }
 
-    // 先解析路径、再决定要不要清空工作区：一个源文件全丢了的工程不应该把用户
-    // 手头正在看的数据清掉。
+    // 先把图层按来源分开：本地文件按路径定位，数据库图层要等用户补密码。
     struct ResolvedLayer
     {
         QString absolutePath;
         const osm::project::Layer *entry;
     };
     QVector<ResolvedLayer> resolved;
+    QVector<const osm::project::Layer *> dbLayers;
     QStringList missing;
     for (const osm::project::Layer &layer : loaded.project.layers) {
+        if (layer.isDatabase()) {
+            dbLayers.append(&layer);
+            continue;
+        }
         QString attempted;
         const QString found = osm::project::resolveLayerPath(absolute, layer, &attempted);
         if (found.isEmpty())
@@ -1000,7 +1018,9 @@ bool MainWindow::openProject(const QString &path)
         else
             resolved.append({ found, &layer });
     }
-    if (!loaded.project.layers.isEmpty() && resolved.isEmpty()) {
+    // 一个都定位不到的工程不该把用户手头的数据清掉。数据库图层只要参数还在就
+    // 值得试一次重连，所以它们不算「定位失败」。
+    if (!loaded.project.layers.isEmpty() && resolved.isEmpty() && dbLayers.isEmpty()) {
         QString text = tr("工程里记录的 %1 个数据源都找不到，当前工作区未做改动：\n")
                            .arg(loaded.project.layers.size());
         const int shown = qMin(int(missing.size()), 8);
@@ -1018,8 +1038,17 @@ bool MainWindow::openProject(const QString &path)
     if (!confirmDiscardEdits())
         return false;
 
+    // 数据库图层必须先补密码、且验证能连上才继续。这一步刻意放在清空工作区
+    // 之前：用户点取消就什么都没发生，不会出现「工程只开了一半」的状态。
+    QHash<QString, QString> passwords;
+    if (!dbLayers.isEmpty() && !promptDatabaseConnections(absolute, dbLayers, &passwords))
+        return false;
+
     // 开始替换工作区：这之后的 layersChanged 都来自"加载"而不是"用户改动"
     m_projectRestorePending = true;
+    m_projectRestoreLost = !missing.isEmpty();
+    m_dbRestoreErrors.clear();
+
     m_ctrl->clearWorkspace(true);
     m_editorDock->finishSession();
     m_eventDock->clearEvents();
@@ -1034,7 +1063,7 @@ bool MainWindow::openProject(const QString &path)
     m_projectActiveLayerPath.clear();
     if (!loaded.project.activeLayer.isEmpty()) {
         for (const ResolvedLayer &item : std::as_const(resolved)) {
-            if (item.entry->path == loaded.project.activeLayer) {
+            if (item.entry->key() == loaded.project.activeLayer) {
                 m_projectActiveLayerPath = item.absolutePath;
                 break;
             }
@@ -1056,21 +1085,42 @@ bool MainWindow::openProject(const QString &path)
         m_ctrl->setFileLayerElementVisible(id, 2, item.entry->relations);
     }
 
-    m_projectPath = absolute;
-    m_projectDirty = !missing.isEmpty();   // 丢了条目：内存里的工作区已与磁盘不同
-    if (paths.isEmpty()) {
-        m_projectRestorePending = false;
-        activateProjectLayer();
-    } else if (!m_ctrl->filesLoading()) {
-        // 全部文件都已在内存里（重复打开同一工程时可能如此），不会有加载结束信号
-        m_projectRestorePending = false;
-        activateProjectLayer();
+    // 数据库图层排队。先把"注定导入不了"的情况判掉：BrowserDock 遇到这类表会
+    // 弹模态告警，而恢复是异步队列，一个弹框就能把队列卡在中间。
+    QSet<QString> queuedIds;
+    for (const osm::project::Layer *entry : std::as_const(dbLayers)) {
+        PendingDbLayer pending;
+        QString error;
+        const QString password = passwords.value(databaseConnectionKey(entry->database));
+        if (!databaseTableFromLayer(absolute, *entry, password, &pending.table, &error)) {
+            m_projectRestoreLost = true;
+            m_dbRestoreErrors.append(tr("「%1」：%2").arg(entry->database.table, error));
+            continue;
+        }
+        const QString reason = app::unsupportedTableReason(pending.table);
+        if (!reason.isEmpty()) {
+            m_projectRestoreLost = true;
+            m_dbRestoreErrors.append(tr("「%1」：%2").arg(entry->database.table, reason));
+            continue;
+        }
+        pending.id = entry->id;
+        pending.name = entry->database.schema.isEmpty()
+                           ? entry->database.table
+                           : entry->database.schema + QLatin1Char('.') + entry->database.table;
+        pending.visible = entry->visible;
+        if (queuedIds.contains(pending.id))
+            continue;
+        queuedIds.insert(pending.id);
+        m_pendingDbRestores.append(pending);
     }
+
+    m_projectPath = absolute;
+    m_projectDirty = m_projectRestoreLost;
 
     addRecentFile(absolute);
     addEvent(tr("已打开工程：%1（%2 个图层数据源）")
                  .arg(QFileInfo(absolute).fileName())
-                 .arg(resolved.size()),
+                 .arg(resolved.size() + dbLayers.size()),
              EventKind::Success);
     for (const QString &warning : loaded.warnings)
         addEvent(warning, EventKind::Warning);
@@ -1088,7 +1138,256 @@ bool MainWindow::openProject(const QString &path)
     }
     setStatusText(tr("已打开工程：%1").arg(QFileInfo(absolute).completeBaseName()), QString());
     updateWindowTitle();
+
+    if (loaded.project.layers.isEmpty()) {
+        // 空工程也是合法状态，但"界面什么都没变"容易被当成打不开，说明清楚
+        addEvent(tr("工程里没有任何图层：%1").arg(absolute), EventKind::Info);
+        showNotice(this, QMessageBox::Information, tr("工程为空"),
+                   tr("「%1」里没有记录任何数据源。\n\n"
+                      "如果要保存当前工作区，请用「文件 → 保存工程」。")
+                       .arg(QFileInfo(absolute).fileName()));
+    }
+
+    // 数据库图层逐张重连（异步）；本地文件为空或已在内存里时也要主动收尾
+    if (!m_pendingDbRestores.isEmpty())
+        startNextDatabaseRestore();
+    else if (paths.isEmpty() || !m_ctrl->filesLoading())
+        finishProjectRestore();
     return true;
+}
+
+bool MainWindow::databaseTableFromLayer(const QString &projectPath,
+                                        const osm::project::Layer &layer, const QString &password,
+                                        DatabaseTable *table, QString *error)
+{
+    if (error)
+        error->clear();
+    if (!table) {
+        if (error)
+            *error = tr("内部错误：输出参数为空");
+        return false;
+    }
+    if (!layer.isDatabase() || !layer.database.isValid()) {
+        if (error)
+            *error = tr("工程里的数据库图层信息不完整（缺少 provider 或表名）");
+        return false;
+    }
+
+    DatabaseTable result;
+    result.providerKey = layer.database.provider;
+    result.host = layer.database.host;
+    result.port = layer.database.port;
+    result.database = layer.database.database;
+    result.userName = layer.database.userName;
+    result.password = password;
+    result.schema = layer.database.schema;
+    result.name = layer.database.table;
+    result.geometryColumn = layer.database.geometryColumn;
+    result.keyColumn = layer.database.keyColumn;
+    result.crsAuthId = layer.database.crsAuthId;
+
+    if (layer.database.isSqlite()) {
+        // SQLite 没有密码，但库文件可能被删/被挪：路径按与 OSM 文件相同的规则定位
+        QString attempted;
+        result.path = osm::project::resolveLayerPath(projectPath, layer, &attempted);
+        if (result.path.isEmpty()) {
+            if (error)
+                *error = tr("SQLite 文件找不到：%1").arg(attempted);
+            return false;
+        }
+    }
+
+    *table = result;
+    return true;
+}
+
+bool MainWindow::promptDatabaseConnections(const QString &projectPath,
+                                           const QVector<const osm::project::Layer *> &dbLayers,
+                                           QHash<QString, QString> *passwords)
+{
+    if (passwords)
+        passwords->clear();
+
+    struct Group
+    {
+        QString key;
+        QString title;
+        QStringList tables;
+        osm::project::DatabaseSource source;
+    };
+    QVector<Group> groups;
+    for (const osm::project::Layer *entry : dbLayers) {
+        const osm::project::DatabaseSource &source = entry->database;
+        if (!source.needsPassword())   // SQLite 没有密码这回事
+            continue;
+        const QString tableName = source.schema.isEmpty()
+                                      ? source.table
+                                      : source.schema + QLatin1Char('.') + source.table;
+        const QString key = databaseConnectionKey(source);
+
+        Group *group = nullptr;
+        for (Group &candidate : groups) {
+            if (candidate.key == key) {
+                group = &candidate;
+                break;
+            }
+        }
+        if (group) {
+            group->tables.append(tableName);
+            continue;
+        }
+
+        Group created;
+        created.key = key;
+        created.source = source;
+        created.title = QStringLiteral("%1://%2:%3/%4")
+                            .arg(source.provider,
+                                 source.host.isEmpty() ? QStringLiteral("localhost") : source.host)
+                            .arg(source.port)
+                            .arg(source.database);
+        created.tables.append(tableName);
+        groups.append(created);
+    }
+    if (groups.isEmpty())
+        return true;
+
+    DatabaseConnectDialog dialog(QFileInfo(projectPath).fileName(), this);
+    for (const Group &group : std::as_const(groups)) {
+        DatabaseConnectionPrompt prompt;
+        prompt.key = group.key;
+        prompt.title = group.title;
+        prompt.detail = tr("用户：%1    涉及 %2 个图层：%3")
+                            .arg(group.source.userName.isEmpty() ? tr("（未指定）")
+                                                                 : group.source.userName)
+                            .arg(group.tables.size())
+                            .arg(group.tables.join(QStringLiteral("、")));
+        prompt.password = m_dbPasswords.value(group.key);   // 本次运行验证过的密码
+        dialog.addConnection(prompt);
+    }
+
+    // 验证：每台库真连一次（用该库的第一张表）。连不上就停在对话框里，
+    // 而不是把工程打开成「一堆空图层」。
+    dialog.setValidator([this, projectPath, dbLayers](
+                            const QVector<DatabaseConnectionPrompt> &list) -> QString {
+        QHash<QString, QString> byKey;
+        for (const DatabaseConnectionPrompt &item : list)
+            byKey.insert(item.key, item.password);
+
+        QSet<QString> checked;
+        for (const osm::project::Layer *entry : dbLayers) {
+            if (!entry->database.needsPassword())
+                continue;
+            const QString key = databaseConnectionKey(entry->database);
+            if (checked.contains(key))
+                continue;
+            checked.insert(key);
+
+            DatabaseTable table;
+            QString error;
+            if (!databaseTableFromLayer(projectPath, *entry, byKey.value(key), &table, &error))
+                return error;
+
+            QString connectError;
+            const auto session = core::SqlSession::open(app::dataSourceUri(table), &connectError);
+            if (!session) {
+                return tr("连接 %1 失败：%2")
+                    .arg(table.sourceText(),
+                         connectError.isEmpty() ? tr("未知原因") : connectError);
+            }
+            session->close();
+        }
+        return QString();
+    });
+
+    if (dialog.exec() != QDialog::Accepted)
+        return false;
+
+    if (passwords) {
+        for (const DatabaseConnectionPrompt &item : dialog.connections()) {
+            passwords->insert(item.key, item.password);
+            m_dbPasswords.insert(item.key, item.password);
+        }
+    }
+    return true;
+}
+
+void MainWindow::startNextDatabaseRestore()
+{
+    m_dbRestoreRunning = false;
+    if (m_dbRestoreIndex >= m_pendingDbRestores.size()) {
+        finishProjectRestore();
+        return;
+    }
+
+    const PendingDbLayer &pending = m_pendingDbRestores.at(m_dbRestoreIndex);
+    if (!m_browserDock) {
+        m_projectRestoreLost = true;
+        m_dbRestoreErrors.append(tr("「%1」：Browser 面板不可用").arg(pending.name));
+        ++m_dbRestoreIndex;
+        startNextDatabaseRestore();   // 队列长度就是图层数，递归深度很小
+        return;
+    }
+
+    setStatusText(tr("正在连接数据库读取「%1」…").arg(pending.name), QStringLiteral("accent"));
+    m_dbRestoreRequestId = m_browserDock->importTable(pending.table);
+    if (m_dbRestoreRequestId == 0) {
+        // Browser 拒绝了这次读取（同一张表正在读、表不可用…），别让队列等一个
+        // 永远不会来的结果
+        m_projectRestoreLost = true;
+        m_dbRestoreErrors.append(tr("「%1」：无法开始读取").arg(pending.name));
+        ++m_dbRestoreIndex;
+        startNextDatabaseRestore();
+        return;
+    }
+    m_dbRestoreRunning = true;
+}
+
+void MainWindow::cancelDatabaseRestore()
+{
+    if (m_dbRestoreRunning && m_dbRestoreRequestId != 0)
+        m_ignoredDbRequests.insert(m_dbRestoreRequestId);
+    m_pendingDbRestores.clear();
+    m_dbRestoreIndex = 0;
+    m_dbRestoreRunning = false;
+    m_dbRestoreRequestId = 0;
+    m_dbRestoreErrors.clear();
+}
+
+void MainWindow::finishProjectRestore()
+{
+    if (!m_projectRestorePending)
+        return;
+    if (m_dbRestoreRunning || m_dbRestoreIndex < m_pendingDbRestores.size())
+        return;                       // 还有库表在连
+    if (m_ctrl->filesLoading())
+        return;                       // 等 filesLoadFinished 再收尾
+
+    const int restored = m_dbRestoreIndex;
+    m_pendingDbRestores.clear();
+    m_dbRestoreIndex = 0;
+
+    m_projectRestorePending = false;
+    m_projectDirty = m_projectRestoreLost;
+    activateProjectLayer();
+    updateWindowTitle();
+    updateActionStates();
+
+    if (!m_dbRestoreErrors.isEmpty()) {
+        QString text = tr("以下数据库图层未能恢复：\n");
+        const int shown = qMin(int(m_dbRestoreErrors.size()), 8);
+        for (int i = 0; i < shown; ++i)
+            text += QStringLiteral("\n%1").arg(m_dbRestoreErrors.at(i));
+        if (m_dbRestoreErrors.size() > shown)
+            text += tr("\n…另有 %1 个").arg(m_dbRestoreErrors.size() - shown);
+        text += tr("\n\n可以在 Browser 面板里重新导入这些表；现在保存工程会移除失效条目。");
+        for (const QString &item : std::as_const(m_dbRestoreErrors))
+            addEvent(item, EventKind::Warning);
+        showNotice(this, QMessageBox::Warning, tr("部分数据源未恢复"), text);
+    } else if (restored > 0) {
+        addEvent(tr("已恢复 %1 个数据库图层").arg(restored), EventKind::Success);
+        setStatusText(tr("已打开工程：%1").arg(QFileInfo(m_projectPath).completeBaseName()),
+                      QStringLiteral("green"));
+    }
 }
 
 bool MainWindow::actSaveProject()
@@ -1137,6 +1436,31 @@ bool MainWindow::saveProjectTo(const QString &projectPath)
         project.layers.append(entry);
     }
 
+    // 数据库图层：写连接参数与表名（不写密码），打开工程时再让用户补密码
+    int dbWritten = 0;
+    int dbSkipped = 0;
+    for (const app::VectorLayer &layer : m_ctrl->vectorLayers()) {
+        if (layer.sourceTable.providerKey.isEmpty()) {
+            ++dbSkipped;   // 来源不明（例如旧版本导入的）：写进去也打不开
+            continue;
+        }
+        osm::project::DatabaseSource source;
+        source.provider = layer.sourceTable.providerKey;
+        source.host = layer.sourceTable.host;
+        source.port = layer.sourceTable.port;
+        source.database = layer.sourceTable.database;
+        source.userName = layer.sourceTable.userName;
+        source.schema = layer.sourceTable.schema;
+        source.table = layer.sourceTable.name;
+        source.geometryColumn = layer.sourceTable.geometryColumn;
+        source.keyColumn = layer.sourceTable.keyColumn;
+        source.crsAuthId = layer.sourceTable.crsAuthId.isEmpty() ? layer.crsAuthId
+                                                                 : layer.sourceTable.crsAuthId;
+        project.layers.append(osm::project::makeDatabaseLayer(
+            projectPath, source, layer.id, layer.sourceTable.path, layer.visible));
+        ++dbWritten;
+    }
+
     QString error;
     if (!osm::project::write(projectPath, project, &error)) {
         addEvent(tr("保存工程失败：%1").arg(error), EventKind::Warning);
@@ -1154,10 +1478,13 @@ bool MainWindow::saveProjectTo(const QString &projectPath)
                           .arg(QFileInfo(m_projectPath).fileName())
                           .arg(project.layers.size())
                           .arg(formatBytes(QFileInfo(m_projectPath).size()));
-    if (!m_ctrl->vectorLayers().isEmpty()) {
-        // 数据库图层的连接串含密码，按项目约定不落盘；这里如实说明而不是静默丢弃
-        message += tr("；%1 个数据库图层未写入（连接信息不写进工程文件）")
-                       .arg(m_ctrl->vectorLayers().size());
+    if (dbWritten > 0) {
+        // 说清楚"写了什么、没写什么"：连接参数在，密码不在
+        message += tr("；其中 %1 个数据库图层只存连接参数（密码不落盘，打开时再输入）")
+                       .arg(dbWritten);
+    }
+    if (dbSkipped > 0) {
+        message += tr("；%1 个数据库图层来源未知，未写入").arg(dbSkipped);
     }
     int unsaved = 0;
     for (const app::FileLayer &layer : m_ctrl->fileLayers())
@@ -1946,6 +2273,49 @@ void MainWindow::importDatabaseTable(const DatabaseTable &table, bool askFirst)
 
 void MainWindow::onVectorLayerReady(const VectorLayerResult &result)
 {
+    // 打开工程时的恢复队列：结果要按保存时的显隐落位，且不能缩放画布
+    // （否则多张表会互相打架），失败也只记一笔、继续恢复下一张。
+    // 已取消的恢复请求：结果晚到了也直接丢弃，别塞进新打开的工作区
+    if (result.requestId != 0 && m_ignoredDbRequests.remove(result.requestId))
+        return;
+    const bool restoring = m_dbRestoreRunning && m_dbRestoreRequestId != 0
+                           && result.requestId == m_dbRestoreRequestId;
+    if (restoring) {
+        const PendingDbLayer pending =
+            m_dbRestoreIndex < m_pendingDbRestores.size() ? m_pendingDbRestores.at(m_dbRestoreIndex)
+                                                          : PendingDbLayer{};
+        if (!result.ok()) {
+            m_projectRestoreLost = true;
+            const QString name = pending.name.isEmpty() ? result.displayName : pending.name;
+            m_dbRestoreErrors.append(tr("「%1」：%2").arg(name, result.error));
+        } else {
+            VectorLayer layer;
+            layer.id = result.layerId.isEmpty() ? pending.id : result.layerId;
+            layer.name = result.displayName;
+            layer.source = result.sourceText;
+            layer.crsAuthId = result.crsAuthId;
+            layer.geometryType = result.geometryTypeName;
+            layer.featureCount = result.importedCount;
+            layer.visible = pending.visible;
+            layer.scene = result.scene;
+            layer.sourceTable = result.table;
+            if (m_ctrl->addVectorLayer(layer)) {
+                m_ctrl->setVectorLayerVisible(layer.id, pending.visible);
+                addEvent(tr("已恢复数据库图层：%1（%2 个要素）")
+                             .arg(layer.name, formatCount(result.importedCount)),
+                         EventKind::Success);
+            } else {
+                m_projectRestoreLost = true;
+                m_dbRestoreErrors.append(tr("「%1」：无法登记到图层列表").arg(layer.name));
+            }
+        }
+        m_dbRestoreRunning = false;
+        m_dbRestoreRequestId = 0;
+        ++m_dbRestoreIndex;
+        startNextDatabaseRestore();
+        return;
+    }
+
     if (!result.ok()) {
         addEvent(tr("导入数据库图层失败：%1").arg(result.error), EventKind::Error);
         showNotice(this, QMessageBox::Warning, tr("导入失败"), result.error);
@@ -1962,6 +2332,7 @@ void MainWindow::onVectorLayerReady(const VectorLayerResult &result)
     layer.featureCount = result.importedCount;
     layer.visible = true;
     layer.scene = result.scene;
+    layer.sourceTable = result.table;
     if (!m_ctrl->addVectorLayer(layer)) {
         showNotice(this, QMessageBox::Warning, tr("导入失败"),
                    tr("无法把「%1」登记到图层列表。").arg(result.displayName));

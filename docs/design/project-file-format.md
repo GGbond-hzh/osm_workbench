@@ -1,7 +1,7 @@
 # 工程文件格式（.osmwp）设计
 
 - 日期：2026-10-28
-- 状态：v1 已实现（打开 / 保存 / 另存为 / 双击关联）
+- 状态：v2 已实现（打开 / 保存 / 另存为 / 双击关联 / 数据库图层重连）
 - 相关代码：`src/core/io/format/projectfile.{h,cpp}`（格式与读写）、`src/app/ui/mainwindow.cpp`（打开/保存流程）、`src/app/fileassociation.cpp`（Windows 文件关联）
 - 单元测试：`tests/tst_projectfile.cpp`
 
@@ -35,7 +35,7 @@ UTF-8（无 BOM）、缩进 2 空格的 JSON：
     "application": "OSM Workbench",
     "applicationVersion": "0.1",
     "format": "osm-workbench-project",
-    "formatVersion": 1,
+    "formatVersion": 2,
     "savedAt": "2026-10-28T18:52:07",
     "workspace": {
         "activeLayer": "../data/hubei-260926.osm.pbf",
@@ -53,6 +53,23 @@ UTF-8（无 BOM）、缩进 2 空格的 JSON：
                 "absolutePath": "D:/osm/work/sample.osm",
                 "visible": false,
                 "elements": { "nodes": true, "ways": true, "relations": true }
+            },
+            {
+                "kind": "database",
+                "id": "db:postgresql|postgresql://localhost:5432/osm_test|public.roads|geom",
+                "visible": true,
+                "database": {
+                    "provider": "postgresql",
+                    "host": "localhost",
+                    "port": 5432,
+                    "database": "osm_test",
+                    "user": "postgres",
+                    "schema": "public",
+                    "table": "roads",
+                    "geometryColumn": "geom",
+                    "keyColumn": "id",
+                    "crs": "EPSG:4326"
+                }
             }
         ]
     }
@@ -62,16 +79,27 @@ UTF-8（无 BOM）、缩进 2 空格的 JSON：
 | 字段 | 必填 | 说明 |
 |------|------|------|
 | `format` | 是 | 固定 `osm-workbench-project`，用于识别文件类型 |
-| `formatVersion` | 是 | 当前为 `1`；缺失或 `< 1` 视为损坏 |
+| `formatVersion` | 是 | 当前为 `2`；缺失或 `< 1` 视为损坏，更高版本只告警 |
 | `application` / `applicationVersion` | 否 | 写出者信息，仅用于排查 |
 | `savedAt` | 否 | ISO 8601 时间戳，不参与校验 |
 | `workspace.layers[]` | 否 | 图层清单，**数组顺序 = 叠放顺序**（与左侧图层面板一致，前面的在上层） |
 | `workspace.activeLayer` | 否 | 当前选中的图层，值等于某个 `layers[].path` |
-| `layers[].kind` | 否 | 图层类型判别位，缺省按 `osm-file` 处理 |
+| `layers[].kind` | 否 | 图层类型：`osm-file`（缺省）或 `database`；其他值跳过并告警 |
+| `layers[].id` | 数据库图层必填 | 稳定标识，取 `app::DatabaseTable::layerId()`，打开时用它认领图层 |
+| `layers[].database` | 数据库图层必填 | 连接参数与表定位，见下表 |
+| `layers[].database.provider` | 是 | `postgresql` 或 `sqlite` |
+| `layers[].database.host` / `port` / `database` / `user` | PostgreSQL 需要 | 连接信息；**不含密码** |
+| `layers[].database.schema` / `table` | 是 | PostgreSQL 的 schema 与表名；SQLite 只有表名 |
+| `layers[].database.geometryColumn` / `keyColumn` | 否 | 几何列与主键列，缺省由 Provider 自行探测 |
+| `layers[].database.crs` | 是 | 导入时记录的坐标系（如 `EPSG:4326`），打开前据此判断能否直接显示 |
 | `layers[].path` | 是 | 相对工程文件所在目录的路径（`/` 分隔）；跨盘符时退化为绝对路径 |
 | `layers[].absolutePath` | 否 | 保存时的绝对路径，作为兜底 |
 | `layers[].visible` | 否 | 图层总开关，缺省 `true` |
 | `layers[].elements` | 否 | 节点 / 路径 / 关系的图层内显隐，缺省全 `true`；只影响显示，不影响解析、导出与质检 |
+
+SQLite 图层的库文件路径复用 `layers[].path` / `absolutePath`（与 OSM 文件图层同一套相对路径规则），因此整个数据目录连工程一起搬走仍然可用。
+
+**密码绝不落盘**：工程文件是明文 JSON，写进密码等于把数据库交出去。数据库图层只存连接参数，打开工程时弹「连接数据库」对话框补密码（见第 6 节），密码只存在于进程内存，并在本次运行内缓存以预填下一次输入。
 
 **刻意不存的东西**：要素数据、统计结果、拓扑/属性检查报告、地图视野、已应用的编辑。前几项可以随时重算，视野与编辑属于"会话状态"，写进工程文件会让文件语义变浑。已应用的编辑请用「导出」保存——保存工程后会明确提示这一点。
 
@@ -102,10 +130,17 @@ UTF-8（无 BOM）、缩进 2 空格的 JSON：
   ├─ 全部缺失 → 报错返回，当前工作区不动
   ├─ 工程有改动未保存 → 保存 / 不保存 / 取消
   ├─ 有未导出的编辑 → 确认放弃
-  ├─ 清空工作区 → 按顺序加图层 → 还原显隐/要素开关
-  ├─ 批量解析结束 → 切回工程记录的选中图层
+  ├─ 含数据库图层 → 弹「连接数据库」，输入密码并真连一次验证
+  │    └─ 取消 / 连不上 → 放弃打开，当前工作区不动
+  ├─ 清空工作区 → 按顺序加文件图层 → 还原显隐/要素开关
+  ├─ 数据库图层排成队列，逐张重连读取（异步，一次一张）
+  │    ├─ 按保存时的 visible 落位，不改变画布视野
+  │    └─ 失败的条目汇总弹一次，并写入事件日志
+  ├─ 文件解析与数据库读取都结束 → 切回工程记录的选中图层
   └─ 标题显示工程名；缺项时标题带「工程未保存」
 ```
+
+数据库恢复期间再次打开工程或新建工作区会被拒绝/取消：`BrowserDock` 的读取是异步的，主窗口用「请求号」认领结果，取消后晚到的结果直接丢弃，不会把上一个工程的图层塞进新工作区。
 
 保存走 `QSaveFile`（写临时文件 + rename），中途失败不会把原工程文件写坏。
 
@@ -144,16 +179,21 @@ HKEY_CURRENT_USER\Software\Classes
 | 版本 | 变化 |
 |------|------|
 | 1 | 首版：文件图层（路径 / 顺序 / 显隐 / 要素开关 / 选中项） |
+| 2 | 新增 `kind: "database"` 数据库图层（连接参数 + 表定位，**不含密码**）与 `layers[].id` |
 
 约定：
 
 - **加字段不算新版本**：读取端忽略未知字段，旧程序读新文件最多丢新能力，不会报错；
 - **删字段或改语义才升版本**：读端遇到更高版本只告警（"仅读取已识别的字段"）并继续尝试，遇到更低版本报错；
-- 计划中的扩展：`kind: "database"`（数据库图层，连接串不含密码，打开时可能需要重新输入凭据）、`kind: "wms"`、`view.bbox`（恢复视野）。读取端目前对未知 `kind` 的做法是**跳过该条并记录一条警告**，不会把数据库 URI 当 OSM 文件去解析。
+- v1 程序读 v2 工程时，会跳过数据库图层并告警「本版本不支持」——工作区里只剩文件图层，不会崩溃；
+- 计划中的扩展：`kind: "wms"`、`view.bbox`（恢复视野）。读取端对未知 `kind` 的做法是**跳过该条并记录一条警告**。
 
 ## 8. 已知限制
 
-- 数据库图层（SQLite / PostgreSQL 表）**不写入**工程文件：连接信息含密码，按项目约定不落盘；保存时会在事件日志里说明"另有 N 个数据库图层未写入"。
+- 数据库图层只存**连接参数与表名**，不存密码；打开时若用户取消输入，工程整体不打开（不做"先开一半"）。
+- 数据库图层是**只读快照**：工程里不保存要素，每次打开都会重新读源表；表结构或数据变化会直接反映出来。
+- PostgreSQL 口令验证会同步连一次库（`connect_timeout=5`），网络不通时对话框可能停顿数秒。
+- 连接参数按保存时的值写死：换了主机/库名需要手动改工程文件或在 Browser 面板重新导入。
 - 编辑内容不写入工程文件：工程只记路径，要素修改必须导出为 `.osmx` / `.json` 才持久化。
 - 没有单实例机制：双击第二个工程会再起一个进程（与现有行为一致）。
 - 打开工程后源文件被解析一遍（与手动添加等价）；已解析缓存按「路径 + 大小 + 修改时间」复用，未改动时不会重复读盘。

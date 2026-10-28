@@ -147,7 +147,13 @@ void BrowserWorker::loadTableMetadata(quint64 requestId,
 
 void BrowserWorker::loadVectorTable(quint64 requestId, const app::DatabaseTable &table)
 {
-    emit vectorTableLoaded(requestId, app::buildVectorLayer(table));
+    app::VectorLayerResult result = app::buildVectorLayer(table);
+    // 结果会被图层长期持有（保存工程时要用它写连接参数），所以先把密码摘掉：
+    // 密码只在这次请求里用一次，没有理由留在内存在图层里
+    app::DatabaseTable source = table;
+    source.password.clear();
+    result.table = source;
+    emit vectorTableLoaded(requestId, result);
 }
 
 } // namespace app
