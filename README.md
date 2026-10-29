@@ -29,7 +29,8 @@ osm_workbench/
 │   │   │   └── provider/       #   DataProvider 抽象族（内存 / SQLite / PostgreSQL，已实现）
 │   │   ├── algo/               # 算法层：对数据做计算
 │   │   │   ├── stats/          #   统计：元素计数、标签分布
-│   │   │   └── qa/             #   质检：拓扑检查（悬挂边 / 孤立节点 / 重复节点）
+│   │   │   ├── qa/             #   质检：拓扑检查（悬挂边 / 孤立节点 / 重复节点）与属性检查
+│   │   │   └── cleaner/        #   清洗：孤立节点删除 / 重复节点合并 / 悬挂端点吸附
 │   │   └── layer/              # 图层层：VectorLayer / EditBuffer（规划中）
 │   ├── app/                    # GUI 程序 osm_workbench
 │   └── cli/                    # 命令行程序 osm_cli
@@ -172,7 +173,7 @@ Ninja 要求 `cl.exe` 已在 PATH 里（先跑一次 `vcvars64.bat`），否则�
 
 ```
 osm_cli <input.osm|input.pbf|input.osmx> [-o out.osmx] [--json out.json] [--stats]
-        [--topology] [--topology-csv out.csv]
+        [--topology] [--topology-csv out.csv] [--clean]
 ```
 
 - `<input>`：输入文件（.osm XML、.pbf 二进制或 .osmx 中间格式）
@@ -181,6 +182,7 @@ osm_cli <input.osm|input.pbf|input.osmx> [-o out.osmx] [--json out.json] [--stat
 - `--stats`：打印统计（节点/路径/关系数、标签分布 Top20、耗时、峰值内存）
 - `--topology`：拓扑检查（悬挂边 / 孤立节点 / 重复节点），打印摘要与每类前 30 条明细
 - `--topology-csv <file>`：把完整问题清单写成 CSV（UTF-8 BOM，Excel 可直接打开）
+- `--clean`：自动清洗（删除孤立节点 / 合并重复节点 / 吸附确认断链的悬挂端点），清洗后的数据用于后续 `-o`、`--json` 与 `--stats`；末尾打印修复统计与复检结果
 - 退出码：0 成功 / 1 处理错误 / 2 参数错误
 
 示例：
@@ -189,9 +191,10 @@ osm_cli <input.osm|input.pbf|input.osmx> [-o out.osmx] [--json out.json] [--stat
 osm_cli data/sample/sample.osm -o out.osmx --json out.json --stats
 osm_cli data/sample/topology_sample.osm --topology
 osm_cli data/hubei260926/hubei-260926.osm.pbf --topology --topology-csv docs/reports/topology_hubei.csv
+osm_cli data/sample/topology_sample.osm --clean -o cleaned.osmx
 ```
 
-拓扑检查的口径（阈值、截断上限、真实数据结果）见 [docs/reports/topology_hubei.md](docs/reports/topology_hubei.md) 与 [docs/design/architecture-and-optimization.md](docs/design/architecture-and-optimization.md) 的「质检模块」一节。
+拓扑检查的口径（阈值、截断上限、真实数据结果）见 [docs/reports/topology_hubei.md](docs/reports/topology_hubei.md) 与 [docs/design/architecture-and-optimization.md](docs/design/architecture-and-optimization.md) 的「质检模块」一节；自动清洗的策略、真实数据效果与数字对账见 [docs/reports/auto-clean_hubei.md](docs/reports/auto-clean_hubei.md)。
 
 ## GUI
 
@@ -206,6 +209,8 @@ osm_cli data/hubei260926/hubei-260926.osm.pbf --topology --topology-csv docs/rep
 **大地图交互**：地图在专用后台线程绘制，拖动和缩放时立即变换上一张地图预览，短暂停顿后补齐当前视野的细节。连续操作会合并请求并取消旧任务；切换文件、图层或主题时丢弃过期画面。解析时建立路径和节点的空间网格索引，显示时仅查询视野附近的数据；长路径按屏幕误差选择预先简化的显示几何，放大后恢复原始细节。上述简化只影响显示，不修改源数据、导出结果或拓扑检查。
 
 **拓扑检查**（作业2 第一条）：「工具 → 数据清洗与质检（作业2） → 悬挂边检测 / 孤立节点检测 / 重复节点检测」三条命令共用一个后台任务——界面显示使用几何与汇总数据（`OsmData::summaryOnly`），检查优先复用最近的完整解析快照，缓存不可用时才读取源文件，并把三项算完按文件缓存（第二次起只是切标签页，不重新解析）。结果落在右侧「拓扑检查」面板：顶部摘要行（三类计数、扫描要素数、耗时），下面三个标签页表格，双击某行定位到画布（画布标出问题点位置），底部「导出清单…」导出与 CLI `--topology-csv` 完全相同的 CSV。切换文件显示对应缓存，重新解析时清空该文件的结果。
+
+**自动清洗**（作业2）：「工具 → 数据清洗与质检（作业2） → 一键自动清洗」。后台一次完成「检查 → 清洗 → 复检」：先按与检测完全相同的口径拿到问题清单，再依次删除孤立节点（无标签且无任何引用）、合并重复节点（保留组内最小 ID，其余节点的标签按键补齐、路径与关系的引用改指保留节点）、吸附悬挂端点（只处理邻域内确实还有别的道路却没接上的「确认断链」：把端点搬到最近线段的投影点；投影落在既有顶点 0.5 m 内——即重复节点的判定阈值——时直接共用该顶点，避免吸附自己造出重复节点）。「待确认」的合法尽头路、非道路路径、桥梁/隧道/分层道路按策略保持原样，统计里单独列出跳过量。清洗结果写进当前文件图层的工作区数据、源文件不变，用「文件 → 导出…」导出左侧勾选的文件即可保存；右侧「拓扑检查」面板随即显示清洗之后仍然存在的问题。
 
 界面为 QtWidgets 原生实现（`src/app/ui/`）：`QMainWindow` + 可停靠面板 + 中央矢量地图画布，菜单栏/工具栏/停靠面板/状态栏齐备；布局、主题与最近文件经 `QSettings` 持久化，可用「视图 → 重置布局」还原。C++ 侧仍由 `AppController` 暴露状态与操作。
 

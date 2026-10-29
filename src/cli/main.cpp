@@ -3,9 +3,10 @@
 // 所属：src/cli（osm_cli 可执行目标）
 //
 // 作用：解析命令行参数（-o 写 .osmx、--json 写 JSON、--stats 打印统计、
-//       --topology 跑拓扑检查、--topology-csv 导出问题清单）；读取 .osm/.pbf
-//       （经解析器）或 .osmx（经读取器）；QSaveFile 原子写产物；打印元素计数、
-//       标签分布 Top20、拓扑问题清单、处理耗时与峰值内存；退出码 0/1/2。
+//       --topology 跑拓扑检查、--topology-csv 导出问题清单、--clean 自动清洗）；
+//       读取 .osm/.pbf（经解析器）或 .osmx（经读取器）；QSaveFile 原子写产物；
+//       打印元素计数、标签分布 Top20、拓扑问题清单、清洗统计、处理耗时与峰值内存；
+//       退出码 0/1/2。
 // 思路：Windows 下先 SetConsoleOutputCP(CP_UTF8) 防中文乱码；计时在解析/
 //       读取结束后立即取样（写文件不计入"处理耗时"）；统计与拓扑检查复用
 //       osm_core，与图形界面走的是同一份实现，两边的判定口径不会跑偏。
@@ -18,6 +19,7 @@
 #include "data/osm/osmdata.h"
 #include "io/parser/osmparser.h"
 #include "algo/qa/topologycheck.h"
+#include "algo/cleaner/topologyclean.h"
 #include "algo/stats/osmstats.h"
 
 #include <QCommandLineParser>
@@ -159,6 +161,27 @@ static void printTopology(QTextStream &out, const osm::qa::TopologyReport &repor
         out << "峰值内存: 不可用\n";
 }
 
+// 清洗结果一行一条：修复量与跳过量分开打印。跳过不是失败——待确认的尽头路、
+// 非道路路径、立交端点都是「按策略有意不动」，把它们和失败混在一起会让使用者
+// 误以为清洗没做完
+static void printClean(QTextStream &out, const osm::cleaner::CleanReport &report, qint64 totalMs)
+{
+    out << "自动清洗: 孤立节点 -" << report.removedIsolatedNodes
+        << "、重复节点 -" << report.mergedDuplicateNodes
+        << "（" << report.mergedDuplicateGroups << " 组）、悬挂端点接上 " << report.snappedEndpoints
+        << "（并入既有节点 " << report.joinedToExistingNodes << "）、删除退化路径 "
+        << report.removedWays << '\n'
+        << "按策略跳过: 合法尽头路 " << report.skippedUnconfirmed
+        << "、非道路路径 " << report.skippedNonRoad
+        << "、立交（桥/隧道）" << report.skippedStructured
+        << "、报告过期端点 " << report.skippedStale
+        << "、半径内无道路 " << report.unresolvedEndpoints << '\n'
+        << "清洗耗时: " << QString::number(report.elapsedMs, 'f', 0) << " ms"
+        << "，总耗时: " << totalMs << " ms\n";
+    if (report.truncated)
+        out << "提示: 问题明细超过上限被截断，本次只处理了清单内的部分，再运行一次可继续\n";
+}
+
 int main(int argc, char *argv[])
 {
 #ifdef Q_OS_WIN
@@ -188,11 +211,16 @@ int main(int argc, char *argv[])
     const QCommandLineOption topologyCsvOpt(
         QStringLiteral("topology-csv"),
         QStringLiteral("把拓扑问题清单写成 CSV（可作为数据质量报告素材）"), QStringLiteral("file"));
+    const QCommandLineOption cleanOpt(
+        QStringLiteral("clean"),
+        QStringLiteral("自动清洗拓扑问题（删除孤立节点 / 合并重复节点 / 吸附确认断链的悬挂端点），"
+                       "结果用于后续 -o、--json 与 --stats 的输出"));
     parser.addOption(outputOpt);
     parser.addOption(jsonOpt);
     parser.addOption(statsOpt);
     parser.addOption(topologyOpt);
     parser.addOption(topologyCsvOpt);
+    parser.addOption(cleanOpt);
     parser.process(app);
 
     const QStringList args = parser.positionalArguments();
@@ -236,6 +264,46 @@ int main(int argc, char *argv[])
         data.sourceFile = inputPath;
     }
     const qint64 elapsed = timer.elapsed();
+
+    // --clean：先检查再清洗。清洗后的数据替换 data 本身，因此后续 -o / --json /
+    // --stats 用的都是清洗结果——这个顺序不能反，否则导出的仍是脏数据
+    if (parser.isSet(cleanOpt)) {
+        // 明细上限放大到 20 万条：默认的 2 万条是给面板表格用的，省域数据一次
+        // 就能报出七万多条悬挂边，沿用默认值只能洗掉前四分之一
+        osm::qa::TopologyOptions checkOptions;
+        checkOptions.maxIssuesPerType = 200000;
+        const osm::qa::TopologyReport report = osm::qa::checkTopology(data, checkOptions);
+        if (!report.ok()) {
+            QTextStream(stderr) << "拓扑检查失败: " << report.error << '\n';
+            return 1;
+        }
+        // 半径与检查口径对齐：吸附半径取检查的邻域半径（「确认断链」就是按这个
+        // 半径判出来的），并点半径取重复阈值（否则吸附会在既有顶点旁插出一个
+        // 立刻又被复检报成重复的节点）
+        osm::cleaner::CleanOptions cleanOptions;
+        cleanOptions.snapToleranceMeters = checkOptions.danglingNearbyMeters;
+        cleanOptions.joinVertexMeters = checkOptions.duplicateToleranceMeters;
+        auto cleaned = osm::cleaner::cleanTopology(data, report, cleanOptions);
+        if (!cleaned.report.ok() || !cleaned.data) {
+            QTextStream(stderr) << "自动清洗失败: " << cleaned.report.error << '\n';
+            return 1;
+        }
+        data = std::move(*cleaned.data);
+
+        QTextStream out(stdout);
+        printClean(out, cleaned.report, timer.elapsed());
+
+        // 复检不是装饰：清洗到底生效没有，只有再检查一次才能证明。剩下的
+        // 悬挂边应全部是「待确认」的合法尽头路
+        const osm::qa::TopologyReport remaining = osm::qa::checkTopology(data, checkOptions);
+        if (!remaining.ok()) {
+            QTextStream(stderr) << "清洗后复检失败: " << remaining.error << '\n';
+            return 1;
+        }
+        out << "清洗后复检: 悬挂边 " << remaining.danglingCount << "（确认断链 "
+            << remaining.danglingConfirmedCount << "）、孤立节点 " << remaining.isolatedCount
+            << "、重复节点组 " << remaining.duplicateGroupCount << '\n';
+    }
 
     if (parser.isSet(outputOpt)) {
         QSaveFile outFile(parser.value(outputOpt));

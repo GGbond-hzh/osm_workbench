@@ -21,6 +21,7 @@
 #include "algo/stats/osmstats.h"
 #include "tagcountmodel.h"
 #include "topologyworker.h"
+#include "cleanworker.h"
 #include "attributeworker.h"
 #include "allchecksworker.h"
 #include "io/datacache.h"
@@ -42,6 +43,8 @@ AppController::~AppController()
     finishEditThread();
     if (m_allChecksWorker) m_allChecksWorker->cancel();
     finishAllChecksThread();
+    if (m_cleanWorker) m_cleanWorker->cancel();
+    finishCleanThread();
     osm::io::discardParsedData();
     if (m_attributeWorker) m_attributeWorker->cancel();
     finishAttributesThread();
@@ -58,12 +61,22 @@ void AppController::resetTopology()
     m_topologyPeakMemoryBytes = -1;
 }
 
+void AppController::resetClean()
+{
+    // 清洗统计描述的是「刚才那一次对当前文件做了什么」，文件一变就没有意义了
+    m_cleanReport.reset();
+    m_cleanText.clear();
+    m_cleanElapsedMs = 0.0;
+    m_cleanPeakMemoryBytes = -1;
+}
+
 void AppController::resetStats()
 {
     m_mapScene.reset();
     // 拓扑报告描述的是「当前文件」，统计数据被清空意味着当前文件变了或没了，
     // 报告必须一起失效
     resetTopology();
+    resetClean();
     resetAttributes();
     m_data.reset();
     m_hasStats = false;
@@ -155,6 +168,8 @@ void AppController::cancel()
         m_exportWorker->cancel();
     if (m_topologyWorker)
         m_topologyWorker->cancel();
+    if (m_cleanWorker)
+        m_cleanWorker->cancel();
     if (m_attributeWorker)
         m_attributeWorker->cancel();
     if (m_allChecksWorker)
@@ -242,6 +257,177 @@ void AppController::finishTopologyThread()
         m_topologyThread->deleteLater();
         m_topologyThread = nullptr;
     }
+}
+
+void AppController::runAutoClean()
+{
+    if (busy())
+        return;
+    if (!hasStats() || m_filePath.isEmpty()) {
+        emit autoCleanFailed(tr("请先选中并解析一个文件图层，再执行自动清洗。"));
+        return;
+    }
+
+    setTaskPhase(tr("自动清洗准备"));
+    m_busy = true;
+    emit busyChanged();
+    m_progress = 0;
+    emit progressChanged();
+
+    m_cleanWorker = new CleanWorker;
+    m_cleanWorker->setSourceFile(m_filePath);
+    // 已有编辑/上一轮清洗的结果时，从那份工作区数据继续洗：重新解析源文件会
+    // 把用户此前在编辑器里做的修改全部丢掉
+    m_cleanWorker->setData(editableData());
+    m_cleanThread = new QThread(this);
+    m_cleanWorker->moveToThread(m_cleanThread);
+    connect(m_cleanThread, &QThread::started, m_cleanWorker, &CleanWorker::run);
+    connect(m_cleanWorker, &CleanWorker::phaseChanged, this, &AppController::setTaskPhase);
+    connect(m_cleanWorker, &CleanWorker::progressChanged, this, &AppController::onCleanProgress);
+    connect(m_cleanWorker, &CleanWorker::finished, this, &AppController::onCleanFinished);
+    connect(m_cleanWorker, &CleanWorker::failed, this, &AppController::onCleanFailed);
+    // 生命周期与 parse()/runTopology() 一致：worker 在所属线程里释放
+    connect(m_cleanWorker, &CleanWorker::finished, m_cleanWorker, &QObject::deleteLater);
+    connect(m_cleanWorker, &CleanWorker::failed, m_cleanWorker, &QObject::deleteLater);
+    connect(m_cleanWorker, &CleanWorker::finished, m_cleanThread, &QThread::quit);
+    connect(m_cleanWorker, &CleanWorker::failed, m_cleanThread, &QThread::quit);
+    m_cleanThread->start();
+}
+
+void AppController::onCleanProgress(int percent)
+{
+    m_progress = percent;
+    emit progressChanged();
+}
+
+void AppController::onCleanFinished(std::shared_ptr<osm::OsmData> data,
+                                    std::shared_ptr<const app::MapScene> scene,
+                                    std::shared_ptr<osm::qa::TopologyReport> remaining,
+                                    std::shared_ptr<osm::cleaner::CleanReport> report,
+                                    double recheckMs, double elapsedMs,
+                                    qint64 peakMemoryBytes)
+{
+    finishCleanThread();
+
+    const int index = layerIndex(m_activeLayerId);
+    if (!data || !scene || index < 0) {
+        m_busy = false;
+        emit busyChanged();
+        emit autoCleanFailed(tr("清洗结果无法应用到当前文件图层。"));
+        return;
+    }
+
+    auto &layer = m_fileLayers[index];
+    // 与编辑同样的落地方式：清洗结果只写进工作区快照，源文件不动；导出的
+    // 「勾选文件」拿的正是 editedData，所以用户导出即得到清洗后的数据
+    layer.editedData = data;
+    layer.modified = layer.unsaved = true;
+
+    m_cleanReport = std::move(report);
+    m_cleanElapsedMs = elapsedMs;
+    m_cleanPeakMemoryBytes = peakMemoryBytes;
+
+    m_mapScene = std::move(scene);
+    // 清洗改了节点与路径：属性分析（缺名、等级、单行）是对旧数据算的，留着
+    // 会和新要素对不上；一次六项检查的耗时同理作废
+    resetAttributes();
+    m_allChecksElapsedMs = 0.0;
+    // 复检结果成为「当前文件的拓扑报告」：面板与画布标注显示的是清洗之后还剩
+    // 多少问题，而不是清洗之前有多少
+    m_topologyReport = std::move(remaining);
+    // 面板上的「检查耗时」显示的是这次复检自己的耗时，不是整条清洗流水线的
+    // 耗时（后者在清洗摘要里单独给出）
+    m_topologyElapsedMs = recheckMs;
+    m_topologyPeakMemoryBytes = peakMemoryBytes;
+    updateTopologyText();
+    updateCleanText();
+
+    // 与编辑一致：统计与图层持有的是「汇总模型」，完整要素留在 editedData 里，
+    // 避免同一份数据在界面层被复制两遍
+    auto summary = std::make_shared<osm::OsmData>();
+    summary->summaryOnly = true;
+    summary->summaryNodeCount = data->nodes.size();
+    summary->summaryWayCount = data->ways.size();
+    summary->summaryRelationCount = data->relations.size();
+    summary->summaryTagKeyCounts = m_mapScene->tagKeyCounts;
+    summary->bounds = m_mapScene->bounds;
+    summary->nodeExtent = data->nodeExtent;
+    summary->sourceFile = data->sourceFile;
+    m_data = std::move(summary);
+    refreshStatistics();
+    saveActiveLayer();
+
+    m_busy = false;
+    m_progress = 100;
+    emit busyChanged();
+    emit progressChanged();
+    emit statsChanged();
+    emit boundsChanged();
+    emit layersChanged();
+    emit autoCleanFinished();
+}
+
+void AppController::onCleanFailed(const QString &message)
+{
+    finishCleanThread();
+    m_busy = false;
+    emit busyChanged();
+    emit autoCleanFailed(message);
+}
+
+void AppController::finishCleanThread()
+{
+    if (m_cleanThread && m_cleanThread->isRunning()) {
+        m_cleanThread->quit();
+        m_cleanThread->wait();
+    }
+    m_cleanWorker = nullptr;
+    if (m_cleanThread) {
+        m_cleanThread->deleteLater();
+        m_cleanThread = nullptr;
+    }
+}
+
+void AppController::updateCleanText()
+{
+    if (!m_cleanReport) {
+        m_cleanText.clear();
+        return;
+    }
+    const auto &r = *m_cleanReport;
+    m_cleanText = tr("删除孤立节点 %1 个；合并重复节点 %2 个（%3 组）；接上悬挂端点 %4 个"
+                     "（其中 %5 个直接并入既有节点）；删除退化路径 %6 条")
+                      .arg(r.removedIsolatedNodes)
+                      .arg(r.mergedDuplicateNodes)
+                      .arg(r.mergedDuplicateGroups)
+                      .arg(r.snappedEndpoints)
+                      .arg(r.joinedToExistingNodes)
+                      .arg(r.removedWays);
+
+    QStringList skipped;
+    if (r.skippedUnconfirmed > 0)
+        skipped.append(tr("合法尽头路 %1 条").arg(r.skippedUnconfirmed));
+    if (r.skippedNonRoad > 0)
+        skipped.append(tr("非道路路径 %1 条").arg(r.skippedNonRoad));
+    if (r.skippedStructured > 0)
+        skipped.append(tr("立交（桥/隧道）%1 条").arg(r.skippedStructured));
+    if (r.skippedStale > 0)
+        skipped.append(tr("报告过期端点 %1 个").arg(r.skippedStale));
+    if (r.unresolvedEndpoints > 0)
+        skipped.append(tr("半径内无道路 %1 个").arg(r.unresolvedEndpoints));
+    if (!skipped.isEmpty())
+        m_cleanText += tr("\n按策略未处理：%1").arg(skipped.join(QStringLiteral("，")));
+
+    if (m_topologyReport) {
+        m_cleanText += tr("\n清洗后复检：悬挂边 %1（确认断链 %2）、孤立节点 %3、重复节点 %4 组")
+                           .arg(m_topologyReport->danglingCount)
+                           .arg(m_topologyReport->danglingConfirmedCount)
+                           .arg(m_topologyReport->isolatedCount)
+                           .arg(m_topologyReport->duplicateGroupCount);
+    }
+    if (r.truncated)
+        m_cleanText += tr("\n注意：问题明细超过单次上限已截断，本次只处理了清单内的部分，"
+                          "再运行一次可继续清洗剩余问题");
 }
 
 QStringList AppController::checkedExportFiles() const
