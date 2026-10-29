@@ -439,10 +439,23 @@ QStringList AppController::checkedExportFiles() const
     return paths;
 }
 
+QStringList AppController::unexportedModifiedLayers() const
+{
+    QStringList names;
+    for (const auto &layer : m_fileLayers)
+        if (!layer.visible && layer.modified)
+            names.append(QFileInfo(layer.path).fileName());
+    return names;
+}
+
 void AppController::exportTo(const QUrl &saveUrl)
 {
-    if (busy())
+    // 以前这里是静默 return：用户点了导出、什么都没发生，而磁盘上留着上一次
+    // 导出的内容（很可能是清洗前的），看上去就像「导出没生效」
+    if (busy()) {
+        emit exportFailed(tr("有任务正在运行（解析/检查/清洗/导出），请等它结束后再导出。"));
         return;
+    }
     const auto sources = checkedExportFiles();
     if (sources.isEmpty()) {
         emit exportFailed(tr("请先勾选左侧需要导出的文件图层。"));
@@ -477,6 +490,8 @@ void AppController::exportTo(const QUrl &saveUrl)
 
     m_exportWorker = new ExportWorker;
     m_exportWorker->setSourceFiles(sources);
+    // 快照按路径挂上去：凡是「已被编辑或已自动清洗」的图层，导出时都用工作区
+    // 那份数据，而不是回源文件重新读一遍。漏掉一条就会导出原始数据
     QHash<QString, std::shared_ptr<const osm::OsmData>> snapshots;
     for (const auto &layer : m_fileLayers)
         if (layer.visible && layer.editedData) snapshots.insert(layer.path, layer.editedData);
@@ -502,7 +517,8 @@ void AppController::onExportProgress(int percent)
     emit progressChanged();
 }
 
-void AppController::onExportFinished(const QString &path, double elapsedMs)
+void AppController::onExportFinished(const QString &path, double elapsedMs, qint64 nodes,
+                                     qint64 ways, qint64 relations, int workspaceLayers)
 {
     for (auto &layer : m_fileLayers) if (m_exportLayerIds.contains(layer.id)) layer.unsaved = false;
     emit layersChanged();
@@ -512,7 +528,7 @@ void AppController::onExportFinished(const QString &path, double elapsedMs)
     emit busyChanged();
     m_progress = 100;
     emit progressChanged();
-    emit exportFinished(path, elapsedMs);
+    emit exportFinished(path, elapsedMs, nodes, ways, relations, workspaceLayers);
 }
 
 void AppController::onExportFailed(const QString &message)

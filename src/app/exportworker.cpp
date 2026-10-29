@@ -143,12 +143,16 @@ void ExportWorker::run()
     try {
         osm::OsmData data;
         QString error;
+        int fromWorkspace = 0;
         for (qsizetype i = 0; i < m_sourcePaths.size(); ++i) {
             if (m_cancel.load()) { fail({}); return; }
             const auto &path = m_sourcePaths[i];
             osm::OsmData incoming;
             if (const auto snapshot = m_snapshots.value(path)) {
+                // 工作区快照优先：里面有用户在编辑器里改过的内容，也有自动清洗
+                // 的结果。这一支走到文件读取就等于把清洗结果丢了
                 (i == 0 ? data : incoming) = *snapshot;
+                ++fromWorkspace;
             } else {
                 QFile file(path);
                 if (!file.open(QIODevice::ReadOnly)) { fail(tr("无法打开源文件 %1：%2").arg(path, file.errorString())); return; }
@@ -173,7 +177,13 @@ void ExportWorker::run()
         data.sourceFile = m_sourcePaths.join(QLatin1Char('\n'));
         if (m_cancel.load()) { fail({}); return; }
         QSaveFile output(m_outputPath);
-        if (!output.open(QIODevice::WriteOnly)) { fail(tr("无法写入输出文件：%1").arg(output.errorString())); return; }
+        if (!output.open(QIODevice::WriteOnly)) {
+            // 目标被占用是「导出后文件还是旧的」的头号原因：写入没有发生，
+            // 磁盘上留着上一次的内容，用户只会觉得导出没生效
+            fail(tr("无法写入输出文件：%1（若该文件正被其他程序打开，请关闭后重试，"
+                    "或另存为新的文件名）").arg(output.errorString()));
+            return;
+        }
         bool written;
         if (suffix == QLatin1String("osmx")) {
             osm::io::OsmBinaryWriter writer;
@@ -185,9 +195,15 @@ void ExportWorker::run()
             }, &m_cancel);
         }
         if (!written || m_cancel.load()) { fail(tr("写入失败：%1").arg(error)); return; }
-        if (!output.commit()) { fail(tr("保存失败：%1").arg(output.errorString())); return; }
+        if (!output.commit()) {
+            fail(tr("保存失败：%1（目标文件可能正被其他程序占用，覆盖未完成，"
+                    "磁盘上仍是上一次的内容）").arg(output.errorString()));
+            return;
+        }
         emit progressChanged(100);
-        emit exportFinished(m_outputPath, timer.elapsed());
+        emit exportFinished(m_outputPath, timer.elapsed(), qint64(data.nodes.size()),
+                            qint64(data.ways.size()), qint64(data.relations.size()),
+                            fromWorkspace);
     } catch (const std::exception &e) {
         fail(tr("导出失败（请检查可用内存与数据）：%1").arg(QString::fromUtf8(e.what())));
     }

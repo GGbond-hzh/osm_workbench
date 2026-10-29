@@ -39,7 +39,11 @@ public slots:
 
 signals:
     void progressChanged(int percent);
-    void exportFinished(const QString &outputPath, double elapsedMs);
+    // nodes/ways/relations 是真正写进文件的要素数量，workspaceLayers 是其中来自
+    // 工作区快照（编辑/自动清洗结果）的图层数。用户「清洗完导出，怎么确认拿到
+    // 的是洗过的数据」只能靠这两个数字说话，所以一并回传
+    void exportFinished(const QString &outputPath, double elapsedMs, qint64 nodes,
+                        qint64 ways, qint64 relations, int workspaceLayers);
     void exportFailed(const QString &message);
 
 private:

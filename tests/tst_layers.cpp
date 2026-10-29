@@ -56,6 +56,9 @@ private slots:
     void compositingOrderAndVisibility();
     void browserFileDropSignalsPath();
     void fileLayerIdLookup();
+    void autoCleanWritesWorkspaceAndExportsCleanedData();
+    void autoCleanSurvivesLayerSwitchAndMultiLayerExport();
+    void autoCleanRealPbfAcceptance();
 };
 
 static QString writeSquare(const QString &path, double lon, bool water = false)
@@ -74,6 +77,36 @@ static QString writeSquare(const QString &path, double lon, bool water = false)
         "<way id=\"10\"><nd ref=\"1\"/><nd ref=\"2\"/><nd ref=\"3\"/>"
         "<nd ref=\"4\"/><nd ref=\"1\"/>%3</way></osm>")
         .arg(lon, 0, 'f', 5).arg(lon + 1, 0, 'f', 5).arg(tags);
+    file.write(xml.toUtf8());
+    return path;
+}
+
+// 一个「可以被自动清洗改善」的小样本：节点 5 无标签、也不被任何路径引用
+// （孤立节点），节点 6 与节点 2 坐标完全重合（重复节点，路径 11 引用的是 6）。
+// 清洗后应剩 4 个节点，路径 11 的引用改指到 2。
+static QString writeCleanable(const QString &path, double lon)
+{
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly))
+        return {};
+    QString xml = QStringLiteral(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<osm version=\"0.6\">\n"
+        " <node id=\"1\" lat=\"30\" lon=\"%1\"/>\n"
+        " <node id=\"2\" lat=\"30\" lon=\"%2\"/>\n"
+        " <node id=\"3\" lat=\"31\" lon=\"%2\"/>\n"
+        " <node id=\"4\" lat=\"31\" lon=\"%1\"/>\n"
+        " <way id=\"10\"><nd ref=\"1\"/><nd ref=\"2\"/><nd ref=\"3\"/>"
+        "<nd ref=\"4\"/><nd ref=\"1\"/><tag k=\"building\" v=\"yes\"/></way>\n");
+    xml = xml.arg(lon, 0, 'f', 5).arg(lon + 1, 0, 'f', 5);
+    xml += QStringLiteral(
+        " <node id=\"5\" lat=\"30.5\" lon=\"%1\"/>\n"
+        " <node id=\"6\" lat=\"30\" lon=\"%2\"/>\n"
+        " <way id=\"11\"><nd ref=\"6\"/><nd ref=\"4\"/>"
+        "<tag k=\"highway\" v=\"residential\"/></way>\n")
+        .arg(lon + 0.5, 0, 'f', 5).arg(lon + 1, 0, 'f', 5);
+    xml += QStringLiteral("</osm>\n");
     file.write(xml.toUtf8());
     return path;
 }
@@ -534,6 +567,189 @@ void TstLayers::fileLayerIdLookup()
     QCOMPARE(controller.fileLayerId(QDir::toNativeSeparators(path)), id);
     QVERIFY(controller.fileLayerId(
         dir.filePath(QStringLiteral("missing.osm"))).isEmpty());
+}
+
+// 一键自动清洗必须同时满足两件事：画布/统计看到的是清洗后的数据，源文件一个
+// 字节都不动，而「导出勾选图层」拿到的也必须是清洗后的数据——否则用户清洗完
+// 导出，得到的还是原文件，等于白洗
+void TstLayers::autoCleanWritesWorkspaceAndExportsCleanedData()
+{
+    QTemporaryDir dir;
+    const QString path = writeCleanable(dir.filePath(QStringLiteral("cleaned.osm")), 110);
+    QByteArray original;
+    {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        original = file.readAll();
+    }
+
+    AppController controller;
+    QVERIFY(controller.addFiles({path}));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    QCOMPARE(controller.nodeCount(), qint64(6));
+    QVERIFY(!controller.editableData()); // 未编辑、未清洗前没有工作区副本
+
+    QSignalSpy cleaned(&controller, &AppController::autoCleanFinished);
+    QSignalSpy cleanFailed(&controller, &AppController::autoCleanFailed);
+    controller.runAutoClean();
+    QTRY_COMPARE_WITH_TIMEOUT(cleaned.size(), 1, 60000);
+    QVERIFY2(cleanFailed.isEmpty(),
+             cleanFailed.isEmpty() ? "" : qPrintable(cleanFailed.first().at(0).toString()));
+
+    // 工作区里是清洗后的数据：孤立节点与重复节点都没了
+    const auto snapshot = controller.editableData();
+    QVERIFY(snapshot);
+    QVERIFY(!snapshot->nodes.contains(5));
+    QVERIFY(!snapshot->nodes.contains(6));
+    QCOMPARE(snapshot->nodes.size(), 4);
+    QCOMPARE(snapshot->ways[11].nodeIds, (QVector<qint64>{ 2, 4 }));
+    QCOMPARE(controller.nodeCount(), qint64(4));
+    QVERIFY(controller.hasUnsavedEdits());
+
+    // 导出的必须是这份工作区数据，而不是重新从源文件读一遍
+    const QString output = dir.filePath(QStringLiteral("cleaned.osmx"));
+    QSignalSpy exported(&controller, &AppController::exportFinished);
+    QSignalSpy exportFailed(&controller, &AppController::exportFailed);
+    controller.exportTo(QUrl::fromLocalFile(output));
+    QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 20000);
+    QVERIFY2(exportFailed.isEmpty(),
+             exportFailed.isEmpty() ? "" : qPrintable(exportFailed.first().at(0).toString()));
+
+    osm::OsmData written;
+    QString error;
+    QFile file(output);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QVERIFY2(osm::io::OsmBinaryReader().read(file, written, &error), qPrintable(error));
+    QCOMPARE(written.nodes.size(), 4);
+    QVERIFY(!written.nodes.contains(5));
+    QVERIFY(!written.nodes.contains(6));
+    QCOMPARE(written.ways[11].nodeIds, (QVector<qint64>{ 2, 4 }));
+
+    // 源文件保持原样
+    QFile source(path);
+    QVERIFY(source.open(QIODevice::ReadOnly));
+    QCOMPARE(source.readAll(), original);
+}
+
+// 实际使用里很少只有一份文件：清洗完 A、去 B 看一眼、再切回 A、然后导出。
+// 切换图层会走 saveActiveLayer()/restoreActiveLayer() 这一对，必须保证清洗
+// 结果（FileLayer::editedData）不会被切丢；导出多个图层时，清洗过的那个也要
+// 用工作区数据参与合并，而不是回源文件重新读一遍
+void TstLayers::autoCleanSurvivesLayerSwitchAndMultiLayerExport()
+{
+    QTemporaryDir dir;
+    const QString a = writeCleanable(dir.filePath(QStringLiteral("a.osm")), 110);
+    const QString b = writeSquare(dir.filePath(QStringLiteral("b.osm")), 114, true);
+
+    AppController controller;
+    QVERIFY(controller.addFiles({ a, b }));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 20000);
+    QCOMPARE(controller.fileLayers().size(), 2);
+
+    const QString idA = controller.fileLayerId(a);
+    const QString idB = controller.fileLayerId(b);
+    QVERIFY(!idA.isEmpty());
+    QVERIFY(!idB.isEmpty());
+    QVERIFY(controller.activateLayer(idA));
+    QCOMPARE(controller.nodeCount(), qint64(6));
+
+    QSignalSpy cleaned(&controller, &AppController::autoCleanFinished);
+    QSignalSpy cleanFailed(&controller, &AppController::autoCleanFailed);
+    controller.runAutoClean();
+    QTRY_COMPARE_WITH_TIMEOUT(cleaned.size(), 1, 60000);
+    QVERIFY2(cleanFailed.isEmpty(),
+             cleanFailed.isEmpty() ? "" : qPrintable(cleanFailed.first().at(0).toString()));
+    QCOMPARE(controller.editableData()->nodes.size(), 4);
+
+    // 切到 B 再切回 A：清洗结果必须还在
+    QVERIFY(controller.activateLayer(idB));
+    QVERIFY(controller.activateLayer(idA));
+    QVERIFY2(controller.editableData(), "切回图层后工作区数据丢了");
+    QCOMPARE(controller.editableData()->nodes.size(), 4);
+    QCOMPARE(controller.nodeCount(), qint64(4));
+
+    const QString output = dir.filePath(QStringLiteral("merged.osmx"));
+    QSignalSpy exported(&controller, &AppController::exportFinished);
+    QSignalSpy exportFailed(&controller, &AppController::exportFailed);
+    controller.exportTo(QUrl::fromLocalFile(output));
+    QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 20000);
+    QVERIFY2(exportFailed.isEmpty(),
+             exportFailed.isEmpty() ? "" : qPrintable(exportFailed.first().at(0).toString()));
+
+    osm::OsmData written;
+    QString error;
+    {
+        QFile file(output);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY2(osm::io::OsmBinaryReader().read(file, written, &error), qPrintable(error));
+    }
+    // A 清洗后 4 个节点 + B 的 4 个节点；A 的孤立节点（lon 110.5, lat 30.5）不能出现
+    QCOMPARE(written.nodes.size(), 8);
+    for (const auto &node : std::as_const(written.nodes)) {
+        QVERIFY2(!(qAbs(node.lon - 110.5) < 1e-6 && qAbs(node.lat - 30.5) < 1e-6),
+                 "导出结果里还留着清洗前的孤立节点");
+    }
+
+    // 覆盖同一个导出文件必须改写成功（用户第二次导出常选同一个名字）
+    exportFailed.clear();
+    controller.exportTo(QUrl::fromLocalFile(output));
+    QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 2, 20000);
+    QVERIFY2(exportFailed.isEmpty(),
+             exportFailed.isEmpty() ? "" : qPrintable(exportFailed.first().at(0).toString()));
+}
+
+// 真数据验收：仓库里不带大文件，所以由环境变量 OSM_ACCEPTANCE_PBF 指定一个
+// 省级 .osm.pbf 才会执行，否则跳过。这条用例要回答的只有一个问题——「清洗完
+// 导出，拿到的是不是洗过的那份」。手工跑：
+//   set OSM_ACCEPTANCE_PBF=D:\...\hubei-260926.osm.pbf
+//   tst_layers.exe autoCleanRealPbfAcceptance
+void TstLayers::autoCleanRealPbfAcceptance()
+{
+    const QString path = qEnvironmentVariable("OSM_ACCEPTANCE_PBF");
+    if (path.isEmpty() || !QFile::exists(path))
+        QSKIP("未设置 OSM_ACCEPTANCE_PBF，跳过真实数据验收");
+
+    AppController controller;
+    QVERIFY(controller.addFiles({ path }));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 300000);
+    const qint64 sourceNodes = controller.nodeCount();
+    qInfo() << "源文件节点数" << sourceNodes;
+
+    QSignalSpy cleaned(&controller, &AppController::autoCleanFinished);
+    QSignalSpy cleanFailed(&controller, &AppController::autoCleanFailed);
+    controller.runAutoClean();
+    QTRY_COMPARE_WITH_TIMEOUT(cleaned.size(), 1, 600000);
+    QVERIFY2(cleanFailed.isEmpty(),
+             cleanFailed.isEmpty() ? "" : qPrintable(cleanFailed.first().at(0).toString()));
+
+    const auto snapshot = controller.editableData();
+    QVERIFY(snapshot);
+    const qint64 cleanedNodes = snapshot->nodes.size();
+    qInfo() << "清洗后节点数" << cleanedNodes << "报告删除孤立"
+            << controller.cleanReport()->removedIsolatedNodes << "合并重复"
+            << controller.cleanReport()->mergedDuplicateNodes;
+    QVERIFY2(cleanedNodes < sourceNodes, "清洗没有减少任何节点，数据或策略有问题");
+
+    QTemporaryDir dir;
+    const QString output = dir.filePath(QStringLiteral("acceptance.osmx"));
+    QSignalSpy exported(&controller, &AppController::exportFinished);
+    QSignalSpy exportFailed(&controller, &AppController::exportFailed);
+    controller.exportTo(QUrl::fromLocalFile(output));
+    QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 300000);
+    QVERIFY2(exportFailed.isEmpty(),
+             exportFailed.isEmpty() ? "" : qPrintable(exportFailed.first().at(0).toString()));
+
+    // 关键断言：导出文件里的要素数 == 清洗后工作区的要素数（而不是源文件的）
+    QCOMPARE(exported.first().at(2).toLongLong(), cleanedNodes);
+    osm::OsmData written;
+    QString error;
+    QFile file(output);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QVERIFY2(osm::io::OsmBinaryReader().read(file, written, &error), qPrintable(error));
+    QCOMPARE(qint64(written.nodes.size()), cleanedNodes);
+    QVERIFY(qint64(written.nodes.size()) != sourceNodes);
+    // 工作区数据来源必须是这份被清洗的图层
+    QCOMPARE(exported.first().at(5).toInt(), 1);
 }
 
 QTEST_MAIN(TstLayers)

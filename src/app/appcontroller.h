@@ -99,6 +99,9 @@ public:
     osm::Bounds workspaceBounds(bool visibleOnly = false) const;
     bool activeLayerVisible() const;
     QStringList checkedExportFiles() const;
+    // 含工作区修改（编辑/自动清洗）但没有勾选、因而不会被导出的图层文件名。
+    // 「清洗完导出，结果还是原来的」有一半是这里来的：清洗的那个图层没勾上
+    QStringList unexportedModifiedLayers() const;
 
     bool editing() const { return m_editing; }
     std::shared_ptr<const osm::OsmData> editableData() const;
@@ -183,7 +186,11 @@ signals:
     void boundsChanged();
     void parseFinished();
     void parseFailed(const QString &message);
-    void exportFinished(const QString &path, double elapsedMs);
+    // nodes/ways/relations 是实际写进文件的要素数；workspaceLayers 是其中
+    // 取自工作区数据（编辑/自动清洗结果）的图层数——「清洗完导出的到底是哪份
+    // 数据」只能靠它说清楚
+    void exportFinished(const QString &path, double elapsedMs, qint64 nodes, qint64 ways,
+                        qint64 relations, int workspaceLayers);
     void exportFailed(const QString &message);
     // 拓扑检查完成（报告可由 topologyReport() 取得）/ 失败
     void allChecksFinished();
@@ -201,7 +208,8 @@ private slots:
     void onParseFinished(std::shared_ptr<osm::OsmData> data, std::shared_ptr<const app::MapScene> scene,
                          double elapsedMs, qint64 peakMemoryBytes);
     void onParseFailed(const QString &message);
-    void onExportFinished(const QString &path, double elapsedMs);
+    void onExportFinished(const QString &path, double elapsedMs, qint64 nodes, qint64 ways,
+                          qint64 relations, int workspaceLayers);
     void onExportFailed(const QString &message);
     void onExportProgress(int percent);
     void onTopologyProgress(int percent);

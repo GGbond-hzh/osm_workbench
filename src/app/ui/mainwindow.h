@@ -83,7 +83,8 @@ private slots:
     void onFilePathChanged();
     void onParseFinished();
     void onParseFailed(const QString &message);
-    void onExportFinished(const QString &path, double elapsedMs);
+    void onExportFinished(const QString &path, double elapsedMs, qint64 nodes, qint64 ways,
+                          qint64 relations, int workspaceLayers);
     void onExportFailed(const QString &message);
     void onStatsChanged();
     void onBoundsChanged();

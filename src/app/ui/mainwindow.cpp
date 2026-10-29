@@ -1629,6 +1629,22 @@ void MainWindow::actExport(const QString &format)
         return;
     }
 
+    // 清洗/编辑过的图层如果没勾选，导出里就不会包含它——用户看到的仍是源文件的
+    // 内容，很容易误判成「清洗没生效」。先讲清楚再动手
+    const auto skipped = m_ctrl->unexportedModifiedLayers();
+    if (!skipped.isEmpty()) {
+        const bool go = askConfirm(
+            this, tr("有修改未勾选"),
+            tr("以下图层含工作区修改（编辑或自动清洗结果），但没有勾选，不会被导出：\n%1\n\n"
+               "这些修改仍保留在工作区，勾选后重新导出即可。\n"
+               "是否继续导出当前勾选的 %2 个图层？")
+                .arg(skipped.join(QLatin1Char('\n')))
+                .arg(sources.size()),
+            tr("继续导出"), tr("回去勾选"));
+        if (!go)
+            return;
+    }
+
     // format 为空 = 「由用户在对话框里选」：工具栏的「导出…」走这条，过滤列表里
     // 同时给出两种格式，第一项是对话框默认选中的那个。非空 = 菜单里那两条
     // 「导出为 OSMX…」「导出为 JSON…」已经指定了格式。
@@ -2048,14 +2064,25 @@ void MainWindow::onParseFailed(const QString &message)
     showNotice(this, QMessageBox::Critical, tr("解析失败"), message);
 }
 
-void MainWindow::onExportFinished(const QString &path, double elapsedMs)
+void MainWindow::onExportFinished(const QString &path, double elapsedMs, qint64 nodes,
+                                  qint64 ways, qint64 relations, int workspaceLayers)
 {
-    addEvent(tr("导出完成：%1（耗时 %2）")
-                 .arg(QFileInfo(path).fileName(),
+    // 把「实际写出去的是什么」讲清楚：节点/路径/关系数与数据来源都写进日志，
+    // 用户拿它和清洗前的统计一对，就知道导出的是不是清洗后的数据
+    addEvent(tr("导出完成：%1（节点 %2 / 路径 %3 / 关系 %4，其中 %5 个图层取自"
+                "工作区数据；耗时 %6）")
+                 .arg(QFileInfo(path).fileName(), formatCount(nodes), formatCount(ways),
+                      formatCount(relations), QString::number(workspaceLayers),
                       formatElapsed(static_cast<qint64>(elapsedMs))),
              EventKind::Success);
     setStatusText(tr("导出完成"), QString());
     updateActionStates();
+
+    // 清洗/编辑过的数据一旦导出过一次，用户很容易忘记它只存在于工作区；
+    // 这里顺带说一句，避免把「源文件没变」误读成「清洗没生效」
+    if (workspaceLayers > 0)
+        addEvent(tr("导出的数据包含工作区内容（编辑或自动清洗结果），源文件未被修改。"),
+                 EventKind::Info);
 }
 
 void MainWindow::onExportFailed(const QString &message)
