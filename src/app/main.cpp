@@ -41,6 +41,8 @@ int main(int argc, char *argv[])
 
     // 解析 worker 在子线程里通过信号回传数据，类型必须先注册
     qRegisterMetaType<std::shared_ptr<osm::OsmData>>("std::shared_ptr<osm::OsmData>");
+    qRegisterMetaType<std::shared_ptr<osm::qa::AttributeReport>>(
+        "std::shared_ptr<osm::qa::AttributeReport>");
 
     QTranslator translator;
     const QStringList uiLanguages = QLocale::system().uiLanguages();

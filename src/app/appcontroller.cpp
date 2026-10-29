@@ -305,6 +305,7 @@ void AppController::onCleanProgress(int percent)
 void AppController::onCleanFinished(std::shared_ptr<osm::OsmData> data,
                                     std::shared_ptr<const app::MapScene> scene,
                                     std::shared_ptr<osm::qa::TopologyReport> remaining,
+                                    std::shared_ptr<osm::qa::AttributeReport> remainingAttributes,
                                     std::shared_ptr<osm::cleaner::CleanReport> report,
                                     double recheckMs, double elapsedMs,
                                     qint64 peakMemoryBytes)
@@ -330,9 +331,9 @@ void AppController::onCleanFinished(std::shared_ptr<osm::OsmData> data,
     m_cleanPeakMemoryBytes = peakMemoryBytes;
 
     m_mapScene = std::move(scene);
-    // 清洗改了节点与路径：属性分析（缺名、等级、单行）是对旧数据算的，留着
-    // 会和新要素对不上；一次六项检查的耗时同理作废
-    resetAttributes();
+    // 属性复检与拓扑复检同时完成，仪表盘拿到的是一份完整当前快照。
+    m_attributeReport = std::move(remainingAttributes);
+    m_attributesElapsedMs = recheckMs;
     m_allChecksElapsedMs = 0.0;
     // 复检结果成为「当前文件的拓扑报告」：面板与画布标注显示的是清洗之后还剩
     // 多少问题，而不是清洗之前有多少
@@ -405,6 +406,15 @@ void AppController::updateCleanText()
                       .arg(r.snappedEndpoints)
                       .arg(r.joinedToExistingNodes)
                       .arg(r.removedWays);
+    if (r.promotedMultilingualNames || r.normalizedOnewayTags
+        || r.fixedRoundaboutOneway || r.fixedMotorwayOneway) {
+        m_cleanText += tr("\n属性修复：补全多语言主名称 %1 条；规范非法单行标签 %2 条；"
+                          "修正环岛单行 %3 条；修正高速单行 %4 条")
+                           .arg(r.promotedMultilingualNames)
+                           .arg(r.normalizedOnewayTags)
+                           .arg(r.fixedRoundaboutOneway)
+                           .arg(r.fixedMotorwayOneway);
+    }
 
     QStringList skipped;
     if (r.skippedUnconfirmed > 0)
@@ -426,6 +436,12 @@ void AppController::updateCleanText()
                            .arg(m_topologyReport->danglingConfirmedCount)
                            .arg(m_topologyReport->isolatedCount)
                            .arg(m_topologyReport->duplicateGroupCount);
+    }
+    if (m_attributeReport) {
+        m_cleanText += tr("\n属性复检：道路缺名 %1、等级建议 %2、单行待核实 %3")
+                           .arg(m_attributeReport->counts[0])
+                           .arg(m_attributeReport->counts[1])
+                           .arg(m_attributeReport->counts[2]);
     }
     if (r.truncated)
         m_cleanText += tr("\n注意：问题明细超过单次上限已截断，本次只处理了清单内的部分，"
@@ -715,6 +731,15 @@ void AppController::setTaskPhase(const QString &phase)
 {
     if (m_taskPhase == phase) return;
     m_taskPhase = phase; emit progressChanged();
+}
+
+void AppController::recheckAllChecks()
+{
+    if (busy())
+        return;
+    resetTopology();
+    resetAttributes();
+    runAllChecks();
 }
 
 void AppController::runAllChecks()

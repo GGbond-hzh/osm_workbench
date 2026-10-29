@@ -646,6 +646,12 @@ void MainWindow::buildDocks()
     connect(m_allChecksDock, &AllChecksDock::runRequested, this, &MainWindow::actAllChecks);
     connect(m_qualityDashboardDock, &QualityDashboardDock::cleanRequested,
             this, &MainWindow::actAutoClean);
+    connect(m_qualityDashboardDock, &QualityDashboardDock::runChecksRequested, this, [this] {
+        if (m_ctrl->busy() || !m_ctrl->hasStats())
+            return;
+        setStatusText(tr("正在重新检查当前工作区…"), QString());
+        m_ctrl->recheckAllChecks();
+    });
     connect(m_qualityDashboardDock, &QualityDashboardDock::focusFirstIssueRequested, this, [this] {
         if (const auto *topology = m_ctrl->topologyReport()) {
             for (const auto &issue : topology->dangling) {

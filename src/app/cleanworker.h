@@ -21,6 +21,7 @@
 
 #include "algo/cleaner/topologyclean.h"
 #include "algo/qa/topologycheck.h"
+#include "algo/qa/attributecheck.h"
 #include "mapscene.h"
 
 #include <QObject>
@@ -52,6 +53,7 @@ signals:
     // recheckMs：复检耗时（与整体耗时分开，界面上「检查耗时」显示的是这个数）
     void finished(std::shared_ptr<osm::OsmData> data, std::shared_ptr<const app::MapScene> scene,
                   std::shared_ptr<osm::qa::TopologyReport> remaining,
+                  std::shared_ptr<osm::qa::AttributeReport> remainingAttributes,
                   std::shared_ptr<osm::cleaner::CleanReport> report, double recheckMs,
                   double elapsedMs, qint64 peakMemoryBytes);
     void failed(const QString &message);

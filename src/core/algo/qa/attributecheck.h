@@ -1,6 +1,8 @@
 #pragma once
 #include "data/osm/osmdata.h"
 #include <array>
+#include <QMetaType>
+#include <memory>
 #include <atomic>
 #include <functional>
 
@@ -32,3 +34,5 @@ AttributeReport checkAttributes(const OsmData &data, const AttributeOptions &opt
 QString attributeTypeName(AttributeType type);
 QString attributeSeverityName(AttributeSeverity severity);
 }
+
+Q_DECLARE_METATYPE(std::shared_ptr<osm::qa::AttributeReport>)
