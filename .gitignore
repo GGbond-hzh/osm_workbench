@@ -81,7 +81,7 @@ CMakeLists.txt.user*
 .rcc/
 .uic/
 /build*/
-
+.workbuddy
 # CMake Tools 按 .vscode/settings.json 拷到根目录的编译数据库
 /compile_commands.json
 

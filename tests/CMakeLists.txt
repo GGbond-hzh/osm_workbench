@@ -12,7 +12,7 @@
 # 调用：顶层启用 enable_testing() 后引入；运行 `ctest --test-dir build`。
 # ============================================================================
 
-foreach(test_name tst_pbfparser tst_model tst_xmlparser tst_io tst_stats tst_topology tst_featureid tst_fields tst_feature tst_crs tst_datasourceuri tst_memoryprovider tst_providerregistry tst_postgresprovider tst_projectfile)
+foreach(test_name tst_pbfparser tst_model tst_xmlparser tst_io tst_stats tst_topology tst_cleaner tst_featureid tst_fields tst_feature tst_crs tst_datasourceuri tst_memoryprovider tst_providerregistry tst_postgresprovider tst_projectfile)
     qt_add_executable(${test_name} ${test_name}.cpp)
     target_link_libraries(${test_name} PRIVATE osm_core Qt6::Test)
     add_test(NAME ${test_name} COMMAND ${test_name})
@@ -32,6 +32,15 @@ add_test(NAME cli_topology_smoke
 set_tests_properties(cli_topology_smoke PROPERTIES
     PASS_REGULAR_EXPRESSION
         "悬挂边 2、孤立节点 1、重复节点组 1;其中确认断链 1、待确认 1;涉及 2 个节点;扫描要素: 节点 15、路径 4、关系 1")
+
+# 自动清洗冒烟：样例数据的三类问题各一处（确认断链 1、孤立节点 1、重复组 1），
+# 清洗后应当全部消失，只留下「待确认」的合法尽头路——这些数字是照着几何关系
+# 手工核对过的硬指标，任何一项对不上都说明清洗或检查的口径被改动了
+add_test(NAME cli_clean_smoke
+         COMMAND osm_cli ${CMAKE_SOURCE_DIR}/data/sample/topology_sample.osm --clean)
+set_tests_properties(cli_clean_smoke PROPERTIES
+    PASS_REGULAR_EXPRESSION
+        "自动清洗: 孤立节点 -1、重复节点 -1（1 组）、悬挂端点接上 1（并入既有节点 0）、删除退化路径 0;清洗后复检: 悬挂边 1（确认断链 0）、孤立节点 0、重复节点组 0")
 
 # tst_exportworker 直接编译 app 侧的 ExportWorker 实现
 qt_add_executable(tst_exportworker
@@ -78,6 +87,7 @@ qt_add_executable(tst_layers
     ${CMAKE_SOURCE_DIR}/src/app/parseworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/exportworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/topologyworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/cleanworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/tagcountmodel.cpp
     ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
     ${CMAKE_SOURCE_DIR}/src/app/vectorlayers.cpp

@@ -91,6 +91,9 @@ private slots:
     void onThemeChanged();
     void onTopologyFinished();
     void onTopologyFailed(const QString &message);
+    // 一键自动清洗：完成后刷新拓扑面板（显示清洗后的剩余问题）并给出修复统计
+    void onAutoCleanFinished();
+    void onAutoCleanFailed(const QString &message);
     // 双击问题清单某一行：把画布定位到该问题点
     void onIssueActivated(double lon, double lat, const QString &label);
 
@@ -175,6 +178,8 @@ private:
     void actTopology(const QString &which);
     void actAttributes(int type);
     void actAllChecks();
+    // 一键自动清洗：确认策略后起后台任务（检查 → 清洗 → 复检），结果写进工作区
+    void actAutoClean();
     // 把问题清单导出成 CSV（面板底部按钮与作业要求的「数据质量报告」共用）
     void actExportIssues();
     void actShowShortcuts();

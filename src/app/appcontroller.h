@@ -16,6 +16,7 @@
 
 #include "data/osm/osmdata.h"
 #include "algo/qa/topologycheck.h"
+#include "algo/cleaner/topologyclean.h"
 #include "mapscene.h"
 #include "filelayer.h"
 #include "editmodel.h"
@@ -41,6 +42,7 @@ class AllChecksWorker;
 class ParseWorker;
 class TagCountModel;
 class TopologyWorker;
+class CleanWorker;
 
 class AppController : public QObject
 {
@@ -142,6 +144,16 @@ public:
     Q_INVOKABLE void runTopology();
     Q_INVOKABLE void runAttributes();
     Q_INVOKABLE void runAllChecks();
+    // ---- 一键自动清洗（作业2 第二条）----
+    // 起后台任务：检查 → 清洗 → 复检，成功后把清洗结果写进当前图层的工作区
+    // 数据（layer.editedData），与原文件互不影响；导出左侧勾选文件即可保存
+    Q_INVOKABLE void runAutoClean();
+    bool hasCleanReport() const { return m_cleanReport != nullptr; }
+    // 最近一次清洗的修复统计（在下次解析/换文件前有效）
+    std::shared_ptr<const osm::cleaner::CleanReport> cleanReport() const { return m_cleanReport; }
+    QString cleanSummaryText() const { return m_cleanText; }
+    double cleanElapsedMs() const { return m_cleanElapsedMs; }
+    qint64 cleanPeakMemoryBytes() const { return m_cleanPeakMemoryBytes; }
     double allChecksElapsedMs() const { return m_allChecksElapsedMs; }
     QString taskPhase() const { return m_taskPhase; }
     std::shared_ptr<const osm::qa::AttributeReport> attributeReport() const { return m_attributeReport; }
@@ -180,6 +192,9 @@ signals:
     void attributesFailed(const QString &message);
     void topologyFinished();
     void topologyFailed(const QString &message);
+    // 自动清洗完成（统计可由 cleanReport() 取得）/ 失败或取消
+    void autoCleanFinished();
+    void autoCleanFailed(const QString &message);
 
 private slots:
     void onProgress(int percent);
@@ -193,6 +208,13 @@ private slots:
     void onTopologyFinished(std::shared_ptr<osm::qa::TopologyReport> report, double elapsedMs,
                             qint64 peakMemoryBytes);
     void onTopologyFailed(const QString &message);
+    void onCleanProgress(int percent);
+    void onCleanFinished(std::shared_ptr<osm::OsmData> data,
+                         std::shared_ptr<const app::MapScene> scene,
+                         std::shared_ptr<osm::qa::TopologyReport> remaining,
+                         std::shared_ptr<osm::cleaner::CleanReport> report, double recheckMs,
+                         double elapsedMs, qint64 peakMemoryBytes);
+    void onCleanFailed(const QString &message);
 
 private:
     void finishThread();
@@ -200,8 +222,11 @@ private:
     void finishTopologyThread();
     void finishAttributesThread();
     void finishAllChecksThread();
+    void finishCleanThread();
     void setTaskPhase(const QString &phase);
     void updateTopologyText();
+    void updateCleanText();
+    void resetClean();
     void resetAttributes();
     void resetStats();
     int layerIndex(const QString &id) const;
@@ -260,6 +285,12 @@ private:
     double m_attributesElapsedMs = 0;
     QThread *m_topologyThread = nullptr;
     TopologyWorker *m_topologyWorker = nullptr;
+    QThread *m_cleanThread = nullptr;
+    CleanWorker *m_cleanWorker = nullptr;
+    std::shared_ptr<osm::cleaner::CleanReport> m_cleanReport;
+    QString m_cleanText;
+    double m_cleanElapsedMs = 0.0;
+    qint64 m_cleanPeakMemoryBytes = -1;
 };
 
 

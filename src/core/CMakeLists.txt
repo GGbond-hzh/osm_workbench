@@ -23,6 +23,7 @@ add_library(osm_core STATIC
     algo/stats/osmstats.cpp
     algo/qa/topologycheck.cpp
     algo/qa/attributecheck.cpp
+    algo/cleaner/topologyclean.cpp
     data/feature/Fields.cpp
     data/feature/Feature.cpp
     data/geometry/CoordinateReferenceSystem.cpp

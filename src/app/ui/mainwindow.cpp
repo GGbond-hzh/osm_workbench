@@ -776,6 +776,8 @@ void MainWindow::connectController()
         showNotice(this, QMessageBox::Information, tr("属性分析未完成"), message);
     });
     connect(m_ctrl, &AppController::topologyFailed, this, &MainWindow::onTopologyFailed);
+    connect(m_ctrl, &AppController::autoCleanFinished, this, &MainWindow::onAutoCleanFinished);
+    connect(m_ctrl, &AppController::autoCleanFailed, this, &MainWindow::onAutoCleanFailed);
     connect(m_ctrl, &AppController::allChecksFinished, this, [this] {
         refreshTopologyView();
         m_attributeDock->setReport(m_ctrl->attributeReport(), m_ctrl->filePath(), m_ctrl->attributesElapsedMs());
@@ -800,6 +802,7 @@ void MainWindow::registerHandlers()
     m_handlers = {
         { QStringLiteral("edit.delete"), [this] { m_editorDock->deleteCurrentNode(); } },
         { QStringLiteral("job2.allchecks"), [this] { actAllChecks(); } },
+        { QStringLiteral("job2.clean.auto"), [this] { actAutoClean(); } },
         { QStringLiteral("job2.attr.roadname"), [this] { actAttributes(0); } },
         { QStringLiteral("job2.attr.roadclass"), [this] { actAttributes(1); } },
         { QStringLiteral("job2.attr.oneway"), [this] { actAttributes(2); } },
@@ -1746,6 +1749,45 @@ void MainWindow::actAllChecks()
     m_ctrl->runAllChecks();
 }
 
+void MainWindow::actAutoClean()
+{
+    if (m_ctrl->busy())
+        return;
+    if (!m_ctrl->hasStats()) {
+        showNotice(this, QMessageBox::Information, tr("尚无数据"),
+                   tr("请先解析一个文件，再执行自动清洗。\n"
+                      "清洗需要完整要素：打开文件后按 F5 完成解析即可。"));
+        return;
+    }
+    // 编辑器里有未提交的改动时先拦住：自动清洗会在工作区数据上再落一层修改，
+    // 两者叠在一起，用户很难判断某个要素是谁改的
+    if (!m_editorDock->canLeave())
+        return;
+
+    // 清洗会真实改写数据，动手前把「改什么、不改什么」讲清楚——尤其是「待确认
+    // 的合法尽头路不动」这一条，否则用户会以为清洗漏了一半问题
+    const bool accepted = askConfirm(
+        this, tr("一键自动清洗"),
+        tr("将对当前文件图层执行三类自动修复：\n"
+           "· 删除孤立节点：无标签、也不被任何路径或关系引用\n"
+           "· 合并重复节点：保留组内最小 ID，其余节点的标签与引用并入保留节点\n"
+           "· 吸附悬挂端点：只处理周边确实还有其他道路、却没接上的「确认断链」\n\n"
+           "以下情况按策略保持原样：「待确认」的合法尽头路、非道路路径（河流、围栏等）、\n"
+           "桥梁/隧道/分层道路的端点。\n\n"
+           "清洗结果写入工作区，源文件不会被修改；导出左侧勾选的文件即可保存。\n\n"
+           "是否开始清洗？"),
+        tr("开始清洗"), tr("取消"));
+    if (!accepted)
+        return;
+
+    // 表单里可能正读着一个即将被清洗删掉的节点：先收掉会话，避免提交到
+    // 一个已经不存在（或已被合并）的 ID 上
+    m_editorDock->finishSession();
+    addEvent(tr("开始一键自动清洗：%1").arg(m_ctrl->sourceFileName()), EventKind::Info);
+    setStatusText(tr("正在自动清洗…"), QString());
+    m_ctrl->runAutoClean();
+}
+
 void MainWindow::actAttributes(int type)
 {
     if (m_ctrl->busy()) return;
@@ -1843,6 +1885,12 @@ void MainWindow::actShowManual()
         "源文件并一次算完三项，结果缓存下来，因此再点另外两项只是切换标签页，不会"
         "重新解析。右侧「拓扑检查」面板列出问题清单并在地图上标注问题点，"
         "双击任意一行可把画布定位到该点；「导出清单…」可导出 CSV 作为数据质量报告。</li>"
+        "<li><b>自动清洗（作业2）</b>：菜单「工具 → 数据清洗与质检（作业2） → 一键自动清洗」。"
+        "先检查再修复：删除孤立节点、合并重复节点、吸附「确认断链」的悬挂端点"
+        "（把端点搬到最近道路的投影点上并接起来，投影落在既有节点上时直接共用该节点）。"
+        "「待确认」的合法尽头路、非道路路径、桥梁/隧道/分层道路按策略保持原样。"
+        "清洗结果写入工作区、源文件不变，导出左侧勾选的文件即可保存；"
+        "清洗后会自动复检，右侧面板显示的是清洗之后的剩余问题。</li>"
         "</ol>"
         "<p><b>尚未实现的功能</b>：菜单「工具」下按作业分组列出了后续计划实现的全部功能，"
         "点击任意一项会弹出该功能的算法规划说明；「帮助 → 功能路线图」可按作业总览进度。</p>"
@@ -2048,6 +2096,54 @@ void MainWindow::onTopologyFinished()
 
     setStatusText(tr("拓扑检查完成"), QString("green"));
     updateActionStates();
+}
+
+void MainWindow::onAutoCleanFinished()
+{
+    const auto report = m_ctrl->cleanReport();
+    if (!report)
+        return;
+
+    // 复检结果已在控制器里替换掉了旧报告，这里刷新即是「清洗后还剩什么」
+    refreshTopologyView();
+    // 属性分析与六项总览都是对清洗前的数据算的，控制器已作废它们
+    m_allChecksDock->refresh();
+    m_attributeDock->setReport(m_ctrl->attributeReport(), m_ctrl->filePath(),
+                               m_ctrl->attributesElapsedMs());
+    m_topologyDock->show();
+    m_topologyDock->raise();
+
+    addEvent(tr("自动清洗完成：删除孤立节点 %1、合并重复节点 %2、接上悬挂端点 %3（耗时 %4）")
+                 .arg(formatCount(report->removedIsolatedNodes),
+                      formatCount(report->mergedDuplicateNodes),
+                      formatCount(report->snappedEndpoints),
+                      formatElapsed(qint64(m_ctrl->cleanElapsedMs()))),
+             EventKind::Success);
+    if (report->truncated) {
+        addEvent(tr("问题明细超过单次上限已截断，本次只处理了清单内的部分，"
+                    "再运行一次可继续清洗"),
+                 EventKind::Warning);
+    }
+    setStatusText(tr("自动清洗完成"), QString("green"));
+
+    QString text = m_ctrl->cleanSummaryText().toHtmlEscaped();
+    text.replace(QLatin1Char('\n'), QLatin1String("<br/>"));
+    showNotice(this, QMessageBox::Information, tr("自动清洗完成"),
+               tr("<p>%1</p>"
+                  "<p>清洗结果已写入当前文件图层的工作区数据，<b>源文件未被修改</b>；"
+                  "用「文件 → 导出…」导出左侧勾选的文件即可保存清洗结果。"
+                  "右侧「拓扑检查」面板列出的是清洗之后仍然存在的问题。</p>")
+                   .arg(text),
+               true);
+    updateActionStates();
+}
+
+void MainWindow::onAutoCleanFailed(const QString &message)
+{
+    addEvent(tr("自动清洗未完成：%1").arg(message), EventKind::Error);
+    setStatusText(tr("自动清洗未完成"), QString("red"));
+    updateActionStates();
+    showNotice(this, QMessageBox::Information, tr("自动清洗未完成"), message);
 }
 
 void MainWindow::refreshTopologyView()
@@ -2449,6 +2545,8 @@ void MainWindow::updateActionStates()
     setEnabled("job2.topology.isolated", !busy && hasStats);
     setEnabled("job2.topology.duplicate", !busy && hasStats);
     setEnabled("job2.allchecks", !busy && hasStats);
+    // 清洗同样必须先有数据：它要在完整要素上改，没有解析过就点它只是搞错顺序
+    setEnabled("job2.clean.auto", !busy && hasStats);
     setEnabled("job2.attr.roadname", !busy && hasStats);
     setEnabled("job2.attr.roadclass", !busy && hasStats);
     setEnabled("job2.attr.oneway", !busy && hasStats);

@@ -254,6 +254,23 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
           tr("重复节点分组清单（组代表、成员数、成员 id、坐标）+ 面板表格 + 画布标注"),
           { QStringLiteral("src/core/qa"), QStringLiteral("osm::qa"),
             QStringLiteral("src/app/topologyworker") }));
+    add(D(F(QStringLiteral("job2.clean.auto"), tr("一键自动清洗"), g2, Impl, J2,
+             QStringLiteral("gear"), {}, 35),
+          tr("一次完成孤立节点删除、重复节点合并与悬挂端点吸附，结果写入工作区（源文件不变）"),
+          tr("已实现（osm::cleaner::cleanTopology）。判定口径直接复用三项检查的问题"
+             "清单，不另写一套判据，因此「检查报出多少」与「清洗改掉多少」永远对得上："
+             "①孤立节点删除——无标签、无路径引用、不被关系引用；②重复节点合并——"
+             "组内最小 id 为代表，其余节点的标签按键补齐到代表上，路径与关系的节点"
+             "引用统一改指代表后删除多余节点；③悬挂端点吸附——只处理「确认断链」"
+             "（邻域内确实还有别的道路却没接上），把端点搬到最近线段的投影点并插入"
+             "目标路径；投影落在既有顶点 0.5 m 内（重复节点的判定阈值）时直接共用"
+             "该顶点，避免吸附自己造出重复节点。"
+             "「待确认」的合法尽头路、非道路路径、桥梁/隧道/分层道路一律不动——把"
+             "真实的尽头路或立交强行连起来，是把错数据写进结果。清洗后再检查一次，"
+             "面板显示的是清洗之后的剩余问题。"),
+          tr("工作区清洗结果（可导出保存）+ 修复统计 + 清洗后的拓扑问题清单"),
+          { QStringLiteral("src/core/algo/cleaner"), QStringLiteral("osm::cleaner"),
+            QStringLiteral("src/app/cleanworker") }));
     add(D(F(QStringLiteral("job2.attr.roadname"), tr("道路名称缺失检测"), g2, Impl, J2,
              QStringLiteral("road"), {}, 40),
           tr("检测带 highway 标签但缺少名称的道路"),
