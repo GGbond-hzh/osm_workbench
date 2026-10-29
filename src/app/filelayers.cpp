@@ -51,6 +51,30 @@ QString AppController::fileLayerId(const QString &path) const
     return layerIndex(id) >= 0 ? id : QString();
 }
 
+app::IssueSnapshot AppController::issueSnapshot() const
+{
+    return app::makeIssueSnapshot(m_topologyReport.get(), m_attributeReport.get());
+}
+
+app::IssueSnapshot AppController::issueBaseline() const
+{
+    const int index = layerIndex(m_activeLayerId);
+    return index >= 0 ? m_fileLayers[index].issueBaseline : app::IssueSnapshot{};
+}
+
+void AppController::captureIssueBaseline()
+{
+    const int index = layerIndex(m_activeLayerId);
+    if (index < 0)
+        return;
+    auto &layer = m_fileLayers[index];
+    if (layer.issueBaseline.complete())
+        return;
+    const auto snapshot = issueSnapshot();
+    if (snapshot.complete())
+        layer.issueBaseline = snapshot;
+}
+
 void AppController::saveActiveLayer()
 {
     const int index = layerIndex(m_activeLayerId);

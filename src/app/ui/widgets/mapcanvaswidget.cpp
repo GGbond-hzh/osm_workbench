@@ -38,7 +38,8 @@ constexpr double kMaxZoom = 65536.0;
 constexpr double kPad = 46.0;       // 范围矩形四周留白（像素）
 
 // 问题点标注
-constexpr int kMaxMarkers = 4000;   // 上限，见 setIssueMarkers() 注释
+constexpr int kMaxMarkers = 8000;   // 上限，见 setIssueMarkers() 注释
+constexpr int kIssueKindCount = 7;
 constexpr double kMarkerRadius = 4.0;
 constexpr double kFocusZoom = 16.0; // 双击定位时至少放大到该倍数
 constexpr int kFocusRingRadius = 16;
@@ -57,6 +58,12 @@ QColor markerColor(const Theme &t, MapCanvasWidget::IssueKind kind)
         return t.blue;
     case MapCanvasWidget::IssueKind::DuplicateNode:
         return t.accent;
+    case MapCanvasWidget::IssueKind::MissingRoadName:
+        return t.purple;
+    case MapCanvasWidget::IssueKind::RoadClassSuggestion:
+        return t.cyan;
+    case MapCanvasWidget::IssueKind::OnewayIssue:
+        return t.yellow;
     }
     return t.text2;
 }
@@ -72,6 +79,12 @@ QString markerLegend(MapCanvasWidget::IssueKind kind)
         return QCoreApplication::translate("MapCanvasWidget", "孤立节点");
     case MapCanvasWidget::IssueKind::DuplicateNode:
         return QCoreApplication::translate("MapCanvasWidget", "重复节点组");
+    case MapCanvasWidget::IssueKind::MissingRoadName:
+        return QCoreApplication::translate("MapCanvasWidget", "道路缺名");
+    case MapCanvasWidget::IssueKind::RoadClassSuggestion:
+        return QCoreApplication::translate("MapCanvasWidget", "等级建议");
+    case MapCanvasWidget::IssueKind::OnewayIssue:
+        return QCoreApplication::translate("MapCanvasWidget", "单行待核实");
     }
     return {};
 }
@@ -810,8 +823,9 @@ void MapCanvasWidget::paintOverlay(QPainter &p)
     if (!m_markers.isEmpty()) {
         const IssueKind kinds[] = { IssueKind::DanglingConfirmed,
                                     IssueKind::DanglingUnconfirmed, IssueKind::IsolatedNode,
-                                    IssueKind::DuplicateNode };
-        int counts[4] = { 0, 0, 0, 0 };
+                                    IssueKind::DuplicateNode, IssueKind::MissingRoadName,
+                                    IssueKind::RoadClassSuggestion, IssueKind::OnewayIssue };
+        int counts[kIssueKindCount] = {};
         for (const IssueMarker &marker : m_markers)
             ++counts[int(marker.kind)];
 
@@ -819,12 +833,12 @@ void MapCanvasWidget::paintOverlay(QPainter &p)
         const int rowH = fm.height() + 4;
         int textWidth = 0;
         QStringList labels;
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < kIssueKindCount; ++i) {
             labels << QStringLiteral("%1 %2").arg(markerLegend(kinds[i])).arg(counts[i]);
             textWidth = qMax(textWidth, fm.horizontalAdvance(labels.last()));
         }
         const int boxW = textWidth + 34;
-        const int boxH = rowH * 4 + 10;
+        const int boxH = rowH * kIssueKindCount + 10;
         const QRectF box(width() - boxW - 12, 10, boxW, boxH);
 
         p.setPen(Qt::NoPen);
@@ -834,7 +848,7 @@ void MapCanvasWidget::paintOverlay(QPainter &p)
         p.setBrush(Qt::NoBrush);
         p.drawRoundedRect(box, 4, 4);
 
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < kIssueKindCount; ++i) {
             const double cy = box.top() + 5 + rowH * i + rowH / 2.0;
             p.setPen(QPen(markerColor(t, kinds[i]), 1.6));
             p.setBrush(markerColor(t, kinds[i]));

@@ -21,6 +21,7 @@
 #include "filelayer.h"
 #include "editmodel.h"
 #include "vectorlayers.h"
+#include "issuecounts.h"
 
 #include <QAbstractItemModel>
 #include <QObject>
@@ -168,6 +169,9 @@ public:
     QString topologySummaryText() const { return m_topologyText; }
     double topologyElapsedMs() const { return m_topologyElapsedMs; }
     qint64 topologyPeakMemoryBytes() const { return m_topologyPeakMemoryBytes; }
+    // 仪表盘原始问题计数：不计算质量评分或评价结论。
+    app::IssueSnapshot issueSnapshot() const;
+    app::IssueSnapshot issueBaseline() const;
 
 signals:
     void editingChanged();
@@ -233,6 +237,7 @@ private:
     void finishCleanThread();
     void setTaskPhase(const QString &phase);
     void updateTopologyText();
+    void captureIssueBaseline();
     void updateCleanText();
     void resetClean();
     void resetAttributes();

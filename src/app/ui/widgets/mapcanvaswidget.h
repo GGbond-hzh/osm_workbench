@@ -51,6 +51,9 @@ public:
         DanglingUnconfirmed, // 待确认的悬挂端点（黄）
         IsolatedNode,        // 孤立节点（蓝）
         DuplicateNode,       // 重复节点组（橙）
+        MissingRoadName,     // 道路名称缺失（紫）
+        RoadClassSuggestion, // 道路等级建议（青）
+        OnewayIssue,         // 单行标识待核实（黄）
     };
 
     // 一个待标注的问题点

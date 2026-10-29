@@ -307,13 +307,12 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              "分数完全可解释、可复算。"),
           tr("质量评分卡（总分 + 四维分值 + 扣分项明细）"),
           { QStringLiteral("src/core/qa"), QStringLiteral("osm::qa") }));
-    add(D(F(QStringLiteral("job2.quality.dashboard"), tr("数据质量可视化仪表盘"), g2, Plan, J2,
+    add(D(F(QStringLiteral("job2.quality.dashboard"), tr("数据质量可视化仪表盘"), g2, Impl, J2,
              {}, {}, 80),
-          tr("用图表集中展示质量评分与问题点分布"),
-          tr("新增一个仪表盘停靠面板，含四部分：①总分环形进度；②四维度雷达图；"
-             "③问题点地图标注——把各检测器输出的问题点按类型着色后叠加到中央画"
-             "布；④修复前后对比柱状图，数据取自清洗操作的前后快照差值。所有图表"
-             "均用 QPainter 直接绘制，不引入第三方图表库。"),
+          tr("集中展示问题点地图标注、原始问题分布和修复前后问题数量"),
+          tr("已实现仪表盘停靠面板：问题点按类型叠加到地图；问题分布按检测结果统计；"
+             "一键自动清洗前后按原始问题数量对比。总分环与四维雷达图保留为"
+             "“质量评价待接入”占位，不计算质量评分。所有图表均用 QPainter 绘制。"),
           tr("仪表盘面板 + 画布问题点图层 + 修复前后对比图"),
           { QStringLiteral("src/app/ui/docks"), QStringLiteral("src/core/qa") }));
 
