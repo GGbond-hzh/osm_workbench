@@ -118,6 +118,19 @@ target_include_directories(tst_attributes PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
 target_link_libraries(tst_attributes PRIVATE osm_core Qt6::Test Qt6::Widgets)
 add_test(NAME tst_attributes COMMAND tst_attributes -platform offscreen)
 
+qt_add_executable(tst_qualitydashboard
+    tst_qualitydashboard.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/widgets/qualitycharts.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/theme.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/thememanager.cpp
+)
+target_include_directories(tst_qualitydashboard PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_qualitydashboard PRIVATE osm_core Qt6::Test Qt6::Widgets)
+if(WIN32)
+    target_link_libraries(tst_qualitydashboard PRIVATE dwmapi)
+endif()
+add_test(NAME tst_qualitydashboard COMMAND tst_qualitydashboard -platform offscreen)
+
 qt_add_executable(tst_browser
     tst_browser.cpp
     ${CMAKE_SOURCE_DIR}/src/app/browser/browserdrag.cpp

@@ -34,6 +34,7 @@
 #include "ui/docks/layersdock.h"
 #include "ui/docks/overviewdock.h"
 #include "ui/docks/propertiesdock.h"
+#include "ui/docks/qualitydashboarddock.h"
 #include "ui/docks/roadmapdock.h"
 #include "ui/docks/tagdistributiondock.h"
 #include "ui/docks/topologydock.h"
@@ -91,7 +92,7 @@ QString databaseConnectionKey(const osm::project::DatabaseSource &source)
 }
 
 // 布局状态版本号：布局结构有破坏性变更时递增，可让旧设置自动失效
-constexpr int kLayoutStateVersion = 2;
+constexpr int kLayoutStateVersion = 3;
 // 超过该体积的文件在解析前弹确认框（10 MB）
 constexpr qint64 kLargeFileConfirmBytes = 10 * 1024 * 1024;
 // Browser 拖放的「文件较大」提示阈值（200 MiB）。仅用于 confirmBrowserFileDrop，
@@ -103,7 +104,7 @@ constexpr qint64 kBrowserDropLargeFileBytes = 200LL * 1024 * 1024;
 // 的那批开始取，同一文件每次取到的是同一批点）。孤立节点与重复节点排在悬挂边
 // 之后，若只给总上限，悬挂边一多就会把它们整类挤掉——图例上显示 0 而实际有
 // 三千多组，那才是真的误导。
-constexpr int kMarkerBudgetPerType = 2000;
+constexpr int kMarkerBudgetPerType = 1000;
 
 // 窗口最小尺寸。由各部分的最小宽度反推：
 //   左侧工具栏 ~88 + 图层面板 200 + 画布 260 + 右侧内容 340 + 导航约104 + 分隔条
@@ -438,6 +439,7 @@ void MainWindow::buildMenus()
                                     QStringLiteral("FeatureInfoDock"), QStringLiteral("EditorDock"),
                                     QStringLiteral("AttributeDock"),
                                     QStringLiteral("AllChecksDock"),
+                                    QStringLiteral("QualityDashboardDock"),
                                     QStringLiteral("TagDistributionDock"),
                                     QStringLiteral("TopologyDock"),
                                     QStringLiteral("PropertiesDock"), QStringLiteral("EventLogDock"),
@@ -589,6 +591,7 @@ void MainWindow::buildDocks()
     m_editorDock = new EditorDock(m_ctrl, m_canvas, this);
     m_attributeDock = new AttributeDock(this);
     m_allChecksDock = new AllChecksDock(m_ctrl, this);
+    m_qualityDashboardDock = new QualityDashboardDock(m_ctrl, this);
 
     // 右侧共享同一块内容区域，面板入口由纵向导航完整展示。
     // 拓扑检查排在标签分布之后：作业2 的截图主角是它，但不该在一启动就顶掉
@@ -607,6 +610,7 @@ void MainWindow::buildDocks()
     tabifyDockWidget(m_overviewDock, m_featureInfoDock);
     tabifyDockWidget(m_overviewDock, m_attributeDock);
     tabifyDockWidget(m_overviewDock, m_allChecksDock);
+    tabifyDockWidget(m_overviewDock, m_qualityDashboardDock);
     tabifyDockWidget(m_overviewDock, m_editorDock);
     m_editorDock->hide();
     m_overviewDock->raise();
@@ -620,6 +624,7 @@ void MainWindow::buildDocks()
                                static_cast<QDockWidget *>(m_editorDock),
                                static_cast<QDockWidget *>(m_attributeDock),
                                static_cast<QDockWidget *>(m_allChecksDock),
+                               static_cast<QDockWidget *>(m_qualityDashboardDock),
                                static_cast<QDockWidget *>(m_topologyDock),
                                static_cast<QDockWidget *>(m_propertiesDock),
                                static_cast<QDockWidget *>(m_eventDock),
@@ -639,6 +644,37 @@ void MainWindow::buildDocks()
     // 面板只负责展示与交互，动作（导出、定位）一律交给主窗口：文件对话框与
     // 事件日志都在这一层，面板重复实现一遍只会多出两份日志口径
     connect(m_allChecksDock, &AllChecksDock::runRequested, this, &MainWindow::actAllChecks);
+    connect(m_qualityDashboardDock, &QualityDashboardDock::cleanRequested,
+            this, &MainWindow::actAutoClean);
+    connect(m_qualityDashboardDock, &QualityDashboardDock::focusFirstIssueRequested, this, [this] {
+        if (const auto *topology = m_ctrl->topologyReport()) {
+            for (const auto &issue : topology->dangling) {
+                if (issue.confirmed) { onIssueActivated(issue.lon, issue.lat, tr("拓扑问题：路径 %1").arg(issue.id)); return; }
+            }
+            if (!topology->isolated.isEmpty()) {
+                const auto &issue = topology->isolated.first();
+                onIssueActivated(issue.lon, issue.lat, tr("孤立节点 %1").arg(issue.id)); return;
+            }
+            if (!topology->duplicates.isEmpty()) {
+                const auto &issue = topology->duplicates.first();
+                onIssueActivated(issue.lon, issue.lat, tr("重复节点组 %1").arg(issue.id)); return;
+            }
+            if (!topology->dangling.isEmpty()) {
+                const auto &issue = topology->dangling.first();
+                onIssueActivated(issue.lon, issue.lat, tr("待确认悬挂端点：路径 %1").arg(issue.id)); return;
+            }
+        }
+        if (const auto attributes = m_ctrl->attributeReport()) {
+            for (int type = 0; type < 3; ++type) {
+                for (const auto &issue : attributes->details[size_t(type)]) {
+                    if (issue.locationValid) {
+                        onIssueActivated(issue.lon, issue.lat, tr("属性问题：路径 %1").arg(issue.wayId)); return;
+                    }
+                }
+            }
+        }
+        addEvent(tr("当前检查明细没有可定位的问题点"), EventKind::Warning);
+    });
     connect(m_allChecksDock, &AllChecksDock::detailsRequested, this, [this](int check) {
         if (check < 3) actTopology(check == 0 ? QStringLiteral("dangling") : check == 1 ? QStringLiteral("isolated") : QStringLiteral("duplicate"));
         else actAttributes(check - 3);
@@ -764,6 +800,7 @@ void MainWindow::connectController()
         m_attributeDock->setReport(m_ctrl->attributeReport(), m_ctrl->filePath(), m_ctrl->attributesElapsedMs());
         m_attributeDock->showType(static_cast<osm::qa::AttributeType>(m_attributeRequestedType));
         m_attributeDock->show(); m_attributeDock->raise();
+        refreshTopologyView();
         const auto report = m_ctrl->attributeReport();
         if (report) addEvent(tr("属性分析完成：%1；名称问题 %2，等级建议 %3，单行待核实 %4。")
             .arg(m_ctrl->sourceFileName()).arg(report->counts[0]).arg(report->counts[1]).arg(report->counts[2]), EventKind::Success);
@@ -803,6 +840,12 @@ void MainWindow::registerHandlers()
         { QStringLiteral("edit.delete"), [this] { m_editorDock->deleteCurrentNode(); } },
         { QStringLiteral("job2.allchecks"), [this] { actAllChecks(); } },
         { QStringLiteral("job2.clean.auto"), [this] { actAutoClean(); } },
+        { QStringLiteral("job2.quality.dashboard"), [this] {
+            m_qualityDashboardDock->refresh();
+            m_qualityDashboardDock->show();
+            m_qualityDashboardDock->raise();
+            addEvent(tr("已打开数据质量可视化仪表盘"), EventKind::Info);
+        } },
         { QStringLiteral("job2.attr.roadname"), [this] { actAttributes(0); } },
         { QStringLiteral("job2.attr.roadclass"), [this] { actAttributes(1); } },
         { QStringLiteral("job2.attr.oneway"), [this] { actAttributes(2); } },
@@ -2177,41 +2220,48 @@ void MainWindow::refreshTopologyView()
 {
     m_topologyDock->clear();
     m_canvas->clearIssueMarkers();
-    const auto *report = m_ctrl->topologyReport();
-    if (!report)
-        return;
-    m_topologyDock->refresh();
+    const auto *topology = m_ctrl->topologyReport();
+    if (topology)
+        m_topologyDock->refresh();
     if (!m_ctrl->activeLayerVisible())
         return;
-    m_topologyDock->refresh();
 
-    // 画布标注：按类型各取一段（见 kMarkerBudgetPerType）。取的是各自的
-    // 前若干个——报告明细已按 id 升序，所以同一文件每次标的是同一批点。
     QVector<MapCanvasWidget::IssueMarker> markers;
-    const auto append = [&markers](const QVector<osm::qa::TopologyIssue> &issues,
-                                   MapCanvasWidget::IssueKind fixedKind) {
-        const int count = qMin(issues.size(), kMarkerBudgetPerType);
-        markers.reserve(markers.size() + count);
-        for (int i = 0; i < count; ++i) {
-            const osm::qa::TopologyIssue &issue = issues.at(i);
-            markers.append({ issue.lon, issue.lat,
-                             issue.type == osm::qa::IssueType::DanglingEdge
-                                 ? (issue.confirmed
-                                        ? MapCanvasWidget::IssueKind::DanglingConfirmed
-                                        : MapCanvasWidget::IssueKind::DanglingUnconfirmed)
-                                 : fixedKind });
-        }
-    };
-    append(report->dangling, MapCanvasWidget::IssueKind::DanglingConfirmed);
-    append(report->isolated, MapCanvasWidget::IssueKind::IsolatedNode);
-    append(report->duplicates, MapCanvasWidget::IssueKind::DuplicateNode);
+    if (topology) {
+        const auto append = [&markers](const QVector<osm::qa::TopologyIssue> &issues,
+                                       MapCanvasWidget::IssueKind fixedKind) {
+            const int count = qMin(int(issues.size()), kMarkerBudgetPerType);
+            for (int i = 0; i < count; ++i) {
+                const auto &issue = issues.at(i);
+                markers.append({ issue.lon, issue.lat,
+                                 issue.type == osm::qa::IssueType::DanglingEdge
+                                     ? (issue.confirmed ? MapCanvasWidget::IssueKind::DanglingConfirmed
+                                                        : MapCanvasWidget::IssueKind::DanglingUnconfirmed)
+                                     : fixedKind });
+            }
+        };
+        append(topology->dangling, MapCanvasWidget::IssueKind::DanglingConfirmed);
+        append(topology->isolated, MapCanvasWidget::IssueKind::IsolatedNode);
+        append(topology->duplicates, MapCanvasWidget::IssueKind::DuplicateNode);
+        if (!m_canvas->hasBounds() && topology->issuesBounds.valid)
+            m_canvas->setBounds(topology->issuesBounds);
+    }
 
-    // 源文件没带范围时（PBF 的老问题），用问题点自身的范围兜底，否则标注会
-    // 落在「已加载但无范围」的空态提示上，一个点都看不见
-    if (!m_canvas->hasBounds() && report->issuesBounds.valid)
-        m_canvas->setBounds(report->issuesBounds);
+    if (const auto attributes = m_ctrl->attributeReport()) {
+        const auto appendAttributes = [&markers](const QVector<osm::qa::AttributeIssue> &issues,
+                                                 MapCanvasWidget::IssueKind kind) {
+            int added = 0;
+            for (const auto &issue : issues) {
+                if (!issue.locationValid || added++ >= kMarkerBudgetPerType)
+                    continue;
+                markers.append({issue.lon, issue.lat, kind});
+            }
+        };
+        appendAttributes(attributes->details[0], MapCanvasWidget::IssueKind::MissingRoadName);
+        appendAttributes(attributes->details[1], MapCanvasWidget::IssueKind::RoadClassSuggestion);
+        appendAttributes(attributes->details[2], MapCanvasWidget::IssueKind::OnewayIssue);
+    }
     m_canvas->setIssueMarkers(markers);
-
 }
 
 void MainWindow::onTopologyFailed(const QString &message)
@@ -2574,6 +2624,7 @@ void MainWindow::updateActionStates()
     setEnabled("job2.allchecks", !busy && hasStats);
     // 清洗同样必须先有数据：它要在完整要素上改，没有解析过就点它只是搞错顺序
     setEnabled("job2.clean.auto", !busy && hasStats);
+    setEnabled("job2.quality.dashboard", !busy && hasStats);
     setEnabled("job2.attr.roadname", !busy && hasStats);
     setEnabled("job2.attr.roadclass", !busy && hasStats);
     setEnabled("job2.attr.oneway", !busy && hasStats);
@@ -2675,7 +2726,8 @@ void MainWindow::resetLayout()
     // 面板：先全部摘下来，再按默认位置重新安放
     const QList<QDockWidget *> docks = { m_browserDock, m_layersDock, m_overviewDock, m_tagsDock,
                                           m_topologyDock, m_propertiesDock, m_eventDock,
-                                          m_featureInfoDock, m_editorDock, m_attributeDock, m_allChecksDock, m_roadmapDock };
+                                          m_featureInfoDock, m_editorDock, m_attributeDock, m_allChecksDock,
+                                          m_qualityDashboardDock, m_roadmapDock };
     for (QDockWidget *dock : docks) {
         dock->setFloating(false);
         removeDockWidget(dock);
@@ -2694,6 +2746,7 @@ void MainWindow::resetLayout()
     tabifyDockWidget(m_overviewDock, m_attributeDock);
     tabifyDockWidget(m_overviewDock, m_allChecksDock);
     tabifyDockWidget(m_overviewDock, m_editorDock);
+    tabifyDockWidget(m_overviewDock, m_qualityDashboardDock);
     m_editorDock->hide();
     m_overviewDock->raise();
     m_roadmapDock->hide();

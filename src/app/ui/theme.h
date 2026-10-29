@@ -46,6 +46,8 @@ struct Theme {
     QColor greenSoft;
     QColor yellow;
     QColor red;
+    QColor purple;
+    QColor cyan;
 
     // 按模式构造色板
     static Theme forMode(ThemeMode mode);

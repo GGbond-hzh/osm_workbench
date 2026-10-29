@@ -88,6 +88,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/widgets/mapcanvaswidget.h
     ui/widgets/statcardwidget.cpp
     ui/widgets/statcardwidget.h
+    ui/widgets/qualitycharts.cpp
+    ui/widgets/qualitycharts.h
     ui/widgets/tagbardelegate.cpp
     ui/widgets/tagbardelegate.h
 
@@ -120,6 +122,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/docks/topologyissuemodel.h
     ui/docks/topologydock.cpp
     ui/docks/topologydock.h
+    ui/docks/qualitydashboarddock.cpp
+    ui/docks/qualitydashboarddock.h
 )
 
 target_link_libraries(osm_workbench PRIVATE osm_core Qt6::Widgets)

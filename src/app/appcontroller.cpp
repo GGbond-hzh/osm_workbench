@@ -227,6 +227,7 @@ void AppController::onTopologyFinished(std::shared_ptr<osm::qa::TopologyReport> 
     m_topologyElapsedMs = elapsedMs;
     m_topologyPeakMemoryBytes = peakMemoryBytes;
     updateTopologyText();
+    captureIssueBaseline();
 
     m_busy = false;
     emit busyChanged();
@@ -267,6 +268,7 @@ void AppController::runAutoClean()
         emit autoCleanFailed(tr("请先选中并解析一个文件图层，再执行自动清洗。"));
         return;
     }
+    captureIssueBaseline();
 
     setTaskPhase(tr("自动清洗准备"));
     m_busy = true;
@@ -593,6 +595,7 @@ void AppController::onParseFinished(std::shared_ptr<osm::OsmData> data,
     if (index >= 0) {
         auto &layer=m_fileLayers[index];layer.error.clear();
         layer.editedData.reset();layer.modified=false;layer.unsaved=false;
+        layer.issueBaseline = {};
     }
     m_busy = false;
     m_progress = 100;
@@ -666,6 +669,7 @@ void AppController::runAttributes()
             [this](std::shared_ptr<osm::qa::AttributeReport> report, double elapsed) {
         finishAttributesThread();
         m_attributeReport = std::move(report); m_attributesElapsedMs = elapsed;
+        captureIssueBaseline();
         saveActiveLayer(); m_busy = false; m_progress = 100;
         emit busyChanged(); emit progressChanged(); emit attributesFinished();
     });
@@ -737,6 +741,7 @@ void AppController::runAllChecks()
         if (!m_attributeReport) m_attributesElapsedMs = result->attributesMs;
         m_topologyReport = std::move(result->topology); m_attributeReport = std::move(result->attributes);
         m_allChecksElapsedMs = result->totalMs; updateTopologyText(); saveActiveLayer();
+        captureIssueBaseline();
         m_busy = false; m_progress = 100; emit busyChanged(); emit progressChanged(); emit allChecksFinished();
     });
     connect(worker, &AllChecksWorker::failed, this, [this](const QString &message) {

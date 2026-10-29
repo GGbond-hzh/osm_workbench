@@ -3,6 +3,7 @@
 #include "mapscene.h"
 #include "algo/qa/topologycheck.h"
 #include "algo/qa/attributecheck.h"
+#include "issuecounts.h"
 
 namespace app {
 // One file owns its geometry/statistics/report. OSM IDs are local to this file;
@@ -27,5 +28,6 @@ struct FileLayer {
     double allChecksElapsedMs = 0;
     double topologyElapsedMs = 0;
     qint64 topologyPeakMemoryBytes = -1;
+    IssueSnapshot issueBaseline; // 首次完整检查的原始问题计数，不包含质量评价
 };
 }

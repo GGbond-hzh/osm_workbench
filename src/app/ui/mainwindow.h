@@ -53,6 +53,7 @@ class LayersDock;
 class MapCanvasWidget;
 class OverviewDock;
 class PropertiesDock;
+class QualityDashboardDock;
 class RoadmapDock;
 class TagDistributionDock;
 class TopologyDock;
@@ -221,6 +222,7 @@ private:
     FeatureInfoDock *m_featureInfoDock = nullptr;
     AttributeDock *m_attributeDock = nullptr;
     AllChecksDock *m_allChecksDock = nullptr;
+    QualityDashboardDock *m_qualityDashboardDock = nullptr;
     int m_attributeRequestedType = 0;
     OverviewDock *m_overviewDock = nullptr;
     TagDistributionDock *m_tagsDock = nullptr;

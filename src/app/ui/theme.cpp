@@ -39,6 +39,8 @@ Theme Theme::forMode(ThemeMode mode)
     t.greenSoft = QColor(d ? "#223628" : "#e5f4e9");
     t.yellow = QColor(d ? "#f2c94c" : "#a77900");
     t.red = QColor(d ? "#ef6a64" : "#c63c36");
+    t.purple = QColor(d ? "#b48cff" : "#7048b6");
+    t.cyan = QColor(d ? "#4fd1c5" : "#087f78");
 
     return t;
 }
