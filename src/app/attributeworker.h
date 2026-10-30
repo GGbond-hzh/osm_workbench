@@ -25,4 +25,3 @@ private:
     QString m_path;
     std::atomic_bool m_cancel{false};
 };
-Q_DECLARE_METATYPE(std::shared_ptr<osm::qa::AttributeReport>)

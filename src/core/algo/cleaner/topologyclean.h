@@ -78,6 +78,10 @@ struct CleanReport {
     qint64 joinedToExistingNodes = 0;  // 其中「直接并到既有节点上」的数量（其余为插点）
     qint64 removedWays = 0;            // 因退化被删除的路径数
     qint64 touchedWays = 0;            // 引用表被改动的路径数（去重）
+    qint64 promotedMultilingualNames = 0;
+    qint64 normalizedOnewayTags = 0;
+    qint64 fixedRoundaboutOneway = 0;
+    qint64 fixedMotorwayOneway = 0;
 
     // ---- 按策略跳过（不是失败，是「有意不改」）----
     qint64 skippedUnconfirmed = 0;  // 待确认的悬挂边（合法尽头路），逐「边」计
@@ -98,7 +102,9 @@ struct CleanReport {
     bool ok() const { return error.isEmpty(); }
     qint64 totalRepairs() const
     {
-        return removedIsolatedNodes + mergedDuplicateNodes + snappedEndpoints + removedWays;
+        return removedIsolatedNodes + mergedDuplicateNodes + snappedEndpoints + removedWays
+               + promotedMultilingualNames + normalizedOnewayTags
+               + fixedRoundaboutOneway + fixedMotorwayOneway;
     }
     // 三类问题里被「有意放过」的总条数，供界面提示「还有多少没动」
     qint64 totalSkipped() const

@@ -148,6 +148,8 @@ public:
     Q_INVOKABLE void runTopology();
     Q_INVOKABLE void runAttributes();
     Q_INVOKABLE void runAllChecks();
+    // 仪表盘的“重新检查并刷新”必须绕过报告缓存，对当前工作区数据重新执行六项检查。
+    Q_INVOKABLE void recheckAllChecks();
     // ---- 一键自动清洗（作业2 第二条）----
     // 起后台任务：检查 → 清洗 → 复检，成功后把清洗结果写进当前图层的工作区
     // 数据（layer.editedData），与原文件互不影响；导出左侧勾选文件即可保存
@@ -224,6 +226,7 @@ private slots:
     void onCleanFinished(std::shared_ptr<osm::OsmData> data,
                          std::shared_ptr<const app::MapScene> scene,
                          std::shared_ptr<osm::qa::TopologyReport> remaining,
+                         std::shared_ptr<osm::qa::AttributeReport> remainingAttributes,
                          std::shared_ptr<osm::cleaner::CleanReport> report, double recheckMs,
                          double elapsedMs, qint64 peakMemoryBytes);
     void onCleanFailed(const QString &message);

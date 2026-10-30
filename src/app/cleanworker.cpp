@@ -16,6 +16,7 @@
 #include "cleanworker.h"
 
 #include "data/osm/osmdata.h"
+#include "algo/cleaner/attributeclean.h"
 #include "io/datacache.h"
 
 #include <QElapsedTimer>
@@ -38,8 +39,10 @@ constexpr int kIssueLimit = 200000;
 // 各阶段在总进度里的区间
 constexpr int kParseEnd = 40;
 constexpr int kCheckEnd = 55;
-constexpr int kCleanEnd = 80;
-constexpr int kRecheckEnd = 88;
+constexpr int kCleanEnd = 72;
+constexpr int kAttributeCheckEnd = 78;
+constexpr int kAttributeCleanEnd = 84;
+constexpr int kRecheckEnd = 94;
 
 qint64 currentWorkingSetBytes()
 {
@@ -157,21 +160,56 @@ void CleanWorker::run()
             return;
         }
 
-        // ---- 阶段 4：复检（证明清洗确实生效，同时给界面一份「剩余问题」）----
+        // ---- 阶段 4：道路属性检查与安全清洗 ----
+        emit phaseChanged(tr("检测道路名称与单行标识"));
+        osm::qa::AttributeOptions attributeOptions;
+        attributeOptions.maxDetailsPerType = kIssueLimit;
+        auto beforeAttributes = std::make_shared<osm::qa::AttributeReport>(
+            osm::qa::checkAttributes(*cleaned.data, attributeOptions,
+                [&](double p) { progress(scaled(p, kCleanEnd, kAttributeCheckEnd - kCleanEnd)); },
+                &m_cancel));
+        if (!beforeAttributes->ok() || m_cancel.load()) {
+            fail(beforeAttributes->error);
+            return;
+        }
+        emit phaseChanged(tr("补全多语言主名称并修正单行标签"));
+        const auto attributeStats = osm::cleaner::cleanAttributesInPlace(
+            *cleaned.data, *beforeAttributes, {},
+            [&](double p) { progress(scaled(p, kAttributeCheckEnd, kAttributeCleanEnd - kAttributeCheckEnd)); },
+            &m_cancel);
+        beforeAttributes.reset();
+        if (!attributeStats.ok() || m_cancel.load()) {
+            fail(attributeStats.error);
+            return;
+        }
+        cleaned.report.promotedMultilingualNames = attributeStats.promotedMultilingualNames;
+        cleaned.report.normalizedOnewayTags = attributeStats.normalizedOnewayTags;
+        cleaned.report.fixedRoundaboutOneway = attributeStats.roundaboutOnewayFixed;
+        cleaned.report.fixedMotorwayOneway = attributeStats.motorwayOnewayFixed;
+
+        // ---- 阶段 5：拓扑与道路属性一起复检，形成完整的当前快照 ----
         emit phaseChanged(tr("复检清洗结果"));
         QElapsedTimer recheckTimer;
         recheckTimer.start();
         auto remaining = std::make_shared<osm::qa::TopologyReport>(
             osm::qa::checkTopology(*cleaned.data, m_checkOptions,
-                                   [&](double p) { progress(scaled(p, kCleanEnd, kRecheckEnd - kCleanEnd)); },
+                                   [&](double p) { progress(scaled(p, kAttributeCleanEnd, 6)); },
                                    &m_cancel));
         const double recheckMs = recheckTimer.elapsed();
         if (!remaining->ok() || m_cancel.load()) {
             fail(remaining->error);
             return;
         }
+        auto remainingAttributes = std::make_shared<osm::qa::AttributeReport>(
+            osm::qa::checkAttributes(*cleaned.data, attributeOptions,
+                [&](double p) { progress(scaled(p, 90, kRecheckEnd - 90)); },
+                &m_cancel));
+        if (!remainingAttributes->ok() || m_cancel.load()) {
+            fail(remainingAttributes->error);
+            return;
+        }
 
-        // ---- 阶段 5：地图场景 ----
+        // ---- 阶段 6：地图场景 ----
         emit phaseChanged(tr("更新地图"));
         auto scene = app::buildMapScene(*cleaned.data, &m_cancel,
                                        [&](double p) { progress(scaled(p, kRecheckEnd, 100 - kRecheckEnd)); });
@@ -184,6 +222,7 @@ void CleanWorker::run()
         const qint64 net = baseline >= 0 && peak >= 0 ? qMax<qint64>(0, peak - baseline) : -1;
         progress(100);
         emit finished(std::move(cleaned.data), std::move(scene), std::move(remaining),
+                      std::move(remainingAttributes),
                       std::make_shared<osm::cleaner::CleanReport>(cleaned.report), recheckMs,
                       timer.elapsed(), net);
     } catch (const std::exception &e) {
