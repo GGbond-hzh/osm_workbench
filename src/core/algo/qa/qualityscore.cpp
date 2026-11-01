@@ -1,4 +1,5 @@
 #include "qualityscore.h"
+#include "qualityevidence.h"
 #include <QHash>
 #include <QStringList>
 #include <algorithm>
@@ -58,7 +59,9 @@ bool comparableQualityReports(const QualityReport &a, const QualityReport &b)
 {
     return a.ok() && b.ok() && a.profile == b.profile && a.requiredTagGroups == b.requiredTagGroups
         && a.weights == b.weights && a.freshnessHalfLifeDays == b.freshnessHalfLifeDays
-        && a.recentDays == b.recentDays && a.staleDays == b.staleDays && a.evaluatedAt == b.evaluatedAt;
+        && a.recentDays == b.recentDays && a.staleDays == b.staleDays && a.evaluatedAt == b.evaluatedAt
+        && a.evidenceFile == b.evidenceFile
+        && a.externalEvidence.value("fingerprint") == b.externalEvidence.value("fingerprint");
 }
 bool comparableQualityTotals(const QualityReport &a, const QualityReport &b)
 {
@@ -84,9 +87,10 @@ QualityReport scoreQuality(const OsmData &data, const TopologyReport &topology,
     out.profile = options.profile;
     out.requiredTagGroups = options.requiredTagGroups;
     out.recentDays = options.recentDays; out.staleDays = options.staleDays;
-    out.evidenceNotes = {QStringLiteral("准确性为规则检查，未使用外部参考数据，真实位置与属性准确性未核验。"),
+    out.evidenceFile = options.evidenceFile;
+    out.evidenceNotes = {QStringLiteral("四维总分中的准确性为规则检查；外部道路参照比较独立展示，真实位置与属性真实性未全面核验。"),
         QStringLiteral("完整性覆盖文件内部引用和选定属性；现实地物遗漏率未评估。"),
-        QStringLiteral("OSM 修改时间不等同于实地核验时间；裁剪边界缺失引用尚未单独识别。"),
+        QStringLiteral("OSM 修改时间不等同于实地核验时间；缺失引用的边界归因需要额外提供提取证据。"),
         QStringLiteral("业务属性方案不裁剪输入；准确性、一致性与时效性仍评价全部输入要素。")};
     const QString names[] = {QStringLiteral("完整性"), QStringLiteral("准确性"),
                              QStringLiteral("一致性"), QStringLiteral("时效性")};
@@ -263,6 +267,12 @@ QualityReport scoreQuality(const OsmData &data, const TopologyReport &topology,
     if (usedWeight > 0) for (int i = 0; i < 4; ++i) if (out.dimensions[i].available)
         out.total += out.dimensions[i].score * (options.weights[i] / usedWeight);
     out.total = std::clamp(out.total, 0.0, 100.0);
+    if (!options.evidenceFile.isEmpty()) {
+        QString evidenceError;
+        out.externalEvidence = evaluateQualityEvidence(data, options.evidenceFile, cancel, &evidenceError);
+        if (!evidenceError.isEmpty()) return fail(evidenceError);
+        out.evidenceNotes.append(QStringLiteral("外部参照为独立的局部补充评价，不改变整份文件的规则总分；来源独立性和快照时间为用户声明。"));
+    }
     if (cancelled()) return fail(QStringLiteral("质量评分已取消"));
     if (progress) progress(1);
     return out;

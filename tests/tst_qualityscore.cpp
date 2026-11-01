@@ -170,7 +170,7 @@ private slots:
         const auto jsonPath = dir.filePath(QStringLiteral("report.json"));
         QVERIFY(osm::qa::saveQualityReport(jsonPath, current, QStringLiteral("sample.osm"), baseline, &error));
         QVERIFY(error.isEmpty()); QFile saved(jsonPath); QVERIFY(saved.open(QIODevice::ReadOnly));
-        QCOMPARE(QJsonDocument::fromJson(saved.readAll()).object().value("rulesVersion").toString(), QStringLiteral("osm-quality-3"));
+        QCOMPARE(QJsonDocument::fromJson(saved.readAll()).object().value("rulesVersion").toString(), QStringLiteral("osm-quality-4"));
         saved.close();
         QVERIFY(osm::qa::saveQualityReport(dir.filePath("report.html"), current, {}, baseline, &error));
         QVERIFY(!osm::qa::saveQualityReport(jsonPath, current, jsonPath, {}, &error));

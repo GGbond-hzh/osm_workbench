@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="synthetic-quality-evidence-example">
+  <node id="1" lat="30" lon="114" timestamp="2026-10-31T00:00:00Z"/>
+  <node id="2" lat="30" lon="114.002" timestamp="2026-10-31T00:00:00Z"/>
+  <way id="10"><nd ref="1"/><nd ref="2"/><tag k="highway" v="residential"/><tag k="name" v="合成道路"/></way>
+  <way id="11"><nd ref="2"/><nd ref="3"/><tag k="highway" v="residential"/></way>
+  <relation id="100"><member type="node" ref="3" role=""/><member type="node" ref="4" role=""/><member type="way" ref="12" role=""/><member type="relation" ref="20" role=""/></relation>
+</osm>

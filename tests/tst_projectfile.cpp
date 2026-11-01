@@ -114,6 +114,7 @@ void TestProjectFile::qualityOptionsRoundTrip()
         layer.qualityOptions.weights = {{.1, .2, .3, .4}};
         layer.qualityOptions.freshnessHalfLifeDays = 730;
         layer.qualityOptions.recentDays = 90; layer.qualityOptions.staleDays = 1800;
+        layer.qualityOptions.evidenceFile = temp.filePath(QStringLiteral("references/evidence.json"));
         if (i == 1) layer.qualityOptions.requiredTagGroups = {"name|ref", "maxspeed"};
         project.layers.append(layer);
     }
@@ -132,10 +133,16 @@ void TestProjectFile::qualityOptionsRoundTrip()
         QVERIFY(actual.weights == expected.weights);
         QCOMPARE(actual.freshnessHalfLifeDays, 730.0);
         QCOMPARE(actual.recentDays, 90.0); QCOMPARE(actual.staleDays, 1800.0);
+        QCOMPARE(actual.evidenceFile, expected.evidenceFile);
     }
     QFile file(path); QVERIFY(file.open(QIODevice::ReadOnly));
     const auto bytes = file.readAll();
     QVERIFY(bytes.contains("qualityScoring"));
+    QVERIFY(bytes.contains("references/evidence.json"));
+    const auto savedLayer=QJsonDocument::fromJson(bytes).object().value("workspace").toObject()
+        .value("layers").toArray().first().toObject();
+    QCOMPARE(savedLayer.value("qualityScoring").toObject().value("evidenceFile").toString(),
+        QStringLiteral("references/evidence.json"));
     QVERIFY(!bytes.contains("evaluatedAt")); QVERIFY(!bytes.contains("baseline"));
     QVERIFY(!bytes.contains("timestampCount")); // Only parameters, never cached evidence.
 }

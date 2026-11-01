@@ -1,4 +1,5 @@
 #include "qualityreport.h"
+#include "qualityevidence.h"
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -6,7 +7,7 @@
 
 namespace osm::qa {
 namespace {
-constexpr auto rules = "osm-quality-3";
+constexpr auto rules = "osm-quality-4";
 QString caveat()
 {
     return QStringLiteral("准确性为坐标、节点序列和已知坐标线段的规则符合率，未与实测真值比对。"
@@ -32,6 +33,7 @@ QJsonObject snapshot(const QualityReport &report)
         {"profileElementCount", report.profileElementCount}, {"evaluationScope", "all-input-elements"},
         {"accuracyEvidence", QJsonObject{{"kind", "rule-conformance"}, {"referenceVerified", false}}},
         {"evidenceNotes", QJsonArray::fromStringList(report.evidenceNotes)},
+        {"externalEvidence", report.externalEvidence},
         {"availableWeightPercent", report.availableWeightPercent()},
         {"ageDistribution", QJsonObject{{"recentDays", report.recentDays}, {"staleDays", report.staleDays},
             {"recent", report.ageBuckets[0]}, {"intermediate", report.ageBuckets[1]},
@@ -87,6 +89,8 @@ QString qualityReportHtml(const QualityReport &report, const QString &source, co
     if (baseline.ok() && !comparableQualityTotals(report, baseline))
         html += QStringLiteral("<p>首次与当前评分的参数、评价时点或覆盖范围不支持直接比较总分。</p>");
     for (const auto &note : report.evidenceNotes) html += QStringLiteral("<p>%1</p>").arg(note.toHtmlEscaped());
+    html += QStringLiteral("<h2>外部参照与提取证据</h2><p>%1</p>")
+        .arg(qualityEvidenceSummary(report.externalEvidence).toHtmlEscaped().replace(QLatin1Char('\n'),QStringLiteral("<br/>")));
     html += QStringLiteral("<table><tr><th>子指标</th><th>检查数</th><th>未通过数</th><th>得分</th></tr>");
     for (const auto &dimension : report.dimensions) for (const auto &metric : dimension.metrics)
         html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td></tr>")
@@ -105,6 +109,19 @@ bool saveQualityReport(const QString &path, const QualityReport &report, const Q
     if (!source.isEmpty() && (target.absoluteFilePath() == input.absoluteFilePath()
         || (target.exists() && input.exists() && target.canonicalFilePath() == input.canonicalFilePath())))
         return fail(QStringLiteral("报告不能覆盖源数据文件"));
+    for (const auto &evidence : {report.externalEvidence, baseline.externalEvidence}) {
+        const auto roads=evidence.value("roadComparison").toObject();
+        const auto extraction=evidence.value("extraction").toObject();
+        const QStringList paths{evidence.value("manifestPath").toString(),roads.value("referenceFilePath").toString(),
+            extraction.value("boundaryPath").toString(),extraction.value("upstreamPath").toString()};
+        for (const auto &evidencePath : paths) {
+            if (evidencePath.isEmpty()) continue;
+            const QFileInfo file(evidencePath);
+            if (target.absoluteFilePath()==file.absoluteFilePath()
+                || (target.exists() && file.exists() && target.canonicalFilePath()==file.canonicalFilePath()))
+                return fail(QStringLiteral("报告不能覆盖外部评价证据文件"));
+        }
+    }
     const auto suffix = target.suffix().toLower();
     if (suffix != QLatin1String("json") && suffix != QLatin1String("html") && suffix != QLatin1String("htm"))
         return fail(QStringLiteral("报告格式须为 .json 或 .html"));

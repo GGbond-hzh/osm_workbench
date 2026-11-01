@@ -116,7 +116,8 @@ bool AppController::setLayerQualityOptions(const QString &id, const osm::qa::Qua
     const auto &old = layer.qualityOptions;
     if (normalized.profile == old.profile && normalized.requiredTagGroups == old.requiredTagGroups
         && normalized.weights == old.weights && normalized.freshnessHalfLifeDays == old.freshnessHalfLifeDays
-        && normalized.recentDays == old.recentDays && normalized.staleDays == old.staleDays) return true;
+        && normalized.recentDays == old.recentDays && normalized.staleDays == old.staleDays
+        && normalized.evidenceFile == old.evidenceFile) return true;
     layer.qualityOptions = normalized;
     // A different scoring configuration establishes a new baseline, even with cached checks.
     layer.quality = {}; layer.qualityBaseline = {};

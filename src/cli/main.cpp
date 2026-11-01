@@ -21,6 +21,7 @@
 #include "algo/qa/topologycheck.h"
 #include "algo/qa/qualityscore.h"
 #include "algo/qa/qualityreport.h"
+#include "algo/qa/qualityevidence.h"
 #include "algo/cleaner/topologyclean.h"
 #include "algo/stats/osmstats.h"
 
@@ -239,6 +240,9 @@ int main(int argc, char *argv[])
     const QCommandLineOption qualityAgeBinsOpt(QStringLiteral("quality-age-bins"),
         QStringLiteral("时间分布的近期、中间期上限天数，如 365,1095"), QStringLiteral("days"));
     parser.addOptions({qualityProfileOpt, qualityRequiredOpt, qualityWeightsOpt, qualityHalfLifeOpt, qualityAgeBinsOpt});
+    const QCommandLineOption evidenceOpt(QStringLiteral("quality-evidence"),
+        QStringLiteral("离线参照与提取证据清单 JSON（不改变全量规则总分）"), QStringLiteral("file"));
+    parser.addOption(evidenceOpt);
     parser.process(app);
 
     const QStringList args = parser.positionalArguments();
@@ -252,6 +256,7 @@ int main(int argc, char *argv[])
     const int profileIndex = profiles.indexOf(parser.value(qualityProfileOpt).toLower());
     if (profileIndex < 0) { QTextStream(stderr) << "未知评分方案\n"; return 2; }
     auto qualityOptions = osm::qa::qualityPreset(static_cast<osm::qa::QualityProfile>(profileIndex));
+    if (parser.isSet(evidenceOpt)) qualityOptions.evidenceFile = QFileInfo(parser.value(evidenceOpt)).absoluteFilePath();
     if (parser.isSet(qualityRequiredOpt)) qualityOptions.requiredTagGroups = parser.value(qualityRequiredOpt).trimmed().isEmpty()
         ? QStringList{} : parser.value(qualityRequiredOpt).split(QLatin1Char(';'));
     const auto parseNumbers = [&](const QCommandLineOption &option, int count, double *values) {
@@ -271,7 +276,8 @@ int main(int argc, char *argv[])
     const auto qualityError = osm::qa::validateQualityOptions(qualityOptions);
     if (!qualityError.isEmpty()) { QTextStream(stderr) << qualityError << '\n'; return 2; }
     const bool wantsQuality = parser.isSet(qualityOpt) || parser.isSet(qualityReportOpt) || parser.isSet(qualityProfileOpt)
-        || parser.isSet(qualityRequiredOpt) || parser.isSet(qualityWeightsOpt) || parser.isSet(qualityHalfLifeOpt) || parser.isSet(qualityAgeBinsOpt);
+        || parser.isSet(qualityRequiredOpt) || parser.isSet(qualityWeightsOpt) || parser.isSet(qualityHalfLifeOpt) || parser.isSet(qualityAgeBinsOpt)
+        || parser.isSet(evidenceOpt);
     QFile in(inputPath);
     if (!in.open(QIODevice::ReadOnly)) {
         QTextStream(stderr) << "无法打开输入文件: " << inputPath << '\n';
@@ -434,6 +440,7 @@ int main(int argc, char *argv[])
         out << "时间分布 (≤" << quality.recentDays << " / ≤" << quality.staleDays << " 天 / 陈旧 / 未来 / 未知): ";
         for (qint64 count : quality.ageBuckets) out << count << ' ';
         out << '\n' << quality.evidenceNotes.join(QLatin1Char('\n')) << '\n';
+        out << osm::qa::qualityEvidenceSummary(quality.externalEvidence) << '\n';
         if (parser.isSet(qualityReportOpt)) {
             if (!osm::qa::saveQualityReport(parser.value(qualityReportOpt), quality, inputPath, {}, &error)) {
                 QTextStream(stderr) << "评分报告导出失败: " << error << '\n'; return 1;

@@ -66,6 +66,7 @@ QString Geometry::asGeoJson() const { return QString(); }
 // ---- 状态 ----
 
 bool Geometry::isEmpty() const { return true; }   // null 视为 empty（与真实实现一致）
+bool Geometry::isValid() const { return false; }
 WkbType Geometry::wkbType() const { return WkbType::Unknown; }
 QRectF Geometry::boundingBox() const { return QRectF(); }
 

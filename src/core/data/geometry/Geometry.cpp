@@ -234,6 +234,11 @@ QRectF Geometry::boundingBox() const
 
 // ---- 拓扑谓词 ----
 
+bool Geometry::isValid() const
+{
+    return mGeom && GEOSisValid_r(ctx(), mGeom) == 1;
+}
+
 bool Geometry::intersects(const Geometry &other) const
 {
     if (!mGeom || !other.mGeom)

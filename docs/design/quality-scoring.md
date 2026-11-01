@@ -2,7 +2,7 @@
 
 本模块基于现有 OSM 数据、拓扑检查与道路属性检查计算 0–100 分。入口是 `osm::qa::scoreQuality`，GUI 后台检查和 CLI `--quality` 共用实现。评分不修改源数据。
 
-当前交付覆盖文件内部规则评分。真实位置/属性准确性、现实地物遗漏及裁剪原因分类仍属后续增强，具体方法、数据覆盖核实和实施条件见 [参考评价调研](quality-reference-evaluation-research.md)。
+当前交付包含文件内部规则评分和可选的[离线道路参照与提取证据](quality-evidence.md)。后者提供局部道路覆盖、匹配位置偏差和保守的边界归因，独立展示，不改变四维规则总分。湖北实际参照和提取来源仍需核实；具体研究方法与数据覆盖条件见 [参考评价调研](quality-reference-evaluation-research.md)。
 
 ## 使用
 
@@ -17,7 +17,7 @@ osm_cli.exe data/sample/topology_sample.osm --quality-report build/quality-repor
 
 第二条命令评估清洗后的工作数据。CLI 每次运行使用当前 UTC 时点。GUI 同一图层的首次评分和后续评分使用同一个 UTC 时点，避免时间流逝影响前后比较；重新解析文件会清除基线并建立新的评价时点。不同文件各自保存评分与基线。
 
-仪表盘的“导出评分报告…”可保存自包含 HTML（浏览器查看或打印）或 JSON。报告包含来源、评价时点、权重、半衰期、四维及总分、子指标检查数与失败数、时间覆盖和局限性；GUI 还导出首次评分。当前 JSON 使用 `schemaVersion: 2`、`rulesVersion: osm-quality-3`，N/A 写为 null。新增字段包括业务属性方案、必需属性组、适用对象数、时间分布、可评估权重覆盖、准确性证据类型和基线参数是否可比。报告原子写入，失败时保留已有报告，并禁止覆盖源数据。CLI `--quality-report` 可单独使用；与 `--clean` 同用时报告清洗后的工作数据。
+仪表盘的“导出评分报告…”可保存自包含 HTML（浏览器查看或打印）或 JSON。报告包含来源、评价时点、权重、半衰期、四维及总分、子指标检查数与失败数、时间覆盖和局限性；GUI 还导出首次评分。当前 JSON 使用 `schemaVersion: 2`、`rulesVersion: osm-quality-4`，N/A 写为 null，新增 `externalEvidence` 保存离线评价。外部证据文件变化时不直接比较旧基线。报告原子写入，失败时保留已有报告，并禁止覆盖源数据。CLI `--quality-report` 可单独使用；与 `--clean` 同用时报告清洗后的工作数据。
 
 ## 业务属性方案与参数
 
@@ -46,7 +46,7 @@ osm_cli.exe data/sample/topology_sample.osm --quality-profile roads --quality-re
 
 时间分为近期（年龄 ≤ recentDays）、中间期（recentDays < 年龄 ≤ staleDays）、陈旧、未来、未知五类，合计等于全量输入要素数。默认分段为 365 / 1095 天，可配置；分段用于展示，不替代指数衰减评分，也不是依据实际样本校准后的通用阈值。
 
-可评估权重覆盖 = `100 × 可用维度权重之和 / 全部维度权重之和`，不是统计置信度或真实准确率。它与时间覆盖数、业务模板适用对象数分别展示。JSON 的 `accuracyEvidence.referenceVerified` 固定为 false；证据说明明确列出实地准确性、现实地物遗漏率、裁剪边界识别尚未评估，避免用高规则分数代替未进行的核验。
+可评估权重覆盖 = `100 × 可用维度权重之和 / 全部维度权重之和`，不是统计置信度或真实准确率。它与时间覆盖数、业务模板适用对象数分别展示。JSON 的 `accuracyEvidence.referenceVerified` 固定为 false，表示四维总分未改为真实准确率。可选的外部道路比较与边界核对另列于 `externalEvidence`；未配置部分显示未评估，不能用高规则分数代替外部核验。
 
 这轮改进借鉴了 [HeiGIT 属性完整性](https://heigit.org/ohsome-quality-api-enhancements-for-the-attribute-completeness-indicator/) 的按主题、多属性组合思路，以及 [政府数据质量框架](https://www.gov.uk/government/publications/the-government-data-quality-framework/the-government-data-quality-framework) 对有效性与现实准确性的区分。权重、模板必需字段、半衰期及时间分段均为本项目可配置约定，未宣称符合某个标准规定的固定评分公式。
 

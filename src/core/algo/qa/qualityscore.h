@@ -4,6 +4,7 @@
 #include "topologycheck.h"
 #include <QDateTime>
 #include <QStringList>
+#include <QJsonObject>
 #include <array>
 
 namespace osm::qa {
@@ -32,6 +33,7 @@ struct QualityOptions {
     // Each group is required; keys within a group are alternatives (name|ref).
     QStringList requiredTagGroups;
     double recentDays = 365, staleDays = 1095;
+    QString evidenceFile;
 };
 QualityOptions qualityPreset(QualityProfile profile);
 QString qualityProfileName(QualityProfile profile);
@@ -53,6 +55,8 @@ struct QualityReport {
     std::array<qint64, 5> ageBuckets{};
     qint64 profileElementCount = 0;
     QStringList evidenceNotes;
+    QString evidenceFile;
+    QJsonObject externalEvidence;
     QString error;
     bool ok() const { return error.isEmpty() && availableDimensions > 0; }
     bool provisional() const { return availableDimensions < 4 || timestampCount < elementCount

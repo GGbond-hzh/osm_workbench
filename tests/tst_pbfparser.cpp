@@ -36,6 +36,20 @@ QByteArray fixture(bool compressed, bool malformed = false, bool metadata = fals
 class TstPbfParser : public QObject {
     Q_OBJECT
 private slots:
+    void selectiveRetention() {
+        auto file=fixture(true,true); // Malformed input must still fail even when filtering.
+        QBuffer invalid(&file); invalid.open(QIODevice::ReadOnly);
+        osm::OsmData data; QString error;
+        data.retainElement=[](osm::RelationMember::Type type,qint64 id) {
+            return type==osm::RelationMember::Type::Node && id==95;
+        };
+        auto parser=osm::OsmParser::createForPath("source.pbf");
+        QVERIFY(!parser->parse(invalid,data,&error));
+        file=fixture(true,false,true); QBuffer valid(&file); valid.open(QIODevice::ReadOnly);
+        QVERIFY2(parser->parse(valid,data,&error),qPrintable(error));
+        QCOMPARE(data.nodes.size(),1); QVERIFY(data.nodes.contains(95));
+        QVERIFY(data.ways.isEmpty()); QVERIFY(data.relations.isEmpty());
+    }
     void denseAndReferences_data() { QTest::addColumn<bool>("compressed"); QTest::newRow("raw") << false; QTest::newRow("zlib") << true; }
     void denseAndReferences() {
         QFETCH(bool, compressed);

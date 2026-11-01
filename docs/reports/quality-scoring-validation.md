@@ -106,3 +106,21 @@ Release 全量构建成功。上一轮报告增强版 CTest 结果：**35/35 个
 最终 Release 构建成功，CTest **36/36 个测试目标通过，0 失败，总耗时 22.31 秒**。既有 PostgreSQL 外部连接用例仍按前述环境条件跳过。日志：`build/quality-build-persistence.log`、`build/quality-ctest-persistence.log`；主窗口截图：`build/quality-workflow/quality-project-workflow.png`。截图经检查，评分环、缺轴雷达、前后评分表和参数/导出按钮显示正常。本轮是 GUI 交互自动验收，未声明人工逐项点击原生桌面控件。
 
 便携包生成到 `D:/Codex/Downloads/osm-quality-scoring-delivery-20261101`，使用 CMake install 部署 GUI、CLI 和 Qt，补齐 GEOS/MSVC 运行库并附带样例。在仅含应用目录和 Windows 系统目录的 PATH 下，CLI 成功完成 20 要素样例的道路方案评分及 JSON 导出；原生 Windows GUI 启动进入消息循环。部署日志：`build/quality-package.log`；CLI 日志：`build/quality-portable-smoke.log`。包不依赖本机 Qt/QGIS 开发环境启动评分功能；外部 PostgreSQL 和 SpatiaLite 扩展尚未纳入该便携包的验收。
+
+## 离线参照与提取证据验收（2026-11-01）
+
+新增 `offline-evidence-1` 可选模块，规则版本升为 `osm-quality-4`，JSON schema 仍为 2。通过清单接入道路 GeoJSON 参考和提取边界/上游 OSM；GUI、CLI、报告与工程清单路径共用实现。四维规则总分保持原含义，外部比较独立展示。完整算法、字段、近似误差、资源限制及声明边界见 [离线评价说明](../design/quality-evidence.md)。
+
+本轮最终 Windows x64 / Qt 6.10.1 / MSVC Release 构建通过，CTest **37/37 个测试目标通过，0 失败，21.67 秒**。日志 `build/quality-build-evidence-final.log`、`build/quality-ctest-evidence-final.log`。首次在沙箱执行时有 5 个既有数据库目标因无法打开临时数据库失败；在完整本机环境重新执行全部目标后通过。外部 PostgreSQL 实例用例仍按既有条件跳过，不表示连接到实际服务器完成验收。
+
+- 道路算法覆盖同线、反向、5 米偏移、超容差、垂直交叉、半长度加端点容差、缺失节点不补线、无输入道路、无参考分母。核对比例、匹配距离与 null 语义；检查非法来源/时间/CRS/坐标/参数、取消和采样超限。
+- 提取证据覆盖同快照 simple、未知/complete_ways 策略、不同快照、边界上的点、孔洞、无效自交边界。原始 5 次缺失引用保留；只有声明规则支持的边界外节点引用可解释，路径/关系不做空间猜测。
+- 验证 XML/OSMX 选择性上游保留，以及 PBF 普通/Dense 节点读取时的选择性保留；过滤不能绕过损坏 PBF 的格式错误。
+- 共用评分集成验证：配置参考前后四维总分相同，JSON/HTML 包含外部结果且来源文本正确转义，指纹变化使旧基线不可直接比较，错误清单使评分失败，既有报告不被失败请求覆盖。导出不能覆盖输入数据或外部证据清单/参考文件。
+- 主窗口 Qt offscreen 自动流程增加清单路径选择、保存、缓存/新窗口重开恢复、重新评分、确认清洗及导出含外部结果的 JSON；原始 OSM 不变。截图 `build/quality-evidence-workflow/quality-project-workflow.png`，界面顶端另标识道路参照与提取证据的配置/评价状态。
+
+实际 CLI 执行仓库**人工合成**样例，两个道路覆盖率各 100%、平均匹配偏差约 0 米（浮点数 2.93e-15 米）；原始缺失 5 次、边界外 2 次、声明 simple 可解释 2 次、未知 3 次，上游找到 4 个唯一目标对象。JSON/HTML 实际导出到 `build/evidence-report.json` / `.html`，执行日志 `build/quality-evidence-demo.log`。这不是湖北实测成绩；未取得并核验真实湖北外部道路参考、原始提取边界和同一时点上游前，不宣称已解决全部现实准确性和遗漏的不确定性。
+
+本节对应当前源码/本机构建结果；前节较早的便携包不自动包含本轮增强。真实数据、用户工程与本机产物不进入 Git 提交。
+
+当前构建再次实际运行湖北 PBF 道路方案：9,614,452 个要素、274,755 个业务适用道路、全量时间覆盖，17.42 秒；五类计数合计与要素总数一致。未配置外部清单时正确保持外部未评估。日志/报告 `build/quality-hubei-evidence-regression.log` / `.json`。新 GUI 另经原生 Windows 隐藏窗口启动，WaitForInputIdle 成功进入消息循环，随后关闭本次测试进程；不将启动冒烟测试等同于人工逐项界面验收。

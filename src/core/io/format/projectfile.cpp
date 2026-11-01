@@ -63,7 +63,7 @@ const QStringList qualityProfiles{QStringLiteral("general"), QStringLiteral("roa
     QStringLiteral("buildings"), QStringLiteral("poi")};
 
 // A malformed optional block falls back as a whole, never to a mixture of rules.
-bool readQualityOptions(const QJsonValue &value, qa::QualityOptions *options)
+bool readQualityOptions(const QJsonValue &value, qa::QualityOptions *options, const QString &projectPath)
 {
     if (value.isUndefined()) return true; // Old projects retain the general defaults.
     if (!value.isObject()) return false;
@@ -74,6 +74,12 @@ bool readQualityOptions(const QJsonValue &value, qa::QualityOptions *options)
     const int index = profile.isUndefined() ? 0 : qualityProfiles.indexOf(profile.toString());
     if (index < 0) return false;
     auto parsed = qa::qualityPreset(static_cast<qa::QualityProfile>(index));
+    const auto evidence = object.value(QStringLiteral("evidenceFile"));
+    if (!evidence.isUndefined()) {
+        if (!evidence.isString()) return false;
+        if (!evidence.toString().isEmpty()) parsed.evidenceFile = normalized(
+            QDir(QFileInfo(projectPath).absolutePath()).absoluteFilePath(evidence.toString()));
+    }
     const auto groups = object.value(QStringLiteral("requiredTagGroups"));
     if (!groups.isUndefined()) {
         if (!groups.isArray() || groups.toArray().size() > 32) return false;
@@ -108,14 +114,16 @@ bool readQualityOptions(const QJsonValue &value, qa::QualityOptions *options)
     return true;
 }
 
-QJsonObject writeQualityOptions(const qa::QualityOptions &options)
+QJsonObject writeQualityOptions(const qa::QualityOptions &options, const QString &projectPath)
 {
     QJsonArray weights;
     for (double weight : options.weights) weights.append(weight);
     return {{"version", 1}, {"profile", qualityProfiles.at(static_cast<int>(options.profile))},
         {"requiredTagGroups", QJsonArray::fromStringList(options.requiredTagGroups)}, {"weights", weights},
         {"freshnessHalfLifeDays", options.freshnessHalfLifeDays},
-        {"recentDays", options.recentDays}, {"staleDays", options.staleDays}};
+        {"recentDays", options.recentDays}, {"staleDays", options.staleDays},
+        {"evidenceFile", options.evidenceFile.isEmpty() ? QString() : normalized(
+            QDir(QFileInfo(projectPath).absolutePath()).relativeFilePath(absoluteOf(options.evidenceFile)))}};
 }
 
 // 数据库图层的连接与表定位部分
@@ -286,7 +294,7 @@ LoadResult read(const QString &filePath)
             layer.nodes = optionalBool(elements, QStringLiteral("nodes"), true);
             layer.ways = optionalBool(elements, QStringLiteral("ways"), true);
             layer.relations = optionalBool(elements, QStringLiteral("relations"), true);
-            if (!readQualityOptions(entry.value(QStringLiteral("qualityScoring")), &layer.qualityOptions))
+            if (!readQualityOptions(entry.value(QStringLiteral("qualityScoring")), &layer.qualityOptions, filePath))
                 result.warnings.append(QStringLiteral("第 %1 个图层的评分参数无效或版本不支持，已恢复通用默认方案。")
                     .arg(i + 1));
             project.layers.append(layer);
@@ -382,7 +390,7 @@ bool write(const QString &filePath, const Project &project, QString *error)
         for (double &weight : normalizedOptions.weights) weight /= weightSum;
         if (!qa::validateQualityOptions(normalizedOptions).isEmpty())
             return fail(QStringLiteral("图层 %1 的评分权重在归一化后无效。").arg(layer.path));
-        entry.insert(QStringLiteral("qualityScoring"), writeQualityOptions(layer.qualityOptions));
+        entry.insert(QStringLiteral("qualityScoring"), writeQualityOptions(layer.qualityOptions, filePath));
         layers.append(entry);
     }
 

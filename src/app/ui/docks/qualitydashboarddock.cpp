@@ -8,6 +8,7 @@
 #include "appcontroller.h"
 #include "ui/widgets/qualitycharts.h"
 #include "algo/qa/qualityreport.h"
+#include "algo/qa/qualityevidence.h"
 
 #include <QAbstractItemView>
 #include <QFrame>
@@ -245,6 +246,16 @@ void QualityDashboardDock::configureScoring()
     auto *recent = days(options.recentDays, QStringLiteral("QualityRecentDays"));
     auto *stale = days(options.staleDays, QStringLiteral("QualityStaleDays"));
     form->addRow(tr("时效评分半衰期"), half); form->addRow(tr("近期上限"), recent); form->addRow(tr("中间期上限"), stale);
+    auto *evidence = new QLineEdit(options.evidenceFile, &dialog);
+    evidence->setObjectName(QStringLiteral("QualityEvidenceFile"));
+    evidence->setPlaceholderText(tr("可选：离线参照/提取证据清单 JSON"));
+    auto *browse = new QPushButton(tr("选择…"), &dialog);
+    auto *evidenceRow = new QHBoxLayout; evidenceRow->addWidget(evidence); evidenceRow->addWidget(browse);
+    form->addRow(tr("外部评价证据"), evidenceRow);
+    connect(browse, &QPushButton::clicked, &dialog, [&] {
+        const auto path = QFileDialog::getOpenFileName(&dialog,tr("选择评价证据清单"),evidence->text(),tr("JSON 清单 (*.json)"));
+        if (!path.isEmpty()) evidence->setText(path);
+    });
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     layout->addWidget(buttons); connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
@@ -252,6 +263,7 @@ void QualityDashboardDock::configureScoring()
         options.requiredTagGroups = required->text().trimmed().isEmpty() ? QStringList{} : required->text().split(QLatin1Char(';'));
         for (int i = 0; i < 4; ++i) options.weights[i] = weights[i]->value();
         options.freshnessHalfLifeDays = half->value(); options.recentDays = recent->value(); options.staleDays = stale->value();
+        options.evidenceFile = evidence->text().trimmed().isEmpty() ? QString() : QFileInfo(evidence->text().trimmed()).absoluteFilePath();
         QString error;
         if (!m_ctrl->setQualityOptions(options, &error)) { QMessageBox::warning(&dialog, tr("参数无效"), error); return; }
         dialog.accept();
@@ -317,8 +329,16 @@ void QualityDashboardDock::refresh()
         ? tr("%1 · 可评估权重 %2% · 实地准确性未核验\n时间：近期 %3 / 中间 %4 / 陈旧 %5 / 未来 %6 / 未知 %7")
             .arg(osm::qa::qualityProfileName(quality.profile)).arg(quality.availableWeightPercent(), 0, 'f', 1)
             .arg(quality.ageBuckets[0]).arg(quality.ageBuckets[1]).arg(quality.ageBuckets[2]).arg(quality.ageBuckets[3]).arg(quality.ageBuckets[4])
-        : tr("评分参数在本次会话按图层保留；更改后需重新检查，并建立新基线。"));
+        : tr("评分参数随工程按图层保存；更改后需重新检查，并建立新基线。"));
 
+    if (quality.ok()) {
+        const auto road=quality.externalEvidence.value("roadComparison").toObject();
+        const auto extraction=quality.externalEvidence.value("extraction").toObject();
+        m_coverage->setText(m_coverage->text()+tr("\n外部道路参照：%1；提取证据：%2（详细见下方评分依据）")
+            .arg(road.value("status").toString()==QLatin1String("evaluated")?tr("已评价"):
+                (road.isEmpty()?tr("未配置"):tr("区域内无参照，未评估")),
+                extraction.isEmpty()?tr("未配置"):tr("已核对")));
+    }
     QString explanation;
     if (!quality.ok()) {
         explanation = tr("运行“检查并生成评分”后计算四维分数。编辑或清洗后旧评分失效，复查完成后刷新；N/A 表示无适用数据，不能理解为 0 分或 100 分。");
@@ -328,6 +348,7 @@ void QualityDashboardDock::refresh()
             .arg(100 * quality.weights[0] / weightSum, 0, 'f', 1).arg(100 * quality.weights[1] / weightSum, 0, 'f', 1)
             .arg(100 * quality.weights[2] / weightSum, 0, 'f', 1).arg(100 * quality.weights[3] / weightSum, 0, 'f', 1);
         explanation += quality.evidenceNotes.join(QLatin1Char('\n')) + QLatin1Char('\n');
+        explanation += osm::qa::qualityEvidenceSummary(quality.externalEvidence) + QLatin1Char('\n');
         explanation += tr("业务属性方案：%1，适用对象 %2，必需属性组 %3；时效分段为 ≤%4 天、%4–%5 天、>%5 天。权重覆盖不代表统计置信度。\n")
             .arg(osm::qa::qualityProfileName(quality.profile)).arg(quality.profileElementCount)
             .arg(quality.requiredTagGroups.join(QStringLiteral("; "))).arg(quality.recentDays).arg(quality.staleDays);

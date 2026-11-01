@@ -19,6 +19,12 @@ foreach(test_name tst_qualityscore tst_pbfparser tst_model tst_xmlparser tst_io 
 endforeach()
 add_dependencies(tst_qualityscore osm_cli)
 
+qt_add_executable(tst_qualityevidence tst_qualityevidence.cpp)
+target_link_libraries(tst_qualityevidence PRIVATE osm_core Qt6::Test)
+target_compile_definitions(tst_qualityevidence PRIVATE EVIDENCE_SAMPLE_PATH="${CMAKE_SOURCE_DIR}/data/sample/quality-evidence")
+add_dependencies(tst_qualityevidence osm_cli)
+add_test(NAME tst_qualityevidence COMMAND tst_qualityevidence)
+
 add_test(NAME cli_stats_smoke
          COMMAND osm_cli ${CMAKE_SOURCE_DIR}/data/sample/sample.osm --stats)
 set_tests_properties(cli_stats_smoke PROPERTIES
@@ -125,6 +131,7 @@ qt_add_executable(tst_projectworkflow tst_projectworkflow.cpp ${_osm_workflow_so
 target_include_directories(tst_projectworkflow PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
 target_link_libraries(tst_projectworkflow PRIVATE osm_core Qt6::Test Qt6::Widgets)
 target_compile_definitions(tst_projectworkflow PRIVATE
+    EVIDENCE_SAMPLE_PATH="${CMAKE_SOURCE_DIR}/data/sample/quality-evidence"
     TOPOLOGY_SAMPLE_PATH="${CMAKE_SOURCE_DIR}/data/sample/topology_sample.osm")
 if(WIN32)
     target_link_libraries(tst_projectworkflow PRIVATE psapi dwmapi shell32)

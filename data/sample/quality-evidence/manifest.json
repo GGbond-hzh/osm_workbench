@@ -1,0 +1,23 @@
+{
+  "format": "osm-quality-evidence",
+  "version": 1,
+  "roadReference": {
+    "path": "roads.geojson",
+    "source": "人工合成算法样例，并非湖北实测参照",
+    "observedAt": "2026-10-31T00:00:00Z",
+    "independent": false,
+    "crs": "EPSG:4326",
+    "coverage": [113.999, 29.999, 114.003, 30.001],
+    "toleranceMeters": 20,
+    "sampleStepMeters": 5
+  },
+  "extraction": {
+    "source": "人工构造 simple 提取场景，仅用于测试",
+    "strategy": "simple",
+    "crs": "EPSG:4326",
+    "inputSnapshotUtc": "2026-10-31T00:00:00Z",
+    "upstreamSnapshotUtc": "2026-10-31T00:00:00Z",
+    "boundaryPath": "boundary.geojson",
+    "upstreamPath": "upstream.osm"
+  }
+}

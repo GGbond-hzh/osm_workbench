@@ -51,6 +51,7 @@ public:
 
     bool isNull() const noexcept { return mGeom == nullptr; }
     bool isEmpty() const;                ///< null 或空几何（与 QGIS 语义一致）
+    bool isValid() const;                ///< GEOS validity; null/stub returns false
     WkbType wkbType() const;             ///< null 时 Unknown
     QRectF boundingBox() const;          ///< null/empty 时返回空矩形
 
