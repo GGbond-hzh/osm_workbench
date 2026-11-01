@@ -253,6 +253,7 @@ private:
     bool m_projectRestorePending = false;
     // 打开工程时待激活的图层（绝对路径）；批量解析结束后才生效
     QString m_projectActiveLayerPath;
+    QHash<QString, osm::qa::QualityOptions> m_projectQualityOptions;
 
     // ---- 打开工程时恢复数据库图层用 ----
     QVector<PendingDbLayer> m_pendingDbRestores;

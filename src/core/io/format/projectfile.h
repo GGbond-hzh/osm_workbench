@@ -25,6 +25,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include "algo/qa/qualityscore.h"
 
 namespace osm::project {
 
@@ -94,6 +95,8 @@ struct Layer
     bool relations = true;
     /** kind == database 时有意义。 */
     DatabaseSource database;
+    /** File-layer scoring configuration only; scores and evaluation times are not persisted. */
+    qa::QualityOptions qualityOptions;
 
     bool isDatabase() const { return kind == QLatin1String(kLayerKindDatabase); }
     /** 工程内唯一键：数据库图层用 id，文件图层用 path。 */

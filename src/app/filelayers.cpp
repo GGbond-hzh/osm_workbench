@@ -91,9 +91,14 @@ osm::qa::QualityOptions AppController::qualityOptions() const
 
 bool AppController::setQualityOptions(const osm::qa::QualityOptions &options, QString *error)
 {
+    return setLayerQualityOptions(m_activeLayerId, options, error);
+}
+
+bool AppController::setLayerQualityOptions(const QString &id, const osm::qa::QualityOptions &options, QString *error)
+{
     if (error) error->clear();
     QString message = osm::qa::validateQualityOptions(options);
-    const int index = layerIndex(m_activeLayerId);
+    const int index = layerIndex(id);
     if (busy() || index < 0) message = tr("请在任务结束后选中一个文件图层设置评分参数。");
     if (!message.isEmpty()) { if (error) *error = message; return false; }
     auto normalized = options;
@@ -114,8 +119,9 @@ bool AppController::setQualityOptions(const osm::qa::QualityOptions &options, QS
         && normalized.recentDays == old.recentDays && normalized.staleDays == old.staleDays) return true;
     layer.qualityOptions = normalized;
     // A different scoring configuration establishes a new baseline, even with cached checks.
-    m_qualityReport = {}; layer.quality = {}; layer.qualityBaseline = {};
-    emit statsChanged();
+    layer.quality = {}; layer.qualityBaseline = {};
+    if (id == m_activeLayerId) { m_qualityReport = {}; emit statsChanged(); }
+    emit qualityOptionsChanged();
     return true;
 }
 

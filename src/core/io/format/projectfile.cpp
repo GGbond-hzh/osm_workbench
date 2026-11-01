@@ -59,6 +59,65 @@ bool optionalBool(const QJsonObject &object, const QString &key, bool fallback)
     return value.isBool() ? value.toBool() : fallback;
 }
 
+const QStringList qualityProfiles{QStringLiteral("general"), QStringLiteral("roads"),
+    QStringLiteral("buildings"), QStringLiteral("poi")};
+
+// A malformed optional block falls back as a whole, never to a mixture of rules.
+bool readQualityOptions(const QJsonValue &value, qa::QualityOptions *options)
+{
+    if (value.isUndefined()) return true; // Old projects retain the general defaults.
+    if (!value.isObject()) return false;
+    const auto object = value.toObject();
+    const auto version = object.value(QStringLiteral("version"));
+    if (!version.isUndefined() && (!version.isDouble() || version.toDouble() != 1)) return false;
+    const auto profile = object.value(QStringLiteral("profile"));
+    const int index = profile.isUndefined() ? 0 : qualityProfiles.indexOf(profile.toString());
+    if (index < 0) return false;
+    auto parsed = qa::qualityPreset(static_cast<qa::QualityProfile>(index));
+    const auto groups = object.value(QStringLiteral("requiredTagGroups"));
+    if (!groups.isUndefined()) {
+        if (!groups.isArray() || groups.toArray().size() > 32) return false;
+        parsed.requiredTagGroups.clear();
+        for (const auto &group : groups.toArray()) {
+            if (!group.isString()) return false;
+            parsed.requiredTagGroups.append(group.toString());
+        }
+    }
+    const auto weights = object.value(QStringLiteral("weights"));
+    if (!weights.isUndefined()) {
+        if (!weights.isArray() || weights.toArray().size() != 4) return false;
+        for (int i = 0; i < 4; ++i) {
+            if (!weights.toArray()[i].isDouble()) return false;
+            parsed.weights[i] = weights.toArray()[i].toDouble();
+        }
+    }
+    const auto number = [&](const char *key, double *target) {
+        const auto field = object.value(QLatin1String(key));
+        if (field.isUndefined()) return true;
+        if (!field.isDouble()) return false;
+        *target = field.toDouble(); return true;
+    };
+    if (!number("freshnessHalfLifeDays", &parsed.freshnessHalfLifeDays)
+        || !number("recentDays", &parsed.recentDays) || !number("staleDays", &parsed.staleDays)
+        || !qa::validateQualityOptions(parsed).isEmpty()) return false;
+    // Reject weights that would underflow when the controller normalizes them.
+    double sum = 0; for (double weight : parsed.weights) sum += weight;
+    for (double &weight : parsed.weights) weight /= sum;
+    if (!qa::validateQualityOptions(parsed).isEmpty()) return false;
+    *options = parsed;
+    return true;
+}
+
+QJsonObject writeQualityOptions(const qa::QualityOptions &options)
+{
+    QJsonArray weights;
+    for (double weight : options.weights) weights.append(weight);
+    return {{"version", 1}, {"profile", qualityProfiles.at(static_cast<int>(options.profile))},
+        {"requiredTagGroups", QJsonArray::fromStringList(options.requiredTagGroups)}, {"weights", weights},
+        {"freshnessHalfLifeDays", options.freshnessHalfLifeDays},
+        {"recentDays", options.recentDays}, {"staleDays", options.staleDays}};
+}
+
 // 数据库图层的连接与表定位部分
 DatabaseSource readDatabaseSource(const QJsonObject &object)
 {
@@ -227,6 +286,9 @@ LoadResult read(const QString &filePath)
             layer.nodes = optionalBool(elements, QStringLiteral("nodes"), true);
             layer.ways = optionalBool(elements, QStringLiteral("ways"), true);
             layer.relations = optionalBool(elements, QStringLiteral("relations"), true);
+            if (!readQualityOptions(entry.value(QStringLiteral("qualityScoring")), &layer.qualityOptions))
+                result.warnings.append(QStringLiteral("第 %1 个图层的评分参数无效或版本不支持，已恢复通用默认方案。")
+                    .arg(i + 1));
             project.layers.append(layer);
         }
     }
@@ -311,6 +373,16 @@ bool write(const QString &filePath, const Project &project, QString *error)
             entry.insert(QStringLiteral("absolutePath"), layer.absolutePath);
         entry.insert(QStringLiteral("visible"), layer.visible);
         entry.insert(QStringLiteral("elements"), elements);
+        // Validate before opening QSaveFile so invalid options preserve an existing project.
+        const auto qualityError = qa::validateQualityOptions(layer.qualityOptions);
+        if (!qualityError.isEmpty()) return fail(QStringLiteral("图层 %1 的评分参数无效：%2")
+            .arg(layer.path, qualityError));
+        auto normalizedOptions = layer.qualityOptions;
+        double weightSum = 0; for (double weight : normalizedOptions.weights) weightSum += weight;
+        for (double &weight : normalizedOptions.weights) weight /= weightSum;
+        if (!qa::validateQualityOptions(normalizedOptions).isEmpty())
+            return fail(QStringLiteral("图层 %1 的评分权重在归一化后无效。").arg(layer.path));
+        entry.insert(QStringLiteral("qualityScoring"), writeQualityOptions(layer.qualityOptions));
         layers.append(entry);
     }
 

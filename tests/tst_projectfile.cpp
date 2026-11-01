@@ -27,6 +27,9 @@ class TestProjectFile : public QObject
 private slots:
     void extensionDetection();
     void roundTripKeepsConfiguration();
+    void qualityOptionsRoundTrip();
+    void qualityOptionsCompatibilityAndInvalidBlocks();
+    void invalidQualityOptionsPreserveProject();
     void relativePathAcrossDirectories();
     void resolveFallsBackToAbsolutePath();
     void resolveReportsMissingFile();
@@ -98,6 +101,97 @@ void TestProjectFile::roundTripKeepsConfiguration()
     // 定位结果必须回到同一个真实文件
     QCOMPARE(pf::resolveLayerPath(projectPath, loaded.project.layers.first()),
              QDir::cleanPath(data));
+}
+
+void TestProjectFile::qualityOptionsRoundTrip()
+{
+    QTemporaryDir temp;
+    const auto path = temp.filePath(QStringLiteral("quality.osmwp"));
+    pf::Project project;
+    for (int i = 0; i < 4; ++i) {
+        auto layer = pf::makeLayer(path, temp.filePath(QString::number(i) + ".osm"));
+        layer.qualityOptions = osm::qa::qualityPreset(static_cast<osm::qa::QualityProfile>(i));
+        layer.qualityOptions.weights = {{.1, .2, .3, .4}};
+        layer.qualityOptions.freshnessHalfLifeDays = 730;
+        layer.qualityOptions.recentDays = 90; layer.qualityOptions.staleDays = 1800;
+        if (i == 1) layer.qualityOptions.requiredTagGroups = {"name|ref", "maxspeed"};
+        project.layers.append(layer);
+    }
+    project.activeLayer = project.layers[1].path;
+    QString error;
+    QVERIFY2(pf::write(path, project, &error), qPrintable(error));
+    auto result = pf::read(path);
+    QVERIFY(result.ok()); QVERIFY(result.warnings.isEmpty());
+    QCOMPARE(result.project.layers.size(), 4);
+    QCOMPARE(result.project.activeLayer, project.activeLayer);
+    for (int i = 0; i < 4; ++i) {
+        const auto &actual = result.project.layers[i].qualityOptions;
+        const auto &expected = project.layers[i].qualityOptions;
+        QCOMPARE(actual.profile, expected.profile);
+        QCOMPARE(actual.requiredTagGroups, expected.requiredTagGroups);
+        QVERIFY(actual.weights == expected.weights);
+        QCOMPARE(actual.freshnessHalfLifeDays, 730.0);
+        QCOMPARE(actual.recentDays, 90.0); QCOMPARE(actual.staleDays, 1800.0);
+    }
+    QFile file(path); QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto bytes = file.readAll();
+    QVERIFY(bytes.contains("qualityScoring"));
+    QVERIFY(!bytes.contains("evaluatedAt")); QVERIFY(!bytes.contains("baseline"));
+    QVERIFY(!bytes.contains("timestampCount")); // Only parameters, never cached evidence.
+}
+
+void TestProjectFile::qualityOptionsCompatibilityAndInvalidBlocks()
+{
+    QTemporaryDir temp;
+    const auto path = temp.filePath(QStringLiteral("compat.osmwp"));
+    auto check = [&](const QJsonValue &block, bool warning) {
+        QJsonObject layer{{"kind", "osm-file"}, {"path", "sample.osm"}};
+        if (!block.isUndefined()) layer.insert("qualityScoring", block);
+        QJsonObject good{{"kind", "osm-file"}, {"path", "other.osm"},
+            {"qualityScoring", QJsonObject{{"version", 1}, {"profile", "poi"}}}};
+        QJsonObject root{{"format", pf::kFormatId}, {"formatVersion", 1},
+            {"workspace", QJsonObject{{"layers", QJsonArray{layer, good}}}}};
+        QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QJsonDocument(root).toJson()); file.close();
+        const auto result = pf::read(path);
+        QVERIFY(result.ok()); QCOMPARE(result.project.layers.size(), 2);
+        QCOMPARE(result.warnings.size(), warning ? 1 : 0);
+        QCOMPARE(result.project.layers[0].qualityOptions.profile, osm::qa::QualityProfile::General);
+        QCOMPARE(result.project.layers[0].qualityOptions.freshnessHalfLifeDays, 365.0);
+        QVERIFY(result.project.layers[0].qualityOptions.requiredTagGroups.isEmpty());
+        QCOMPARE(result.project.layers[1].qualityOptions.profile, osm::qa::QualityProfile::Poi);
+        QCOMPARE(result.project.layers[1].qualityOptions.requiredTagGroups, QStringList{"name"});
+    };
+    check(QJsonValue(QJsonValue::Undefined), false); // Existing v1/v2 projects have no block.
+    check(QJsonValue(QJsonValue::Null), true);
+    check(QJsonArray{}, true);
+    const QJsonObject invalids[]{
+        {{"version", 2}}, {{"version", 1.5}}, {{"profile", "unknown"}}, {{"profile", 1}},
+        {{"weights", QJsonArray{1, 2, 3}}}, {{"weights", QJsonArray{1, "2", 3, 4}}},
+        {{"weights", QJsonArray{0, 1, 1, 1}}}, {{"weights", QJsonArray{1e-300, 1e300, 1, 1}}},
+        {{"freshnessHalfLifeDays", -1}}, {{"freshnessHalfLifeDays", "730"}},
+        {{"recentDays", 1000}, {"staleDays", 30}},
+        {{"profile", "roads"}, {"requiredTagGroups", QJsonArray{"name||ref"}}},
+        {{"profile", "roads"}, {"requiredTagGroups", QJsonArray{false}}},
+        {{"requiredTagGroups", QJsonArray{"name"}}}};
+    for (const auto &block : invalids) check(block, true);
+}
+
+void TestProjectFile::invalidQualityOptionsPreserveProject()
+{
+    QTemporaryDir temp;
+    const auto path = temp.filePath(QStringLiteral("safe.osmwp"));
+    pf::Project project; project.layers.append(pf::makeLayer(path, temp.filePath("data.osm")));
+    QString error;
+    QVERIFY(pf::write(path, project, &error));
+    QFile file(path); QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto before = file.readAll(); file.close();
+    project.layers[0].qualityOptions.weights[0] = -1;
+    QVERIFY(!pf::write(path, project, &error)); QVERIFY(!error.isEmpty());
+    QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(), before);
+    file.close(); project.layers[0].qualityOptions.weights = {{1e-300, 1e300, 1, 1}};
+    QVERIFY(!pf::write(path, project, &error));
+    QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(), before);
 }
 
 void TestProjectFile::relativePathAcrossDirectories()

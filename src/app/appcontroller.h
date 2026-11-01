@@ -178,8 +178,11 @@ public:
     osm::qa::QualityReport qualityBaseline() const;
     osm::qa::QualityOptions qualityOptions() const;
     bool setQualityOptions(const osm::qa::QualityOptions &options, QString *error = nullptr);
+    bool setLayerQualityOptions(const QString &id, const osm::qa::QualityOptions &options,
+                                QString *error = nullptr);
 
 signals:
+    void qualityOptionsChanged();
     void editingChanged();
     void editApplied(int type, qint64 id);
     void editedFeatureReady(const app::MapSelection &selection);

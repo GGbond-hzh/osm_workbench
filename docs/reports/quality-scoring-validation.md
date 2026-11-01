@@ -66,7 +66,7 @@ Release 全量构建成功。上一轮报告增强版 CTest 结果：**35/35 个
 
 仪表盘增加“评分方案与参数…”、五类时间分布及可评估权重；HTML/JSON 导出同步记录参数与证据边界，JSON 使用 `schemaVersion=2`、`rulesVersion=osm-quality-3`。没有外部真值时 `accuracyEvidence.referenceVerified=false`。`baselineComparable` 与 GUI 使用相同的总分比较限制；参数、时点、维度可用性或时间覆盖不满足条件时，不直接比较总分。
 
-参数按文件图层在本次会话中独立保留，修改后清除该图层评分和首次基线，保留可复用的拓扑/属性检查；尚未将参数序列化到 `.osmwp` 工程文件。自动清洗继续使用同一图层参数与固定评价时点。
+该轮参数按文件图层在本次会话中独立保留，修改后清除该图层评分和首次基线，保留可复用的拓扑/属性检查；工程持久化由下述后续迭代补齐。自动清洗继续使用同一图层参数与固定评价时点。
 
 本轮湖北 PBF 使用 `--quality-profile roads --quality-report build/hubei-quality-profiles.json`，评价时点 `2026-11-01T02:05:47Z`。9,614,452 个要素中道路命名适用对象为 274,755 条，其中 215,757 条未满足 `name|ref`；`noname=yes` 豁免。与通用方案的道路适用范围不同，不能把下表与前一轮总分之差解释为数据退化。
 
@@ -88,3 +88,21 @@ Release 全量构建成功。上一轮报告增强版 CTest 结果：**35/35 个
 最后一次 Release 全量构建成功，CTest **35/35 个测试目标通过，0 失败，总耗时 18.69 秒**。新增自动用例覆盖业务对象筛选与属性组合、noname 豁免、五类时间边界、权重覆盖及报告比较条件；真实 CLI 子进程验证所有配置参数以及非法参数不覆盖既有报告。图层集成用例通过 Qt offscreen 平台实际打开设置对话框，选择道路方案、填写属性组和半衰期、确认提交，再核对缓存失效、图层隔离及清洗使用相同参数。本轮未进行原生桌面设置对话框的手工操作验证，PostgreSQL 的外部连接用例仍按上述条件跳过。
 
 本轮构建日志 `build/quality-build-profiles.log`，测试日志 `build/quality-ctest-profiles.log`，CTest 明细 `build/quality-release/Testing/Temporary/LastTest.log`。构建输出、真实数据和本机日志均未纳入提交。
+
+## 工程参数持久化与交付验收
+
+文件图层评分参数现已保存到 `.osmwp` 的可选 `qualityScoring` 对象，工程格式保留 v2，该对象内部版本为 1。保存方案稳定标识、属性组、四维权重、半衰期和时间分段；不保存评分结果、评价时点、检查缓存或首次基线。改变参数会触发工程未保存提示；取消或无实际变化不触发。打开工程后加载各数据源、按图层恢复参数，首次重新评分建立新基线。
+
+旧工程缺少字段时使用通用默认值；非法类型、未知方案/版本、非法属性组、权重或分段使整块配置回退，并记录图层序号警告，其他图层不受影响。拒绝归一化后下溢为零的权重。保存非法参数失败时，原有工程文件字节保持不变。旧程序会忽略新字段，重新保存时会丢失评分配置。
+
+新增 `tst_projectworkflow`，复用正式 GUI 源码、Fusion 样式和主题，在 Qt offscreen 平台实际操作主窗口：
+
+- 打开含两个文件图层、不同评分方案的工程，验证活动图层和非活动图层均恢复正确且工程不误标未保存。
+- 点击检查、打开参数对话框，提交 `name|ref;maxspeed` 和 730 天半衰期，检查评分/基线失效及工程未保存标记。
+- 通过正式“保存工程”动作写入磁盘，重新打开（包含已缓存数据源路径），恢复参数且不恢复过期分数；独立新窗口也能恢复。
+- 再次检查、通过界面确认清洗，验证清洗后要素数减少且半衰期、评价时点保持一致。
+- 通过实际 Qt 文件选择对话框导出 JSON，核对当前/首次评分与总分可比标志，确认原始 OSM 文件未变。
+
+最终 Release 构建成功，CTest **36/36 个测试目标通过，0 失败，总耗时 22.31 秒**。既有 PostgreSQL 外部连接用例仍按前述环境条件跳过。日志：`build/quality-build-persistence.log`、`build/quality-ctest-persistence.log`；主窗口截图：`build/quality-workflow/quality-project-workflow.png`。截图经检查，评分环、缺轴雷达、前后评分表和参数/导出按钮显示正常。本轮是 GUI 交互自动验收，未声明人工逐项点击原生桌面控件。
+
+便携包生成到 `D:/Codex/Downloads/osm-quality-scoring-delivery-20261101`，使用 CMake install 部署 GUI、CLI 和 Qt，补齐 GEOS/MSVC 运行库并附带样例。在仅含应用目录和 Windows 系统目录的 PATH 下，CLI 成功完成 20 要素样例的道路方案评分及 JSON 导出；原生 Windows GUI 启动进入消息循环。部署日志：`build/quality-package.log`；CLI 日志：`build/quality-portable-smoke.log`。包不依赖本机 Qt/QGIS 开发环境启动评分功能；外部 PostgreSQL 和 SpatiaLite 扩展尚未纳入该便携包的验收。

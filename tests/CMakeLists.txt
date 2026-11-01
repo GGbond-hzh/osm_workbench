@@ -112,6 +112,26 @@ if(WIN32)
 endif()
 add_test(NAME tst_layers COMMAND tst_layers -platform offscreen)
 
+# Exercise project restoration and real window actions with the same GUI sources.
+# Omit main.cpp and generated resource/translation sources; tests own QApplication.
+get_target_property(_osm_gui_sources osm_workbench SOURCES)
+set(_osm_workflow_sources)
+foreach(_source IN LISTS _osm_gui_sources)
+    if(_source MATCHES "\\.cpp$" AND NOT _source STREQUAL "main.cpp" AND NOT IS_ABSOLUTE "${_source}")
+        list(APPEND _osm_workflow_sources "${CMAKE_SOURCE_DIR}/src/app/${_source}")
+    endif()
+endforeach()
+qt_add_executable(tst_projectworkflow tst_projectworkflow.cpp ${_osm_workflow_sources})
+target_include_directories(tst_projectworkflow PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_projectworkflow PRIVATE osm_core Qt6::Test Qt6::Widgets)
+target_compile_definitions(tst_projectworkflow PRIVATE
+    TOPOLOGY_SAMPLE_PATH="${CMAKE_SOURCE_DIR}/data/sample/topology_sample.osm")
+if(WIN32)
+    target_link_libraries(tst_projectworkflow PRIVATE psapi dwmapi shell32)
+endif()
+add_test(NAME tst_projectworkflow COMMAND tst_projectworkflow -platform offscreen)
+set_tests_properties(tst_projectworkflow PROPERTIES TIMEOUT 90)
+
 qt_add_executable(tst_attributes
     tst_attributes.cpp
     ${CMAKE_SOURCE_DIR}/src/app/attributeworker.cpp
