@@ -4,6 +4,12 @@
 #include "ui/docks/allchecksdock.h"
 #include "ui/docks/qualitydashboarddock.h"
 #include <QPushButton>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QLineEdit>
+#include <QTimer>
 #include <QTableWidget>
 #include "maprenderer.h"
 #include "io/format/osmbinaryreader.h"
@@ -53,6 +59,7 @@ private slots:
     void attributeCacheAndInvalidation();
     void oneClickSixChecks();
     void qualityScoreLifecycle();
+    void qualityConfigurationLifecycle();
     void editingPreservesSourceTimestamp();
     void duplicateFailureRetryAndCancel();
     void treeCheckboxesSelectionAndRemoval();
@@ -452,6 +459,51 @@ void TstLayers::editingPreservesSourceTimestamp()
     request = {}; request.lat = 30; request.lon = 116;
     result = app::applyEdit(*result.data, request); QVERIFY(result.data);
     QCOMPARE(result.data->nodes[result.id].timestampMs, osm::kUnknownTimestamp);
+}
+
+void TstLayers::qualityConfigurationLifecycle()
+{
+    QTemporaryDir dir;
+    const auto a = writeCleanable(dir.filePath("options-a.osm"), 110);
+    const auto b = writeSquare(dir.filePath("options-b.osm"), 114);
+    AppController controller; app::QualityDashboardDock dashboard(&controller);
+    QVERIFY(controller.addFiles({a, b})); QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    const auto idA = controller.fileLayers()[0].id, idB = controller.fileLayers()[1].id;
+    QVERIFY(controller.activateLayer(idA)); controller.runAllChecks(); QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    QVERIFY(controller.qualityBaseline().ok());
+    const auto *topology = controller.topologyReport();
+    auto *settings = dashboard.findChild<QPushButton *>(QStringLiteral("ConfigureQualityScoring"));
+    QVERIFY(settings); QVERIFY(settings->isEnabled());
+    QTimer::singleShot(3000, &dashboard, [&] {
+        if (auto *dialog = dashboard.findChild<QDialog *>(QStringLiteral("QualityOptionsDialog"))) dialog->reject();
+    });
+    QTimer::singleShot(0, &dashboard, [&] {
+        auto *dialog = dashboard.findChild<QDialog *>(QStringLiteral("QualityOptionsDialog"));
+        QVERIFY(dialog);
+        auto *profile = dialog->findChild<QComboBox *>(QStringLiteral("QualityProfile"));
+        auto *rules = dialog->findChild<QLineEdit *>(QStringLiteral("QualityRequiredTags"));
+        auto *half = dialog->findChild<QDoubleSpinBox *>(QStringLiteral("QualityHalfLife"));
+        QVERIFY(profile && rules && half);
+        profile->setCurrentIndex(1); rules->setText(QStringLiteral("name|ref;maxspeed")); half->setValue(730);
+        dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+    });
+    settings->click(); // Exercise the actual settings dialog and controller connection.
+    QCOMPARE(controller.qualityOptions().profile, osm::qa::QualityProfile::Roads);
+    QCOMPARE(controller.qualityOptions().freshnessHalfLifeDays, 730.0);
+    QVERIFY(!controller.qualityReport().ok()); QVERIFY(!controller.qualityBaseline().ok());
+    QCOMPARE(controller.topologyReport(), topology); // Cached checks can be reused, stale scores cannot.
+    controller.runAllChecks(); QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    QVERIFY(controller.qualityReport().ok());
+    QCOMPARE(controller.qualityReport().requiredTagGroups.size(), 2);
+    const auto baseline = controller.qualityBaseline();
+    QVERIFY(controller.activateLayer(idB)); QCOMPARE(controller.qualityOptions().profile, osm::qa::QualityProfile::General);
+    QVERIFY(controller.activateLayer(idA)); QCOMPARE(controller.qualityOptions().profile, osm::qa::QualityProfile::Roads);
+    controller.runAutoClean(); QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 15000);
+    QVERIFY(controller.qualityReport().ok());
+    QVERIFY(osm::qa::comparableQualityReports(controller.qualityReport(), baseline));
+    auto invalid = controller.qualityOptions(); invalid.staleDays = invalid.recentDays;
+    QString error; QVERIFY(!controller.setQualityOptions(invalid, &error)); QVERIFY(!error.isEmpty());
+    QCOMPARE(controller.qualityReport().freshnessHalfLifeDays, 730.0);
 }
 
 void TstLayers::qualityScoreLifecycle()

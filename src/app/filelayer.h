@@ -31,5 +31,6 @@ struct FileLayer {
     qint64 topologyPeakMemoryBytes = -1;
     IssueSnapshot issueBaseline;
     osm::qa::QualityReport quality, qualityBaseline;
+    osm::qa::QualityOptions qualityOptions;
 };
 }

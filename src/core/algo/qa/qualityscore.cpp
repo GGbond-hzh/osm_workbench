@@ -5,6 +5,69 @@
 #include <cmath>
 
 namespace osm::qa {
+QString qualityProfileName(QualityProfile profile)
+{
+    switch (profile) {
+    case QualityProfile::General: return QStringLiteral("通用检查");
+    case QualityProfile::Roads: return QStringLiteral("道路命名采集");
+    case QualityProfile::Buildings: return QStringLiteral("建筑地址采集");
+    case QualityProfile::Poi: return QStringLiteral("POI 名称采集");
+    }
+    return {};
+}
+QualityOptions qualityPreset(QualityProfile profile)
+{
+    QualityOptions options; options.profile = profile;
+    if (profile == QualityProfile::Roads) options.requiredTagGroups = {QStringLiteral("name|ref")};
+    if (profile == QualityProfile::Buildings) options.requiredTagGroups = {QStringLiteral("addr:housenumber"), QStringLiteral("addr:street|addr:place")};
+    if (profile == QualityProfile::Poi) options.requiredTagGroups = {QStringLiteral("name")};
+    return options;
+}
+QString validateQualityOptions(const QualityOptions &options)
+{
+    if (qualityProfileName(options.profile).isEmpty()) return QStringLiteral("未知评分方案");
+    if (!options.evaluatedAt.isValid() || !std::isfinite(options.freshnessHalfLifeDays) || options.freshnessHalfLifeDays <= 0)
+        return QStringLiteral("评分时间或时效半衰期无效");
+    if (!std::isfinite(options.recentDays) || !std::isfinite(options.staleDays)
+        || options.recentDays <= 0 || options.staleDays <= options.recentDays)
+        return QStringLiteral("时效分段必须满足 0 < 近期天数 < 陈旧天数");
+    double sum = 0;
+    for (double weight : options.weights) {
+        if (!std::isfinite(weight) || weight <= 0) return QStringLiteral("四维权重必须为有限正数");
+        sum += weight;
+    }
+    if (!std::isfinite(sum)) return QStringLiteral("四维权重总和无效");
+    if (options.profile == QualityProfile::General && !options.requiredTagGroups.isEmpty())
+        return QStringLiteral("自定义属性规则需要选择道路、建筑或 POI 方案");
+    if (options.requiredTagGroups.size() > 32) return QStringLiteral("属性规则最多 32 组");
+    for (const auto &group : options.requiredTagGroups) {
+        const auto keys = group.split(QLatin1Char('|'));
+        if (keys.size() > 32) return QStringLiteral("每组属性最多 32 个候选键");
+        for (const auto &key : keys) if (key.trimmed().isEmpty() || key.size() > 255 || key.contains(QLatin1Char(';')))
+            return QStringLiteral("属性规则包含空键、分号或超长键");
+    }
+    return {};
+}
+double QualityReport::availableWeightPercent() const
+{
+    double sum = 0, available = 0;
+    for (int i = 0; i < 4; ++i) { sum += weights[i]; if (dimensions[i].available) available += weights[i]; }
+    return ok() && sum > 0 ? 100.0 * (available / sum) : 0;
+}
+bool comparableQualityReports(const QualityReport &a, const QualityReport &b)
+{
+    return a.ok() && b.ok() && a.profile == b.profile && a.requiredTagGroups == b.requiredTagGroups
+        && a.weights == b.weights && a.freshnessHalfLifeDays == b.freshnessHalfLifeDays
+        && a.recentDays == b.recentDays && a.staleDays == b.staleDays && a.evaluatedAt == b.evaluatedAt;
+}
+bool comparableQualityTotals(const QualityReport &a, const QualityReport &b)
+{
+    if (!comparableQualityReports(a, b)) return false;
+    for (int i = 0; i < 4; ++i)
+        if (a.dimensions[i].available != b.dimensions[i].available) return false;
+    return (a.timestampCount == 0 && b.timestampCount == 0)
+        || (a.timestampCount == a.elementCount && b.timestampCount == b.elementCount);
+}
 double QualityMetric::score() const
 {
     return checked > 0 ? 100.0 * (1.0 - double(std::clamp(failed, qint64(0), checked)) / checked) : 0;
@@ -18,6 +81,13 @@ QualityReport scoreQuality(const OsmData &data, const TopologyReport &topology,
     out.evaluatedAt = options.evaluatedAt.toUTC();
     out.freshnessHalfLifeDays = options.freshnessHalfLifeDays;
     out.weights = options.weights;
+    out.profile = options.profile;
+    out.requiredTagGroups = options.requiredTagGroups;
+    out.recentDays = options.recentDays; out.staleDays = options.staleDays;
+    out.evidenceNotes = {QStringLiteral("准确性为规则检查，未使用外部参考数据，真实位置与属性准确性未核验。"),
+        QStringLiteral("完整性覆盖文件内部引用和选定属性；现实地物遗漏率未评估。"),
+        QStringLiteral("OSM 修改时间不等同于实地核验时间；裁剪边界缺失引用尚未单独识别。"),
+        QStringLiteral("业务属性方案不裁剪输入；准确性、一致性与时效性仍评价全部输入要素。")};
     const QString names[] = {QStringLiteral("完整性"), QStringLiteral("准确性"),
                              QStringLiteral("一致性"), QStringLiteral("时效性")};
     for (int i = 0; i < 4; ++i) out.dimensions[i].name = names[i];
@@ -26,14 +96,8 @@ QualityReport scoreQuality(const OsmData &data, const TopologyReport &topology,
     if (cancelled()) return fail(QStringLiteral("质量评分已取消"));
     if (data.summaryOnly) return fail(QStringLiteral("质量评分需要完整要素数据"));
     if (!topology.ok() || !attributes.ok()) return fail(QStringLiteral("质量评分需要已完成的拓扑和属性检查"));
-    if (!options.evaluatedAt.isValid() || !std::isfinite(options.freshnessHalfLifeDays) || options.freshnessHalfLifeDays <= 0)
-        return fail(QStringLiteral("评分时间或时效半衰期无效"));
-    double weightSum = 0;
-    for (double weight : options.weights) {
-        if (!std::isfinite(weight) || weight <= 0) return fail(QStringLiteral("四维权重必须为有限正数"));
-        weightSum += weight;
-    }
-    if (!std::isfinite(weightSum)) return fail(QStringLiteral("四维权重总和无效"));
+    const auto optionsError = validateQualityOptions(options);
+    if (!optionsError.isEmpty()) return fail(optionsError);
     out.elementCount = qint64(data.nodes.size()) + data.ways.size() + data.relations.size();
     if (!out.elementCount) return fail(QStringLiteral("空数据无法评分"));
     if (topology.scannedNodes != data.nodes.size() || topology.scannedWays != data.ways.size()
@@ -45,6 +109,14 @@ QualityReport scoreQuality(const OsmData &data, const TopologyReport &topology,
     QualityMetric shapes{QStringLiteral("路径节点序列有效率")};
     QualityMetric segments{QStringLiteral("已知坐标线段有效率")};
     QualityMetric tags{QStringLiteral("标签自洽率")};
+    QVector<QualityMetric> required;
+    QVector<QStringList> alternatives;
+    for (const auto &group : options.requiredTagGroups) {
+        auto keys = group.split(QLatin1Char('|'));
+        for (auto &key : keys) key = key.trimmed();
+        alternatives.append(keys);
+        required.append({QStringLiteral("业务属性完整率：%1").arg(group)});
+    }
     double freshness = 0;
     qint64 visited = 0, steps = 0;
     const auto tick = [&] {
@@ -54,7 +126,7 @@ QualityReport scoreQuality(const OsmData &data, const TopologyReport &topology,
         }
         return true;
     };
-    const auto inspect = [&](const auto &element) {
+    const auto inspect = [&](const auto &element, bool isWay = false) {
         ++visited;
         if (!element.tags.isEmpty()) {
             ++tags.checked;
@@ -77,13 +149,40 @@ QualityReport scoreQuality(const OsmData &data, const TopologyReport &topology,
                     && !values.contains(QStringLiteral("oneway:conditional"))) bad = true;
             }
             if (bad) ++tags.failed;
+            const auto present = [&](const QString &key) {
+                const auto value = values.value(key); return !value.isEmpty() && value != QLatin1String("no");
+            };
+            bool target = false;
+            switch (options.profile) {
+            case QualityProfile::General: break;
+            case QualityProfile::Roads: target = isWay && present(QStringLiteral("highway")); break;
+            case QualityProfile::Buildings: target = present(QStringLiteral("building")); break;
+            case QualityProfile::Poi: target = present(QStringLiteral("amenity")) || present(QStringLiteral("shop"))
+                || present(QStringLiteral("tourism")) || present(QStringLiteral("leisure")) || present(QStringLiteral("office")); break;
+            }
+            if (target) {
+                ++out.profileElementCount;
+                for (int i = 0; i < required.size(); ++i) {
+                    ++required[i].checked;
+                    bool found = false;
+                    for (const auto &key : alternatives[i]) found |= !values.value(key).isEmpty();
+                    // An explicitly unnamed road is exempt from the naming requirement.
+                    if (options.profile == QualityProfile::Roads && alternatives[i].contains(QStringLiteral("name"))
+                        && values.value(QStringLiteral("noname")) == QLatin1String("yes")) found = true;
+                    if (!found) ++required[i].failed;
+                }
+            }
         }
         if (element.timestampMs != kUnknownTimestamp) {
             ++out.timestampCount;
             const double ageMs = double(out.evaluatedAt.toMSecsSinceEpoch()) - double(element.timestampMs);
-            if (ageMs < 0) ++out.futureTimestampCount;
-            else freshness += 100.0 * std::exp2(-ageMs / 86400000.0 / options.freshnessHalfLifeDays);
-        }
+            if (ageMs < 0) { ++out.futureTimestampCount; ++out.ageBuckets[3]; }
+            else {
+                const double days = ageMs / 86400000.0;
+                ++out.ageBuckets[days <= options.recentDays ? 0 : days <= options.staleDays ? 1 : 2];
+                freshness += 100.0 * std::exp2(-days / options.freshnessHalfLifeDays);
+            }
+        } else ++out.ageBuckets[4];
         return tick();
     };
     const auto validCoordinate = [](const Node &node) {
@@ -97,7 +196,7 @@ QualityReport scoreQuality(const OsmData &data, const TopologyReport &topology,
             ++coords.failed;
     }
     for (const auto &way : data.ways) {
-        if (!inspect(way)) return fail(QStringLiteral("质量评分已取消"));
+        if (!inspect(way, true)) return fail(QStringLiteral("质量评分已取消"));
         ++shapes.checked;
         bool distinct = false;
         auto previous = data.nodes.constEnd();
@@ -134,7 +233,12 @@ QualityReport scoreQuality(const OsmData &data, const TopologyReport &topology,
             if (!exists) ++refs.failed;
         }
     }
-    out.dimensions[0].metrics = {refs, {QStringLiteral("道路名称完整率"), attributes.nameChecked, attributes.counts[0]}};
+    out.dimensions[0].metrics = {refs};
+    if (options.profile != QualityProfile::General && (out.profileElementCount == 0 || required.isEmpty()))
+        out.evidenceNotes.append(QStringLiteral("业务属性方案无适用对象或未配置必需属性，相关属性未评估。"));
+    if (options.profile == QualityProfile::General)
+        out.dimensions[0].metrics.append({QStringLiteral("道路名称完整率"), attributes.nameChecked, attributes.counts[0]});
+    else out.dimensions[0].metrics += required;
     out.dimensions[1].metrics = {coords, shapes, segments};
     out.dimensions[2].metrics = {tags,
         {QStringLiteral("路径连通规则通过率"), topology.scannedWays, topology.danglingConfirmedCount},

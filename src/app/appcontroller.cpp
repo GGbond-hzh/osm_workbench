@@ -282,7 +282,7 @@ void AppController::runAutoClean()
     // 已有编辑/上一轮清洗的结果时，从那份工作区数据继续洗：重新解析源文件会
     // 把用户此前在编辑器里做的修改全部丢掉
     m_cleanWorker->setData(editableData());
-    osm::qa::QualityOptions qualityOptions;
+    auto qualityOptions = this->qualityOptions();
     const auto qualityBefore = qualityBaseline();
     if (qualityBefore.ok()) qualityOptions.evaluatedAt = qualityBefore.evaluatedAt;
     m_cleanWorker->setQualityOptions(qualityOptions);
@@ -765,7 +765,7 @@ void AppController::runAllChecks()
     worker->setSourceFile(m_filePath);
     worker->setData(editableData());
     worker->setExisting(m_topologyReport, m_attributeReport);
-    osm::qa::QualityOptions qualityOptions;
+    auto qualityOptions = this->qualityOptions();
     const auto baseline = qualityBaseline();
     // Keep time fixed within a layer's before/after comparison.
     if (baseline.ok()) qualityOptions.evaluatedAt = baseline.evaluatedAt;

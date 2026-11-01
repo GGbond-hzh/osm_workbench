@@ -17,6 +17,7 @@ foreach(test_name tst_qualityscore tst_pbfparser tst_model tst_xmlparser tst_io 
     target_link_libraries(${test_name} PRIVATE osm_core Qt6::Test)
     add_test(NAME ${test_name} COMMAND ${test_name})
 endforeach()
+add_dependencies(tst_qualityscore osm_cli)
 
 add_test(NAME cli_stats_smoke
          COMMAND osm_cli ${CMAKE_SOURCE_DIR}/data/sample/sample.osm --stats)

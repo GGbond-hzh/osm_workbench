@@ -11,6 +11,12 @@
 
 #include <QAbstractItemView>
 #include <QFrame>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QLineEdit>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QMessageBox>
@@ -119,6 +125,7 @@ QualityDashboardDock::QualityDashboardDock(AppController *ctrl, QWidget *parent)
     contentLayout->addWidget(m_table);
 
     m_explanation = new QLabel(m_content);
+    m_explanation->setTextFormat(Qt::PlainText);
     m_explanation->setWordWrap(true);
     m_explanation->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_explanation->setObjectName(QStringLiteral("QualityScoreExplanation"));
@@ -163,7 +170,16 @@ QualityDashboardDock::QualityDashboardDock(AppController *ctrl, QWidget *parent)
         if (!osm::qa::saveQualityReport(path, m_ctrl->qualityReport(), m_ctrl->filePath(), m_ctrl->qualityBaseline(), &error))
             QMessageBox::warning(this, tr("报告导出失败"), error);
     });
-    contentLayout->insertWidget(2, m_export, 0, Qt::AlignLeft);
+    m_settings = new QPushButton(tr("评分方案与参数…"), m_content);
+    m_settings->setObjectName(QStringLiteral("ConfigureQualityScoring"));
+    connect(m_settings, &QPushButton::clicked, this, &QualityDashboardDock::configureScoring);
+    auto *reportButtons = new QHBoxLayout;
+    reportButtons->addWidget(m_export); reportButtons->addWidget(m_settings); reportButtons->addStretch();
+    contentLayout->insertLayout(2, reportButtons);
+    m_coverage = new QLabel(m_content);
+    m_coverage->setObjectName(QStringLiteral("QualityCoverage"));
+    m_coverage->setWordWrap(true); m_coverage->setTextFormat(Qt::PlainText);
+    contentLayout->insertWidget(3, m_coverage);
     contentLayout->addStretch(1);
 
     auto *scroll = new QScrollArea(this);
@@ -188,6 +204,59 @@ QualityDashboardDock::QualityDashboardDock(AppController *ctrl, QWidget *parent)
     connect(m_ctrl, &AppController::editApplied, this, &QualityDashboardDock::refresh);
 
     refresh();
+}
+
+void QualityDashboardDock::configureScoring()
+{
+    if (m_ctrl->busy() || !m_ctrl->hasStats()) return;
+    QDialog dialog(this); dialog.setWindowTitle(tr("评分方案与参数"));
+    dialog.setObjectName(QStringLiteral("QualityOptionsDialog"));
+    auto options = m_ctrl->qualityOptions();
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *hint = new QLabel(tr("业务模板仅调整选定类型的属性完整性；其余检查仍覆盖整份输入。\n"
+        "模板是本任务的采集约定，并非 OSM 通用必填标准。修改参数会清除当前评分及首次基线。"), &dialog);
+    hint->setWordWrap(true); layout->addWidget(hint);
+    auto *form = new QFormLayout; layout->addLayout(form);
+    auto *profile = new QComboBox(&dialog); profile->setObjectName(QStringLiteral("QualityProfile"));
+    for (int i = 0; i < 4; ++i) profile->addItem(osm::qa::qualityProfileName(static_cast<osm::qa::QualityProfile>(i)));
+    profile->setCurrentIndex(static_cast<int>(options.profile)); form->addRow(tr("业务属性方案"), profile);
+    auto *required = new QLineEdit(options.requiredTagGroups.join(QLatin1Char(';')), &dialog);
+    required->setObjectName(QStringLiteral("QualityRequiredTags"));
+    required->setPlaceholderText(tr("各组用 ; 分隔，组内任选键用 | 分隔"));
+    required->setEnabled(options.profile != osm::qa::QualityProfile::General);
+    form->addRow(tr("必需属性组"), required);
+    connect(profile, &QComboBox::currentIndexChanged, &dialog, [=](int index) {
+        required->setText(osm::qa::qualityPreset(static_cast<osm::qa::QualityProfile>(index)).requiredTagGroups.join(QLatin1Char(';')));
+        required->setEnabled(index != 0);
+    });
+    std::array<QDoubleSpinBox *, 4> weights{};
+    const QStringList names{tr("完整性权重"), tr("准确性权重"), tr("一致性权重"), tr("时效性权重")};
+    double sum = 0; for (double weight : options.weights) sum += weight;
+    for (int i = 0; i < 4; ++i) {
+        weights[i] = new QDoubleSpinBox(&dialog); weights[i]->setRange(.1, 100); weights[i]->setDecimals(1);
+        weights[i]->setValue(100 * options.weights[i] / sum); weights[i]->setSuffix(QStringLiteral(" %"));
+        form->addRow(names[i] + tr("（自动归一化）"), weights[i]);
+    }
+    const auto days = [&](double value, const QString &name) {
+        auto *input = new QDoubleSpinBox(&dialog); input->setRange(.1, 365000); input->setDecimals(1);
+        input->setValue(value); input->setSuffix(tr(" 天")); input->setObjectName(name); return input;
+    };
+    auto *half = days(options.freshnessHalfLifeDays, QStringLiteral("QualityHalfLife"));
+    auto *recent = days(options.recentDays, QStringLiteral("QualityRecentDays"));
+    auto *stale = days(options.staleDays, QStringLiteral("QualityStaleDays"));
+    form->addRow(tr("时效评分半衰期"), half); form->addRow(tr("近期上限"), recent); form->addRow(tr("中间期上限"), stale);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    layout->addWidget(buttons); connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        options.profile = static_cast<osm::qa::QualityProfile>(profile->currentIndex());
+        options.requiredTagGroups = required->text().trimmed().isEmpty() ? QStringList{} : required->text().split(QLatin1Char(';'));
+        for (int i = 0; i < 4; ++i) options.weights[i] = weights[i]->value();
+        options.freshnessHalfLifeDays = half->value(); options.recentDays = recent->value(); options.staleDays = stale->value();
+        QString error;
+        if (!m_ctrl->setQualityOptions(options, &error)) { QMessageBox::warning(&dialog, tr("参数无效"), error); return; }
+        dialog.accept();
+    });
+    dialog.exec();
 }
 
 void QualityDashboardDock::refresh()
@@ -226,9 +295,8 @@ void QualityDashboardDock::refresh()
         m_scoreTable->setItem(row, 0, new QTableWidgetItem(name));
         m_scoreTable->setItem(row, 1, centeredItem(beforeAvailable ? QString::number(first, 'f', 1) : tr("N/A")));
         m_scoreTable->setItem(row, 2, centeredItem(currentAvailable ? QString::number(now, 'f', 1) : tr("N/A")));
-        bool comparable = currentAvailable && beforeAvailable;
-        if (total) for (int i = 0; i < 4; ++i)
-            comparable = comparable && quality.dimensions[i].available == baseline.dimensions[i].available;
+        bool comparable = currentAvailable && beforeAvailable && osm::qa::comparableQualityReports(quality, baseline);
+        if (total) comparable = comparable && osm::qa::comparableQualityTotals(quality, baseline);
         if ((total || row == 3) && quality.timestampCount > 0)
             comparable = comparable && quality.timestampCount == quality.elementCount && baseline.timestampCount == baseline.elementCount;
         const double delta = now - first;
@@ -244,12 +312,25 @@ void QualityDashboardDock::refresh()
     m_repair->setEnabled(!m_ctrl->busy() && hasCurrent && current.totalIssues() > 0);
     m_focus->setEnabled(!m_ctrl->busy() && hasCurrent && current.totalIssues() > 0);
     m_export->setEnabled(!m_ctrl->busy() && hasCurrent && quality.ok());
+    m_settings->setEnabled(!m_ctrl->busy() && m_ctrl->hasStats());
+    m_coverage->setText(quality.ok()
+        ? tr("%1 · 可评估权重 %2% · 实地准确性未核验\n时间：近期 %3 / 中间 %4 / 陈旧 %5 / 未来 %6 / 未知 %7")
+            .arg(osm::qa::qualityProfileName(quality.profile)).arg(quality.availableWeightPercent(), 0, 'f', 1)
+            .arg(quality.ageBuckets[0]).arg(quality.ageBuckets[1]).arg(quality.ageBuckets[2]).arg(quality.ageBuckets[3]).arg(quality.ageBuckets[4])
+        : tr("评分参数在本次会话按图层保留；更改后需重新检查，并建立新基线。"));
 
     QString explanation;
     if (!quality.ok()) {
         explanation = tr("运行“检查并生成评分”后计算四维分数。编辑或清洗后旧评分失效，复查完成后刷新；N/A 表示无适用数据，不能理解为 0 分或 100 分。");
     } else {
-        explanation = tr("权重：完整性 40% / 准确性 25% / 一致性 20% / 时效性 15%；无适用维度时按可用权重归一化。准确性为坐标与结构规则符合率，未与实测真值比对。\n");
+        double weightSum = 0; for (double weight : quality.weights) weightSum += weight;
+        explanation = tr("权重：完整性 %1% / 准确性 %2% / 一致性 %3% / 时效性 %4%；无适用维度时按可用权重归一化。\n")
+            .arg(100 * quality.weights[0] / weightSum, 0, 'f', 1).arg(100 * quality.weights[1] / weightSum, 0, 'f', 1)
+            .arg(100 * quality.weights[2] / weightSum, 0, 'f', 1).arg(100 * quality.weights[3] / weightSum, 0, 'f', 1);
+        explanation += quality.evidenceNotes.join(QLatin1Char('\n')) + QLatin1Char('\n');
+        explanation += tr("业务属性方案：%1，适用对象 %2，必需属性组 %3；时效分段为 ≤%4 天、%4–%5 天、>%5 天。权重覆盖不代表统计置信度。\n")
+            .arg(osm::qa::qualityProfileName(quality.profile)).arg(quality.profileElementCount)
+            .arg(quality.requiredTagGroups.join(QStringLiteral("; "))).arg(quality.recentDays).arg(quality.staleDays);
         explanation += tr("评价时点：%1 UTC（本图层前后对比固定）；OSM 更新时间覆盖 %2/%3，未来时间 %4。时效半衰期 %5 天，缺失时间不参与时效均值，未来时间记 0 分；修改时间不等同于实地核验时间。\n")
             .arg(quality.evaluatedAt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")))
             .arg(quality.timestampCount).arg(quality.elementCount).arg(quality.futureTimestampCount)

@@ -3,6 +3,7 @@
 #include "attributecheck.h"
 #include "topologycheck.h"
 #include <QDateTime>
+#include <QStringList>
 #include <array>
 
 namespace osm::qa {
@@ -21,11 +22,20 @@ struct QualityDimension {
     QVector<QualityMetric> metrics;
 };
 
+enum class QualityProfile { General, Roads, Buildings, Poi };
+
 struct QualityOptions {
     QDateTime evaluatedAt = QDateTime::currentDateTimeUtc();
     double freshnessHalfLifeDays = 365.0;
     std::array<double, 4> weights{{.40, .25, .20, .15}};
+    QualityProfile profile = QualityProfile::General;
+    // Each group is required; keys within a group are alternatives (name|ref).
+    QStringList requiredTagGroups;
+    double recentDays = 365, staleDays = 1095;
 };
+QualityOptions qualityPreset(QualityProfile profile);
+QString qualityProfileName(QualityProfile profile);
+QString validateQualityOptions(const QualityOptions &options);
 
 struct QualityReport {
     // Order is stable: completeness, accuracy, consistency, timeliness.
@@ -36,10 +46,21 @@ struct QualityReport {
     double total = 0;
     int availableDimensions = 0;
     qint64 elementCount = 0, timestampCount = 0, futureTimestampCount = 0;
+    QualityProfile profile = QualityProfile::General;
+    QStringList requiredTagGroups;
+    double recentDays = 365, staleDays = 1095;
+    // Recent, intermediate, old, future, unknown; covers all input elements.
+    std::array<qint64, 5> ageBuckets{};
+    qint64 profileElementCount = 0;
+    QStringList evidenceNotes;
     QString error;
     bool ok() const { return error.isEmpty() && availableDimensions > 0; }
-    bool provisional() const { return availableDimensions < 4 || timestampCount < elementCount; }
+    bool provisional() const { return availableDimensions < 4 || timestampCount < elementCount
+        || (profile != QualityProfile::General && (profileElementCount == 0 || requiredTagGroups.isEmpty())); }
+    double availableWeightPercent() const;
 };
+bool comparableQualityReports(const QualityReport &a, const QualityReport &b);
+bool comparableQualityTotals(const QualityReport &a, const QualityReport &b);
 
 struct QualityComparison { QualityReport before, after; };
 

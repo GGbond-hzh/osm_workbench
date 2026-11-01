@@ -6,7 +6,7 @@
 
 namespace osm::qa {
 namespace {
-constexpr auto rules = "osm-quality-2";
+constexpr auto rules = "osm-quality-3";
 QString caveat()
 {
     return QStringLiteral("准确性为坐标、节点序列和已知坐标线段的规则符合率，未与实测真值比对。"
@@ -27,6 +27,15 @@ QJsonObject snapshot(const QualityReport &report)
             {"metrics", metrics}});
     }
     return {{"evaluatedAtUtc", report.evaluatedAt.toUTC().toString(Qt::ISODateWithMs)},
+        {"attributeProfile", qualityProfileName(report.profile)},
+        {"requiredTagGroups", QJsonArray::fromStringList(report.requiredTagGroups)},
+        {"profileElementCount", report.profileElementCount}, {"evaluationScope", "all-input-elements"},
+        {"accuracyEvidence", QJsonObject{{"kind", "rule-conformance"}, {"referenceVerified", false}}},
+        {"evidenceNotes", QJsonArray::fromStringList(report.evidenceNotes)},
+        {"availableWeightPercent", report.availableWeightPercent()},
+        {"ageDistribution", QJsonObject{{"recentDays", report.recentDays}, {"staleDays", report.staleDays},
+            {"recent", report.ageBuckets[0]}, {"intermediate", report.ageBuckets[1]},
+            {"old", report.ageBuckets[2]}, {"future", report.ageBuckets[3]}, {"unknown", report.ageBuckets[4]}}},
         {"freshnessHalfLifeDays", report.freshnessHalfLifeDays}, {"total", report.total},
         {"provisional", report.provisional()}, {"availableDimensions", report.availableDimensions},
         {"elementCount", report.elementCount}, {"timestampCount", report.timestampCount},
@@ -37,9 +46,10 @@ QString number(double value) { return QString::number(value, 'f', 1); }
 
 QJsonObject qualityReportJson(const QualityReport &report, const QString &source, const QualityReport &baseline)
 {
-    QJsonObject root{{"schemaVersion", 1}, {"rulesVersion", QLatin1String(rules)},
+    QJsonObject root{{"schemaVersion", 2}, {"rulesVersion", QLatin1String(rules)},
         {"source", source}, {"limitations", caveat()}, {"current", snapshot(report)}};
     if (baseline.ok()) root.insert(QStringLiteral("baseline"), snapshot(baseline));
+    root.insert(QStringLiteral("baselineComparable"), comparableQualityTotals(report, baseline));
     return root;
 }
 
@@ -55,10 +65,11 @@ QString qualityReportHtml(const QualityReport &report, const QString &source, co
              number(report.freshnessHalfLifeDays), QLatin1String(rules))
         .arg(report.timestampCount).arg(report.elementCount).arg(report.futureTimestampCount)
         .arg(report.provisional() ? QStringLiteral("部分数据参考分，不能代表完整四维评价") : QStringLiteral("四维均可评估"));
+    double weightSum = 0; for (double weight : report.weights) weightSum += weight;
     for (int i = 0; i < 4; ++i) {
         const auto &dimension = report.dimensions[i];
         html += QStringLiteral("<tr><td>%1</td><td>%2%</td><td>%3</td><td>%4</td></tr>")
-            .arg(dimension.name.toHtmlEscaped(), number(report.weights[i] * 100),
+            .arg(dimension.name.toHtmlEscaped(), number(weightSum > 0 ? report.weights[i] / weightSum * 100 : 0),
                 baseline.ok() && baseline.dimensions[i].available ? number(baseline.dimensions[i].score) : QStringLiteral("N/A"),
                 dimension.available ? number(dimension.score) : QStringLiteral("N/A"));
     }
@@ -66,6 +77,16 @@ QString qualityReportHtml(const QualityReport &report, const QString &source, co
         .arg(baseline.ok() ? number(baseline.total) : QStringLiteral("N/A"), number(report.total));
     if (baseline.ok()) html += QStringLiteral("<p>首次评分时点：%1；时间覆盖：%2 / %3。前后覆盖范围不同或存在缺失维度时，请按各自适用范围解读。</p>")
         .arg(baseline.evaluatedAt.toUTC().toString(Qt::ISODateWithMs)).arg(baseline.timestampCount).arg(baseline.elementCount);
+    html += QStringLiteral("<p>业务属性方案：%1；适用对象 %2；必需属性组：%3。各组均需满足，组内 | 表示任选一项。"
+        "其余维度仍评价整份输入。可评估维度的权重覆盖：%4%（不代表统计置信度）。</p>")
+        .arg(qualityProfileName(report.profile).toHtmlEscaped()).arg(report.profileElementCount)
+        .arg(report.requiredTagGroups.join(QStringLiteral("; ")).toHtmlEscaped(), number(report.availableWeightPercent()));
+    html += QStringLiteral("<p>时间分布：0–%1 天 %2；%1–%3 天 %4；超过 %3 天 %5；未来 %6；未知 %7。</p>")
+        .arg(number(report.recentDays)).arg(report.ageBuckets[0]).arg(number(report.staleDays))
+        .arg(report.ageBuckets[1]).arg(report.ageBuckets[2]).arg(report.ageBuckets[3]).arg(report.ageBuckets[4]);
+    if (baseline.ok() && !comparableQualityTotals(report, baseline))
+        html += QStringLiteral("<p>首次与当前评分的参数、评价时点或覆盖范围不支持直接比较总分。</p>");
+    for (const auto &note : report.evidenceNotes) html += QStringLiteral("<p>%1</p>").arg(note.toHtmlEscaped());
     html += QStringLiteral("<table><tr><th>子指标</th><th>检查数</th><th>未通过数</th><th>得分</th></tr>");
     for (const auto &dimension : report.dimensions) for (const auto &metric : dimension.metrics)
         html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td></tr>")

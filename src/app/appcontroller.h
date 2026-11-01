@@ -176,6 +176,8 @@ public:
     app::IssueSnapshot issueBaseline() const;
     const osm::qa::QualityReport &qualityReport() const { return m_qualityReport; }
     osm::qa::QualityReport qualityBaseline() const;
+    osm::qa::QualityOptions qualityOptions() const;
+    bool setQualityOptions(const osm::qa::QualityOptions &options, QString *error = nullptr);
 
 signals:
     void editingChanged();

@@ -11,6 +11,8 @@
 #include <QJsonArray>
 #include <QTemporaryDir>
 #include <QFile>
+#include <QProcess>
+#include <QDir>
 #include <QtTest>
 #include <limits>
 #include <cmath>
@@ -34,6 +36,105 @@ class TstQualityScore : public QObject {
         return osm::qa::scoreQuality(data, osm::qa::checkTopology(data, t), osm::qa::checkAttributes(data, a), options);
     }
 private slots:
+    void cliProfilesAndValidation() {
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const auto input = dir.filePath(QStringLiteral("测试.osm"));
+        QFile source(input); QVERIFY(source.open(QIODevice::WriteOnly));
+        const QByteArray xml = R"(<osm><node id="1" lat="30" lon="114"/><node id="2" lat="30" lon="115"/>
+            <way id="3"><nd ref="1"/><nd ref="2"/><tag k="highway" v="residential"/><tag k="ref" v="G1"/></way></osm>)";
+        QCOMPARE(source.write(xml), qint64(xml.size())); source.close();
+        QString cli = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("osm_cli"));
+#ifdef Q_OS_WIN
+        cli += QStringLiteral(".exe");
+#endif
+        const auto path = dir.filePath(QStringLiteral("report.json"));
+        QProcess process; process.setProgram(cli);
+        process.setArguments({input, "--quality-profile", "roads", "--quality-required", "name|ref;maxspeed",
+            "--quality-weights", "1,2,3,4", "--quality-half-life-days", "730", "--quality-age-bins", "30,365",
+            "--quality-report", path});
+        process.start(); QVERIFY(process.waitForFinished(10000));
+        QVERIFY2(process.exitCode() == 0, process.readAllStandardError().constData());
+        QFile report(path); QVERIFY(report.open(QIODevice::ReadOnly)); const auto bytes = report.readAll(); report.close();
+        const auto current = QJsonDocument::fromJson(bytes).object().value("current").toObject();
+        QCOMPARE(current.value("profileElementCount").toInteger(), qint64(1));
+        QCOMPARE(current.value("freshnessHalfLifeDays").toDouble(), 730.0);
+        QCOMPARE(current.value("ageDistribution").toObject().value("recentDays").toDouble(), 30.0);
+        const auto metrics = current.value("dimensions").toArray()[0].toObject().value("metrics").toArray();
+        QCOMPARE(metrics[1].toObject().value("failed").toInteger(), qint64(0));
+        QCOMPARE(metrics[2].toObject().value("failed").toInteger(), qint64(1));
+        process.setArguments({input, "--quality-weights", "1,2", "--quality-report", path});
+        process.start(); QVERIFY(process.waitForFinished(10000)); QCOMPARE(process.exitCode(), 2);
+        QVERIFY(report.open(QIODevice::ReadOnly)); QCOMPARE(report.readAll(), bytes); report.close();
+        process.setArguments({input, "--quality-profile", "unknown"});
+        process.start(); QVERIFY(process.waitForFinished(10000)); QCOMPARE(process.exitCode(), 2);
+        QVERIFY(source.open(QIODevice::ReadOnly)); QCOMPARE(source.readAll(), xml);
+    }
+    void businessProfilesAndRules() {
+        auto data = sample();
+        osm::Node building; building.id = 10; building.lat = 31; building.lon = 115;
+        building.tags = {{"building", "yes"}, {"addr:housenumber", "12"}, {"addr:place", "村庄"}};
+        data.addNode(building);
+        osm::Node poi = building; poi.id = 11; poi.lon = 116;
+        poi.tags = {{"amenity", "school"}, {"highway", "traffic_signals"}}; data.addNode(poi);
+        const auto run = [&](osm::qa::QualityOptions options) {
+            options.evaluatedAt = now;
+            return osm::qa::scoreQuality(data, osm::qa::checkTopology(data), osm::qa::checkAttributes(data), options);
+        };
+        auto options = osm::qa::qualityPreset(osm::qa::QualityProfile::Roads);
+        auto report = run(options); QVERIFY(report.ok()); QCOMPARE(report.profileElementCount, qint64(1));
+        QCOMPARE(report.elementCount, qint64(5)); // Whole-input metrics never silently become road-only.
+        QCOMPARE(report.dimensions[0].metrics[1].failed, qint64(0));
+        data.ways[3].tags = {{"highway", "residential"}, {"noname", "yes"}};
+        report = run(options); QCOMPARE(report.dimensions[0].metrics[1].failed, qint64(0));
+        options = osm::qa::qualityPreset(osm::qa::QualityProfile::Buildings);
+        report = run(options); QCOMPARE(report.profileElementCount, qint64(1));
+        QCOMPARE(report.dimensions[0].score, 100.0); // addr:place satisfies the street|place group.
+        data.nodes[10].tags.removeLast();
+        report = run(options); QCOMPARE(report.dimensions[0].metrics[2].failed, qint64(1));
+        options = osm::qa::qualityPreset(osm::qa::QualityProfile::Poi);
+        report = run(options); QCOMPARE(report.profileElementCount, qint64(1));
+        QCOMPARE(report.dimensions[0].metrics[1].failed, qint64(1));
+        options.requiredTagGroups = {QStringLiteral("name|operator")};
+        data.nodes[11].tags.append(osm::Tag{"operator", "学校运营方"});
+        report = run(options); QCOMPARE(report.dimensions[0].metrics[1].failed, qint64(0));
+        data.nodes[11].tags = {{"amenity", "no"}};
+        report = run(options); QCOMPARE(report.profileElementCount, qint64(0));
+        QCOMPARE(report.dimensions[0].metrics[1].checked, qint64(0));
+        options.requiredTagGroups = {QStringLiteral("name||ref")}; QVERIFY(!run(options).ok());
+        options = {}; options.recentDays = options.staleDays; QVERIFY(!run(options).ok());
+        options = {}; options.requiredTagGroups = {QStringLiteral("name")}; QVERIFY(!run(options).ok());
+    }
+    void ageDistributionAndEvidence() {
+        osm::OsmData data;
+        const qint64 dates[]{now.addDays(-365).toMSecsSinceEpoch(), now.addDays(-1095).toMSecsSinceEpoch(),
+            now.addDays(-1096).toMSecsSinceEpoch(), now.addDays(1).toMSecsSinceEpoch(), osm::kUnknownTimestamp};
+        for (int i = 0; i < 5; ++i) {
+            osm::Node node; node.id = i + 1; node.lat = 30; node.lon = 110 + i;
+            node.timestampMs = dates[i]; data.addNode(node);
+        }
+        auto report = score(data); QVERIFY(report.ok());
+        for (qint64 count : report.ageBuckets) QCOMPARE(count, qint64(1));
+        QCOMPARE(report.timestampCount, qint64(4)); QCOMPARE(report.futureTimestampCount, qint64(1));
+        QVERIFY(qAbs(report.availableWeightPercent() - 60.0) < 1e-8); QVERIFY(report.provisional());
+        QVERIFY(!report.evidenceNotes.isEmpty());
+        const auto root = osm::qa::qualityReportJson(report, {});
+        const auto current = root.value("current").toObject();
+        QVERIFY(!current.value("accuracyEvidence").toObject().value("referenceVerified").toBool(true));
+        QCOMPARE(current.value("ageDistribution").toObject().value("unknown").toInteger(), qint64(1));
+        QVERIFY(!root.value("baselineComparable").toBool());
+        QVERIFY(osm::qa::comparableQualityReports(report, report));
+        QVERIFY(!osm::qa::comparableQualityTotals(report, report));
+        QVERIFY(!osm::qa::qualityReportJson(report, {}, report).value("baselineComparable").toBool());
+        auto full = report; full.timestampCount = full.elementCount;
+        QVERIFY(osm::qa::comparableQualityTotals(full, full));
+        QVERIFY(!osm::qa::comparableQualityTotals(full, report));
+        auto changed = full; changed.dimensions[0].available = !full.dimensions[0].available;
+        QVERIFY(!osm::qa::comparableQualityTotals(full, changed));
+        auto other = report; other.freshnessHalfLifeDays *= 2;
+        QVERIFY(!osm::qa::comparableQualityReports(report, other));
+        other = report; other.evaluatedAt = now.addSecs(1);
+        QVERIFY(!osm::qa::comparableQualityReports(report, other));
+    }
     void geometricSegments() {
         auto data = sample();
         data.nodes[2].lon = data.nodes[1].lon;
@@ -57,7 +158,7 @@ private slots:
         data.ways[3].timestampMs = osm::kUnknownTimestamp;
         const auto current = score(data);
         const auto root = osm::qa::qualityReportJson(current, QStringLiteral("<script>&测试.osm"), baseline);
-        QCOMPARE(root.value("schemaVersion").toInt(), 1);
+        QCOMPARE(root.value("schemaVersion").toInt(), 2);
         QCOMPARE(root.value("baseline").toObject().value("total").toDouble(), baseline.total);
         const auto dims = root.value("current").toObject().value("dimensions").toArray();
         QVERIFY(dims[3].toObject().value("score").isNull());
@@ -69,7 +170,7 @@ private slots:
         const auto jsonPath = dir.filePath(QStringLiteral("report.json"));
         QVERIFY(osm::qa::saveQualityReport(jsonPath, current, QStringLiteral("sample.osm"), baseline, &error));
         QVERIFY(error.isEmpty()); QFile saved(jsonPath); QVERIFY(saved.open(QIODevice::ReadOnly));
-        QCOMPARE(QJsonDocument::fromJson(saved.readAll()).object().value("rulesVersion").toString(), QStringLiteral("osm-quality-2"));
+        QCOMPARE(QJsonDocument::fromJson(saved.readAll()).object().value("rulesVersion").toString(), QStringLiteral("osm-quality-3"));
         saved.close();
         QVERIFY(osm::qa::saveQualityReport(dir.filePath("report.html"), current, {}, baseline, &error));
         QVERIFY(!osm::qa::saveQualityReport(jsonPath, current, jsonPath, {}, &error));

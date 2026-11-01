@@ -44,6 +44,7 @@ signals:
     void focusFirstIssueRequested();
 
 private:
+    void configureScoring();
     void updateComparisonTable(const IssueSnapshot &before, bool hasBefore,
                                const IssueSnapshot &current, bool hasCurrent);
     void updateHeader(const IssueSnapshot &current,
@@ -66,6 +67,8 @@ private:
     QPushButton *m_repair = nullptr;
     QPushButton *m_focus = nullptr;
     QPushButton *m_export = nullptr;
+    QPushButton *m_settings = nullptr;
+    QLabel *m_coverage = nullptr;
 };
 
 } // namespace app
