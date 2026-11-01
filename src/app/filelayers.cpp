@@ -75,6 +75,12 @@ void AppController::captureIssueBaseline()
         layer.issueBaseline = snapshot;
 }
 
+osm::qa::QualityReport AppController::qualityBaseline() const
+{
+    const int index = layerIndex(m_activeLayerId);
+    return index >= 0 ? m_fileLayers[index].qualityBaseline : osm::qa::QualityReport{};
+}
+
 void AppController::saveActiveLayer()
 {
     const int index = layerIndex(m_activeLayerId);
@@ -86,6 +92,8 @@ void AppController::saveActiveLayer()
     layer.elapsedMs = m_elapsedMs;
     layer.peakMemoryBytes = m_peakMemoryBytes;
     layer.topology = m_topologyReport;
+    layer.quality = m_qualityReport;
+    if (m_qualityReport.ok() && !layer.qualityBaseline.ok()) layer.qualityBaseline = m_qualityReport;
     layer.attributes = m_attributeReport;
     layer.attributesElapsedMs = m_attributesElapsedMs;
     layer.allChecksElapsedMs = m_allChecksElapsedMs;
@@ -131,6 +139,7 @@ void AppController::restoreActiveLayer()
         m_peakMemoryBytes = layer.peakMemoryBytes;
         refreshStatistics();
         m_topologyReport = layer.topology;
+        m_qualityReport = layer.quality;
         m_attributeReport = layer.attributes;
         m_attributesElapsedMs = layer.attributesElapsedMs;
         m_allChecksElapsedMs = layer.allChecksElapsedMs;

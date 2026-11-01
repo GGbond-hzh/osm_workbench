@@ -16,8 +16,12 @@
 #include <QDataStream>
 #include <QString>
 #include <QVector>
+#include <limits>
 
 namespace osm {
+
+// UTC milliseconds since epoch; unknown metadata must never look like fresh data.
+inline constexpr qint64 kUnknownTimestamp = std::numeric_limits<qint64>::min();
 
 struct Tag {
     QString key;
@@ -39,12 +43,14 @@ struct Node {
     double lat = 0.0;
     double lon = 0.0;
     QVector<Tag> tags;
+    qint64 timestampMs = kUnknownTimestamp;
 };
 
 struct Way {
     qint64 id = 0;
     QVector<qint64> nodeIds;
     QVector<Tag> tags;
+    qint64 timestampMs = kUnknownTimestamp;
 };
 
 struct RelationMember {
@@ -72,6 +78,7 @@ struct Relation {
     qint64 id = 0;
     QVector<RelationMember> members;
     QVector<Tag> tags;
+    qint64 timestampMs = kUnknownTimestamp;
 };
 
 } // namespace osm

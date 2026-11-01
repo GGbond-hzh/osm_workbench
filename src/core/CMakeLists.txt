@@ -23,6 +23,8 @@ add_library(osm_core STATIC
     algo/stats/osmstats.cpp
     algo/qa/topologycheck.cpp
     algo/qa/attributecheck.cpp
+    algo/qa/qualityscore.cpp
+    algo/qa/qualityreport.cpp
     algo/cleaner/topologyclean.cpp
     algo/cleaner/attributeclean.cpp
     data/feature/Fields.cpp

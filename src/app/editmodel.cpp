@@ -111,9 +111,12 @@ EditResult applyEdit(const osm::OsmData &source, const EditRequest &r)
         out.id = r.id;
     } else if (r.type == 0) {
         out.id = r.id ? r.id : unusedId(data->nodes);
-        data->addNode(osm::Node{out.id, r.lat, r.lon, r.tags});
+        osm::Node node{out.id, r.lat, r.lon, r.tags};
+        if (r.id) node.timestampMs = source.nodes[r.id].timestampMs;
+        data->addNode(std::move(node));
     } else if (r.type==1) {
         osm::Way way; way.id = r.id ? r.id : unusedId(data->ways); way.tags = r.tags; way.nodeIds = r.nodeIds;
+        if (r.id) way.timestampMs = source.ways[r.id].timestampMs;
         if (!r.coordinates.isEmpty()) {
             qint64 next = -1;
             for (int i = 0; i < r.coordinates.size(); ++i) {
@@ -131,6 +134,7 @@ EditResult applyEdit(const osm::OsmData &source, const EditRequest &r)
     }
     if (r.type==2) {
         osm::Relation relation;relation.id=r.id;relation.tags=r.tags;relation.members=r.members;
+        relation.timestampMs = source.relations[r.id].timestampMs;
         out.id=r.id;data->addRelation(std::move(relation));
     }
     // Exact extent after moving existing nodes; stale source <bounds> is not a

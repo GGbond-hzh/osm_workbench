@@ -14,6 +14,7 @@
 #include "data/osm/osmdata.h"
 
 #include <QIODevice>
+#include <QDateTime>
 
 namespace osm::io {
 
@@ -209,6 +210,9 @@ bool OsmJsonExporter::write(QIODevice &out, const OsmData &data, QString *error,
             return fail(error, QStringLiteral("JSON 写入失败"));
         if (!js.nextElement() || !js.key("lon") || !js.value(n.lon))
             return fail(error, QStringLiteral("JSON 写入失败"));
+        if (n.timestampMs != kUnknownTimestamp && (!js.nextElement() || !js.key("timestamp")
+            || !js.value(QDateTime::fromMSecsSinceEpoch(n.timestampMs, Qt::UTC).toString(Qt::ISODateWithMs))))
+            return fail(error, QStringLiteral("JSON 写入失败"));
         if (!js.nextElement() || !js.key("tags") || !writeTags(n.tags))
             return fail(error, QStringLiteral("JSON 写入失败"));
         if (!js.endObject())
@@ -235,6 +239,9 @@ bool OsmJsonExporter::write(QIODevice &out, const OsmData &data, QString *error,
                 return fail(error, QStringLiteral("JSON 写入失败"));
         }
         if (!js.endArray())
+            return fail(error, QStringLiteral("JSON 写入失败"));
+        if (w.timestampMs != kUnknownTimestamp && (!js.nextElement() || !js.key("timestamp")
+            || !js.value(QDateTime::fromMSecsSinceEpoch(w.timestampMs, Qt::UTC).toString(Qt::ISODateWithMs))))
             return fail(error, QStringLiteral("JSON 写入失败"));
         if (!js.nextElement() || !js.key("tags") || !writeTags(w.tags))
             return fail(error, QStringLiteral("JSON 写入失败"));
@@ -276,6 +283,9 @@ bool OsmJsonExporter::write(QIODevice &out, const OsmData &data, QString *error,
                 return fail(error, QStringLiteral("JSON 写入失败"));
         }
         if (!js.endArray())
+            return fail(error, QStringLiteral("JSON 写入失败"));
+        if (r.timestampMs != kUnknownTimestamp && (!js.nextElement() || !js.key("timestamp")
+            || !js.value(QDateTime::fromMSecsSinceEpoch(r.timestampMs, Qt::UTC).toString(Qt::ISODateWithMs))))
             return fail(error, QStringLiteral("JSON 写入失败"));
         if (!js.nextElement() || !js.key("tags") || !writeTags(r.tags))
             return fail(error, QStringLiteral("JSON 写入失败"));

@@ -105,6 +105,12 @@ bool merge(osm::OsmData &out, osm::OsmData &in, std::atomic_bool &cancel)
             if (cancel.load()) return false;
             auto &element = it.value();
             if (!target.contains(element.id)) target.insert(element.id, std::move(element));
+            else {
+                // Identical geometry/tags were already deduplicated above. Keep
+                // the latest known source metadata; unknown is the minimum sentinel.
+                auto &kept = target[element.id];
+                if (element.timestampMs > kept.timestampMs) kept.timestampMs = element.timestampMs;
+            }
             it = source.erase(it);
         }
         return true;

@@ -55,6 +55,7 @@ AppController::~AppController()
 
 void AppController::resetTopology()
 {
+    m_qualityReport = {};
     m_topologyReport.reset();
     m_topologyText.clear();
     m_topologyElapsedMs = 0.0;
@@ -281,6 +282,10 @@ void AppController::runAutoClean()
     // 已有编辑/上一轮清洗的结果时，从那份工作区数据继续洗：重新解析源文件会
     // 把用户此前在编辑器里做的修改全部丢掉
     m_cleanWorker->setData(editableData());
+    osm::qa::QualityOptions qualityOptions;
+    const auto qualityBefore = qualityBaseline();
+    if (qualityBefore.ok()) qualityOptions.evaluatedAt = qualityBefore.evaluatedAt;
+    m_cleanWorker->setQualityOptions(qualityOptions);
     m_cleanThread = new QThread(this);
     m_cleanWorker->moveToThread(m_cleanThread);
     connect(m_cleanThread, &QThread::started, m_cleanWorker, &CleanWorker::run);
@@ -308,7 +313,8 @@ void AppController::onCleanFinished(std::shared_ptr<osm::OsmData> data,
                                     std::shared_ptr<osm::qa::AttributeReport> remainingAttributes,
                                     std::shared_ptr<osm::cleaner::CleanReport> report,
                                     double recheckMs, double elapsedMs,
-                                    qint64 peakMemoryBytes)
+                                    qint64 peakMemoryBytes,
+                                    std::shared_ptr<osm::qa::QualityComparison> quality)
 {
     finishCleanThread();
 
@@ -321,6 +327,8 @@ void AppController::onCleanFinished(std::shared_ptr<osm::OsmData> data,
     }
 
     auto &layer = m_fileLayers[index];
+    m_qualityReport = quality ? quality->after : osm::qa::QualityReport{};
+    if (quality && !layer.qualityBaseline.ok()) layer.qualityBaseline = quality->before;
     // 与编辑同样的落地方式：清洗结果只写进工作区快照，源文件不动；导出的
     // 「勾选文件」拿的正是 editedData，所以用户导出即得到清洗后的数据
     layer.editedData = data;
@@ -612,6 +620,7 @@ void AppController::onParseFinished(std::shared_ptr<osm::OsmData> data,
         auto &layer=m_fileLayers[index];layer.error.clear();
         layer.editedData.reset();layer.modified=false;layer.unsaved=false;
         layer.issueBaseline = {};
+        layer.qualityBaseline = {};
     }
     m_busy = false;
     m_progress = 100;
@@ -657,6 +666,7 @@ void AppController::finishThread()
 
 void AppController::resetAttributes()
 {
+    m_qualityReport = {};
     m_attributeReport.reset();
     m_attributesElapsedMs = 0;
     m_allChecksElapsedMs = 0;
@@ -748,13 +758,18 @@ void AppController::runAllChecks()
     if (!hasStats() || m_filePath.isEmpty()) {
         emit allChecksFailed(tr("请先选中并解析一个文件图层。")); return;
     }
-    if (m_topologyReport && m_attributeReport) { emit allChecksFinished(); return; }
+    if (m_topologyReport && m_attributeReport && m_qualityReport.ok()) { emit allChecksFinished(); return; }
     setTaskPhase(tr("准备一键运行六项检查"));
     m_busy = true; m_progress = 0; emit busyChanged(); emit progressChanged();
     auto *worker = new AllChecksWorker;
     worker->setSourceFile(m_filePath);
     worker->setData(editableData());
     worker->setExisting(m_topologyReport, m_attributeReport);
+    osm::qa::QualityOptions qualityOptions;
+    const auto baseline = qualityBaseline();
+    // Keep time fixed within a layer's before/after comparison.
+    if (baseline.ok()) qualityOptions.evaluatedAt = baseline.evaluatedAt;
+    worker->setQualityOptions(qualityOptions);
     m_allChecksWorker = worker;
     m_allChecksThread = new QThread(this); worker->moveToThread(m_allChecksThread);
     connect(m_allChecksThread, &QThread::started, worker, &AllChecksWorker::run);
@@ -765,6 +780,7 @@ void AppController::runAllChecks()
         if (!m_topologyReport) { m_topologyElapsedMs = result->topologyMs; m_topologyPeakMemoryBytes = -1; }
         if (!m_attributeReport) m_attributesElapsedMs = result->attributesMs;
         m_topologyReport = std::move(result->topology); m_attributeReport = std::move(result->attributes);
+        m_qualityReport = std::move(result->quality);
         m_allChecksElapsedMs = result->totalMs; updateTopologyText(); saveActiveLayer();
         captureIssueBaseline();
         m_busy = false; m_progress = 100; emit busyChanged(); emit progressChanged(); emit allChecksFinished();

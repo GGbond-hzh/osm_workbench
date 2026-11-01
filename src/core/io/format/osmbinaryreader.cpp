@@ -43,7 +43,7 @@ bool OsmBinaryReader::read(QIODevice &in, OsmData &out, QString *error,
 
     quint32 version = 0;
     ds >> version;
-    if (version != kVersion)
+    if (version != 1 && version != kVersion)
         return fail(error, QStringLiteral("不支持的格式版本: %1").arg(version));
 
     out.clear();
@@ -77,6 +77,7 @@ bool OsmBinaryReader::read(QIODevice &in, OsmData &out, QString *error,
     for (quint64 i = 0; i < count; ++i) {
         Node n;
         ds >> n.id >> n.lat >> n.lon >> n.tags;
+        if (version >= 2) ds >> n.timestampMs;
         if (ds.status() != QDataStream::Ok)
             return fail(error, QStringLiteral("节点数据损坏（第 %1 个）").arg(i + 1));
         // 经 add* 入库：summaryOnly 模式下自动降级为"只计数 + 标签频次"
@@ -93,6 +94,7 @@ bool OsmBinaryReader::read(QIODevice &in, OsmData &out, QString *error,
     for (quint64 i = 0; i < count; ++i) {
         Way w;
         ds >> w.id >> w.nodeIds >> w.tags;
+        if (version >= 2) ds >> w.timestampMs;
         if (ds.status() != QDataStream::Ok)
             return fail(error, QStringLiteral("路径数据损坏（第 %1 个）").arg(i + 1));
         out.addWay(w);
@@ -108,6 +110,7 @@ bool OsmBinaryReader::read(QIODevice &in, OsmData &out, QString *error,
     for (quint64 i = 0; i < count; ++i) {
         Relation r;
         ds >> r.id >> r.members >> r.tags;
+        if (version >= 2) ds >> r.timestampMs;
         if (ds.status() != QDataStream::Ok)
             return fail(error, QStringLiteral("关系数据损坏（第 %1 个）").arg(i + 1));
         out.addRelation(r);

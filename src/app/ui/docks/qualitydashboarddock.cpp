@@ -7,9 +7,13 @@
 
 #include "appcontroller.h"
 #include "ui/widgets/qualitycharts.h"
+#include "algo/qa/qualityreport.h"
 
 #include <QAbstractItemView>
 #include <QFrame>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QMessageBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -78,6 +82,15 @@ QualityDashboardDock::QualityDashboardDock(AppController *ctrl, QWidget *parent)
     chartsRow->addWidget(m_radar, 1);
     contentLayout->addLayout(chartsRow);
 
+    m_scoreTable = new QTableWidget(5, 4, m_content);
+    m_scoreTable->setObjectName(QStringLiteral("QualityScoresTable"));
+    m_scoreTable->setHorizontalHeaderLabels({tr("质量维度"), tr("首次评分"), tr("当前"), tr("变化")});
+    m_scoreTable->verticalHeader()->hide();
+    m_scoreTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_scoreTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    m_scoreTable->setMinimumHeight(185);
+    contentLayout->addWidget(m_scoreTable);
+
     m_issues = new IssueDistributionChart(m_content);
     contentLayout->addWidget(m_issues);
 
@@ -133,7 +146,24 @@ QualityDashboardDock::QualityDashboardDock(AppController *ctrl, QWidget *parent)
     buttons->addWidget(m_repair);
     buttons->addWidget(m_focus);
     buttons->addStretch(1);
-    contentLayout->addLayout(buttons);
+    contentLayout->insertLayout(1, buttons);
+    m_export = new QPushButton(tr("导出评分报告…"), m_content);
+    m_export->setObjectName(QStringLiteral("ExportQualityReport"));
+    m_export->setToolTip(tr("导出 HTML 或 JSON，包含四维得分、首次评分、扣分依据和时间覆盖率。"));
+    connect(m_export, &QPushButton::clicked, this, [this] {
+        if (m_ctrl->busy() || !m_ctrl->qualityReport().ok()) return;
+        QString selected = tr("HTML 报告 (*.html)");
+        QString path = QFileDialog::getSaveFileName(this, tr("导出质量评分报告"),
+            QFileInfo(m_ctrl->filePath()).completeBaseName() + QStringLiteral("-quality.html"),
+            tr("HTML 报告 (*.html);;JSON 报告 (*.json)"), &selected);
+        if (path.isEmpty()) return;
+        if (QFileInfo(path).suffix().isEmpty()) path += selected.contains(QStringLiteral("*.json"))
+            ? QStringLiteral(".json") : QStringLiteral(".html");
+        QString error;
+        if (!osm::qa::saveQualityReport(path, m_ctrl->qualityReport(), m_ctrl->filePath(), m_ctrl->qualityBaseline(), &error))
+            QMessageBox::warning(this, tr("报告导出失败"), error);
+    });
+    contentLayout->insertWidget(2, m_export, 0, Qt::AlignLeft);
     contentLayout->addStretch(1);
 
     auto *scroll = new QScrollArea(this);
@@ -176,25 +206,62 @@ void QualityDashboardDock::refresh()
     updateHeader(current, before, hasBefore);
 
     const QString pending = m_ctrl->busy() ? tr("检查进行中…") : tr("等待重新检查");
-    m_ring->setPlaceholder(m_ctrl->busy() ? pending : tr("当前仅展示检测与修复信息。"));
-    m_radar->setPlaceholder(hasCurrent ? tr("质量评价模块待接入") : pending);
+    const auto &quality = m_ctrl->qualityReport();
+    const auto baseline = m_ctrl->qualityBaseline();
+    if (quality.ok() && hasCurrent) {
+        m_ring->setReport(quality);
+        m_radar->setReport(quality);
+    } else {
+        m_ring->setPlaceholder(pending);
+        m_radar->setPlaceholder(pending);
+    }
+    for (int row = 0; row < 5; ++row) {
+        const bool total = row == 4;
+        const bool currentAvailable = quality.ok() && (total || quality.dimensions[row].available);
+        const bool beforeAvailable = baseline.ok() && (total || baseline.dimensions[row].available);
+        const double now = total ? quality.total : quality.dimensions[row].score;
+        const double first = total ? baseline.total : baseline.dimensions[row].score;
+        const QString name = total ? tr("参考总分") : (quality.ok() ? quality.dimensions[row].name
+            : QStringList{tr("完整性"), tr("准确性"), tr("一致性"), tr("时效性")}[row]);
+        m_scoreTable->setItem(row, 0, new QTableWidgetItem(name));
+        m_scoreTable->setItem(row, 1, centeredItem(beforeAvailable ? QString::number(first, 'f', 1) : tr("N/A")));
+        m_scoreTable->setItem(row, 2, centeredItem(currentAvailable ? QString::number(now, 'f', 1) : tr("N/A")));
+        bool comparable = currentAvailable && beforeAvailable;
+        if (total) for (int i = 0; i < 4; ++i)
+            comparable = comparable && quality.dimensions[i].available == baseline.dimensions[i].available;
+        if ((total || row == 3) && quality.timestampCount > 0)
+            comparable = comparable && quality.timestampCount == quality.elementCount && baseline.timestampCount == baseline.elementCount;
+        const double delta = now - first;
+        m_scoreTable->setItem(row, 3, centeredItem(comparable
+            ? (delta > .05 ? QStringLiteral("+") : QString()) + QString::number(delta, 'f', 1) : QStringLiteral("—")));
+    }
     m_issues->setIssues(current);
     m_comparison->setCounts(before, current, hasBefore, hasCurrent);
     updateComparisonTable(before, hasBefore, current, hasCurrent);
 
-    m_run->setText(hasCurrent ? tr("重新检查并刷新") : tr("运行六项检查"));
+    m_run->setText(quality.ok() ? tr("重新检查并评分") : tr("检查并生成评分"));
     m_run->setEnabled(!m_ctrl->busy() && m_ctrl->hasStats());
     m_repair->setEnabled(!m_ctrl->busy() && hasCurrent && current.totalIssues() > 0);
     m_focus->setEnabled(!m_ctrl->busy() && hasCurrent && current.totalIssues() > 0);
+    m_export->setEnabled(!m_ctrl->busy() && hasCurrent && quality.ok());
 
     QString explanation;
-    if (!hasCurrent) {
-        explanation = tr("修复后的旧检测结果已失效，正在或等待重新检查。重新检查完成后，问题数量对比会自动刷新。");
-    } else if (!current.complete()) {
-        explanation = tr("当前只完成部分检查。完整问题对比需要拓扑检查和道路属性检查都完成。");
+    if (!quality.ok()) {
+        explanation = tr("运行“检查并生成评分”后计算四维分数。编辑或清洗后旧评分失效，复查完成后刷新；N/A 表示无适用数据，不能理解为 0 分或 100 分。");
     } else {
-        explanation = tr("本页只展示检测到的问题数量和修复前后变化，不进行质量评分或优劣评价。质量评价区域保留为空，供后续模块接入。");
+        explanation = tr("权重：完整性 40% / 准确性 25% / 一致性 20% / 时效性 15%；无适用维度时按可用权重归一化。准确性为坐标与结构规则符合率，未与实测真值比对。\n");
+        explanation += tr("评价时点：%1 UTC（本图层前后对比固定）；OSM 更新时间覆盖 %2/%3，未来时间 %4。时效半衰期 %5 天，缺失时间不参与时效均值，未来时间记 0 分；修改时间不等同于实地核验时间。\n")
+            .arg(quality.evaluatedAt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")))
+            .arg(quality.timestampCount).arg(quality.elementCount).arg(quality.futureTimestampCount)
+            .arg(quality.freshnessHalfLifeDays, 0, 'f', 0);
+        if (quality.provisional()) explanation += tr("当前为部分数据参考分，不能代表完整四维评价。\n");
+        explanation += tr("子指标在维度内等权；以下为全量检查数 / 未通过数 / 分数：\n");
+        for (const auto &dimension : quality.dimensions) for (const auto &metric : dimension.metrics)
+            explanation += tr("%1：%2 / %3 / %4\n").arg(metric.name).arg(metric.checked).arg(metric.failed)
+                .arg(metric.checked ? QString::number(metric.score(), 'f', 1) : tr("N/A"));
+        explanation += tr("待确认悬挂、道路等级建议、单行方向待核实线索与孤立节点不直接扣分；问题数量仍保留供人工核查。首次评分基线保留至重新解析文件。");
     }
+    m_explanation->setTextFormat(Qt::PlainText);
     m_explanation->setText(explanation);
 
     const QString lastRepair = m_ctrl->cleanSummaryText();

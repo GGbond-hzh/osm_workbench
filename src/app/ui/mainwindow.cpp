@@ -846,6 +846,11 @@ void MainWindow::registerHandlers()
         { QStringLiteral("edit.delete"), [this] { m_editorDock->deleteCurrentNode(); } },
         { QStringLiteral("job2.allchecks"), [this] { actAllChecks(); } },
         { QStringLiteral("job2.clean.auto"), [this] { actAutoClean(); } },
+        { QStringLiteral("job2.quality.score"), [this] {
+            m_qualityDashboardDock->show();
+            m_qualityDashboardDock->raise();
+            m_ctrl->runAllChecks();
+        } },
         { QStringLiteral("job2.quality.dashboard"), [this] {
             m_qualityDashboardDock->refresh();
             m_qualityDashboardDock->show();
@@ -2630,6 +2635,7 @@ void MainWindow::updateActionStates()
     setEnabled("job2.allchecks", !busy && hasStats);
     // 清洗同样必须先有数据：它要在完整要素上改，没有解析过就点它只是搞错顺序
     setEnabled("job2.clean.auto", !busy && hasStats);
+    setEnabled("job2.quality.score", !busy && hasStats);
     setEnabled("job2.quality.dashboard", !busy && hasStats);
     setEnabled("job2.attr.roadname", !busy && hasStats);
     setEnabled("job2.attr.roadclass", !busy && hasStats);

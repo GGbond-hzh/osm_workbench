@@ -14,6 +14,7 @@
 #include "data/osm/osmdata.h"
 
 #include <QXmlStreamReader>
+#include <QDateTime>
 
 namespace osm {
 
@@ -67,6 +68,13 @@ bool XmlOsmParser::parse(QIODevice &in, OsmData &out, QString *error,
         if (xml.tokenType() == QXmlStreamReader::StartElement) {
             const auto name = xml.name();
             const auto attrs = xml.attributes();
+            const auto timestamp = [&] {
+                const auto value = attrs.value(QLatin1String("timestamp"));
+                const auto date = QDateTime::fromString(value.toString(), Qt::ISODateWithMs);
+                // A timezone-free value depends on the reader's machine timezone.
+                return date.isValid() && date.timeSpec() != Qt::LocalTime
+                    ? date.toMSecsSinceEpoch() : kUnknownTimestamp;
+            };
             if (name == QLatin1String("bounds")) {
                 out.bounds.valid = true;
                 out.bounds.minLat = attrs.value(QLatin1String("minlat")).toDouble();
@@ -76,6 +84,7 @@ bool XmlOsmParser::parse(QIODevice &in, OsmData &out, QString *error,
             } else if (name == QLatin1String("node")) {
                 ctx = Context::Node;
                 node = Node{};
+                node.timestampMs = timestamp();
                 bool okId = false, okLat = false, okLon = false;
                 node.id = attrs.value(QLatin1String("id")).toLongLong(&okId);
                 node.lat = attrs.value(QLatin1String("lat")).toDouble(&okLat);
@@ -88,6 +97,7 @@ bool XmlOsmParser::parse(QIODevice &in, OsmData &out, QString *error,
             } else if (name == QLatin1String("way")) {
                 ctx = Context::Way;
                 way = Way{};
+                way.timestampMs = timestamp();
                 bool okId = false;
                 way.id = attrs.value(QLatin1String("id")).toLongLong(&okId);
                 if (!okId) {
@@ -98,6 +108,7 @@ bool XmlOsmParser::parse(QIODevice &in, OsmData &out, QString *error,
             } else if (name == QLatin1String("relation")) {
                 ctx = Context::Relation;
                 relation = Relation{};
+                relation.timestampMs = timestamp();
                 bool okId = false;
                 relation.id = attrs.value(QLatin1String("id")).toLongLong(&okId);
                 if (!okId) {

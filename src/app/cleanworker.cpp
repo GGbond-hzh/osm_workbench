@@ -81,6 +81,7 @@ int scaled(double ratio, int offset, int span)
 CleanWorker::CleanWorker(QObject *parent)
     : QObject(parent)
 {
+    qRegisterMetaType<std::shared_ptr<osm::qa::QualityComparison>>();
     m_checkOptions.maxIssuesPerType = kIssueLimit;
     // 吸附半径必须与检查的邻域半径一致：检查判定「确认断链」的依据就是这个
     // 半径内存在其他道路，两者的数字一旦不一致，就会出现「确认了却吸不到」
@@ -144,6 +145,13 @@ void CleanWorker::run()
             fail(report->error);
             return;
         }
+
+        auto quality = std::make_shared<osm::qa::QualityComparison>();
+        osm::qa::AttributeOptions scoreAttributeOptions;
+        scoreAttributeOptions.maxDetailsPerType = 0;
+        const auto scoreAttributes = osm::qa::checkAttributes(*data, scoreAttributeOptions, {}, &m_cancel);
+        quality->before = osm::qa::scoreQuality(*data, *report, scoreAttributes, m_qualityOptions, &m_cancel);
+        if (m_cancel.load()) { fail({}); return; }
 
         // ---- 阶段 3：清洗 ----
         emit phaseChanged(tr("删除孤立节点、合并重复节点、吸附悬挂端点"));
@@ -209,6 +217,11 @@ void CleanWorker::run()
             return;
         }
 
+        emit phaseChanged(tr("计算清洗后的四维质量评分"));
+        quality->after = osm::qa::scoreQuality(*cleaned.data, *remaining, *remainingAttributes,
+                                             m_qualityOptions, &m_cancel);
+        if (m_cancel.load()) { fail({}); return; }
+
         // ---- 阶段 6：地图场景 ----
         emit phaseChanged(tr("更新地图"));
         auto scene = app::buildMapScene(*cleaned.data, &m_cancel,
@@ -224,7 +237,7 @@ void CleanWorker::run()
         emit finished(std::move(cleaned.data), std::move(scene), std::move(remaining),
                       std::move(remainingAttributes),
                       std::make_shared<osm::cleaner::CleanReport>(cleaned.report), recheckMs,
-                      timer.elapsed(), net);
+                      timer.elapsed(), net, std::move(quality));
     } catch (const std::exception &e) {
         fail(tr("自动清洗失败：%1").arg(QString::fromUtf8(e.what())));
     }

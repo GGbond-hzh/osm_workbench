@@ -19,6 +19,8 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <algorithm>
+#include <QDateTime>
 
 using QL1S = QLatin1String;
 
@@ -76,6 +78,7 @@ class TstExportWorker : public QObject
     Q_OBJECT
 private slots:
     void mergeReferencesAndDeduplicate();
+    void mergedMetadataUsesLatestKnownSource();
     void atomicFailureAndCancel();
     void exportOsmToOsmx();
     void exportOsmToJson();
@@ -86,6 +89,27 @@ private slots:
     void cancelFailsWithCancelMessage();
     void jsonExportReportsWriteProgress();
 };
+
+void TstExportWorker::mergedMetadataUsesLatestKnownSource()
+{
+    QTemporaryDir dir;
+    QStringList paths;
+    const QStringList dates{QStringLiteral("2025-01-01T00:00:00Z"), QStringLiteral("2026-01-01T00:00:00Z")};
+    for (int i = 0; i < 2; ++i) {
+        const auto path = dir.filePath(QStringLiteral("source%1.osm").arg(i));
+        QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QStringLiteral("<osm><node id=\"1\" lat=\"30\" lon=\"114\" timestamp=\"%1\"/></osm>").arg(dates[i]).toUtf8());
+        file.close(); paths << path;
+    }
+    for (int order = 0; order < 2; ++order) {
+        if (order) std::reverse(paths.begin(), paths.end());
+        ExportWorker worker; worker.setSourceFiles(paths);
+        const auto output = dir.filePath(QStringLiteral("merged%1.osmx").arg(order)); worker.setOutputFile(output);
+        QSignalSpy success(&worker, &ExportWorker::exportFinished); worker.run(); QCOMPARE(success.size(), 1);
+        const auto data = readOsmxOrFail(output); QCOMPARE(data.nodes.size(), 1);
+        QCOMPARE(data.nodes[1].timestampMs, QDateTime::fromString(dates[1], Qt::ISODate).toMSecsSinceEpoch());
+    }
+}
 
 void TstExportWorker::exportOsmToOsmx()
 {

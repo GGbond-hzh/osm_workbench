@@ -48,6 +48,16 @@ QualityScoreRing::QualityScoreRing(QWidget *parent)
 void QualityScoreRing::setPlaceholder(const QString &message)
 {
     m_message = message;
+    m_report = {};
+    setAccessibleName(message);
+    update();
+}
+
+void QualityScoreRing::setReport(const osm::qa::QualityReport &report)
+{
+    m_report = report;
+    m_message.clear();
+    setAccessibleName(tr("质量评分 %1").arg(report.ok() ? QString::number(report.total, 'f', 1) : tr("无法评估")));
     update();
 }
 
@@ -70,40 +80,30 @@ void QualityScoreRing::paintEvent(QPaintEvent *)
     const QRectF panel = QRectF(rect()).adjusted(1, 1, -1, -1);
     paintPanel(painter, panel, theme);
 
-    const double side = std::min(panel.height() - 24.0, panel.width() * 0.52);
-    const QRectF ring(panel.left() + 16.0, panel.center().y() - side / 2.0, side, side);
-    const QRectF arc = ring.adjusted(9, 9, -9, -9);
-
+    const double side = std::min(panel.height() - 65.0, panel.width() - 42.0);
+    const QRectF ring(panel.center().x() - side / 2, panel.top() + 15, side, side);
+    const QRectF arc = ring.adjusted(7, 7, -7, -7);
     painter.setBrush(Qt::NoBrush);
-    QPen dashed(theme.bg4, 9, Qt::DashLine, Qt::RoundCap);
-    dashed.setDashPattern({2.0, 2.0});
-    painter.setPen(dashed);
-    painter.drawArc(arc, 0, 360 * 16);
-
-    painter.setFont(scaledFont(font(), 1.55, true));
-    painter.setPen(theme.text3);
-    painter.drawText(ring.adjusted(0, -8, 0, -8), Qt::AlignCenter, QStringLiteral("—"));
-
-    painter.setFont(scaledFont(font(), 0.76));
+    painter.setPen(QPen(theme.bg4, 9, Qt::SolidLine, Qt::RoundCap));
+    painter.drawEllipse(arc);
+    if (m_report.ok()) {
+        painter.setPen(QPen(theme.accent, 9, Qt::SolidLine, Qt::RoundCap));
+        painter.drawArc(arc, 90 * 16, -qRound(m_report.total * 3.6 * 16));
+    }
+    painter.setFont(scaledFont(font(), 1.8, true));
+    painter.setPen(theme.text0);
+    painter.drawText(ring.adjusted(0, -8, 0, -8), Qt::AlignCenter,
+                     m_report.ok() ? QString::number(m_report.total, 'f', 1) : QStringLiteral("—"));
+    painter.setFont(scaledFont(font(), .72));
     painter.setPen(theme.text2);
-    painter.drawText(ring.adjusted(0, ring.height() * 0.52, 0, 0),
-                     Qt::AlignHCenter | Qt::AlignTop, tr("质量评分图表"));
-
-    const QRectF textArea(ring.right() + 12.0, panel.top() + 22.0,
-                          panel.right() - ring.right() - 24.0,
-                          panel.height() - 44.0);
-    painter.setFont(scaledFont(font(), 0.96, true));
-    painter.setPen(theme.text2);
-    painter.drawText(textArea, Qt::AlignLeft | Qt::AlignTop, tr("质量评价待接入"));
-    painter.setFont(scaledFont(font(), 0.76));
-    painter.setPen(theme.text3);
-    painter.drawText(textArea.adjusted(0, 34, 0, 0),
-                     Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
-                     m_message.isEmpty()
-                         ? tr("当前仅展示检测问题与修复变化，不计算质量分。")
-                         : m_message);
+    painter.drawText(ring.adjusted(0, side * .59, 0, 0), Qt::AlignHCenter | Qt::AlignTop, tr("参考总分 / 100"));
+    const QRectF caption(panel.left() + 8, ring.bottom() + 7, panel.width() - 16, 39);
+    painter.setFont(scaledFont(font(), .74));
+    painter.drawText(caption, Qt::AlignCenter | Qt::TextWordWrap,
+        m_report.ok() ? tr("%1/4 维可评估%2").arg(m_report.availableDimensions)
+            .arg(m_report.provisional() ? tr(" · 部分数据") : QString())
+        : (m_message.isEmpty() ? tr("运行检查后生成评分") : m_message));
 }
-
 QualityRadarChart::QualityRadarChart(QWidget *parent)
     : QWidget(parent)
 {
@@ -116,6 +116,16 @@ QualityRadarChart::QualityRadarChart(QWidget *parent)
 void QualityRadarChart::setPlaceholder(const QString &message)
 {
     m_message = message;
+    m_report = {};
+    setAccessibleName(message);
+    update();
+}
+
+void QualityRadarChart::setReport(const osm::qa::QualityReport &report)
+{
+    m_report = report;
+    m_message.clear();
+    setAccessibleName(tr("质量评分 %1").arg(report.ok() ? QString::number(report.total, 'f', 1) : tr("无法评估")));
     update();
 }
 
@@ -166,11 +176,35 @@ void QualityRadarChart::paintEvent(QPaintEvent *)
         painter.drawLine(center, pointAt(angle, 1.0));
     }
 
-    painter.setFont(scaledFont(font(), 0.70));
-    painter.setPen(theme.text3);
-    painter.drawText(QRectF(center.x() - 70, center.y() - 16, 140, 32),
-                     Qt::AlignCenter | Qt::TextWordWrap,
-                     m_message.isEmpty() ? tr("质量评价待接入") : m_message);
+    if (m_report.ok()) {
+        QPolygonF values;
+        bool complete = true;
+        for (int i = 0; i < 4; ++i) {
+            const auto &dimension = m_report.dimensions[i];
+            if (!dimension.available) complete = false;
+            values << pointAt(angles[i], dimension.available ? dimension.score / 100.0 : 0);
+        }
+        if (complete) {
+            QColor fill = theme.accent; fill.setAlpha(55);
+            painter.setBrush(fill);
+            painter.setPen(QPen(theme.accent, 2));
+            painter.drawPolygon(values);
+        }
+        // Missing axes are not zero scores: draw only observed points/segments.
+        painter.setBrush(theme.accent);
+        painter.setPen(QPen(theme.accent, 2));
+        for (int i = 0; i < 4; ++i) if (m_report.dimensions[i].available) {
+            painter.drawEllipse(values[i], 3, 3);
+            const int next = (i + 1) % 4;
+            if (!complete && m_report.dimensions[next].available) painter.drawLine(values[i], values[next]);
+        }
+    } else {
+        painter.setFont(scaledFont(font(), .70));
+        painter.setPen(theme.text3);
+        painter.drawText(QRectF(center.x() - 65, center.y() - 16, 130, 32),
+                         Qt::AlignCenter | Qt::TextWordWrap,
+                         m_message.isEmpty() ? tr("等待评分") : m_message);
+    }
 
     const QString labels[] = { tr("完整性"), tr("准确性"), tr("一致性"), tr("时效性") };
     painter.setFont(scaledFont(font(), 0.68));
@@ -188,9 +222,9 @@ void QualityRadarChart::paintEvent(QPaintEvent *)
         Qt::AlignHCenter | Qt::AlignBottom, Qt::AlignRight | Qt::AlignVCenter
     };
     for (int i = 0; i < 4; ++i)
-        painter.drawText(labelRects[i], alignments[i], labels[i]);
+        painter.drawText(labelRects[i], alignments[i], labels[i] + (m_report.ok()
+            ? QStringLiteral("\n") + (m_report.dimensions[i].available ? QString::number(m_report.dimensions[i].score, 'f', 1) : tr("N/A")) : QString()));
 }
-
 IssueDistributionChart::IssueDistributionChart(QWidget *parent)
     : QWidget(parent)
 {

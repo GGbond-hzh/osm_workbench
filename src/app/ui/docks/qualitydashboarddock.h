@@ -61,9 +61,11 @@ private:
     IssueDistributionChart *m_issues = nullptr;
     BeforeAfterChart *m_comparison = nullptr;
     QTableWidget *m_table = nullptr;
+    QTableWidget *m_scoreTable = nullptr;
     QPushButton *m_run = nullptr;
     QPushButton *m_repair = nullptr;
     QPushButton *m_focus = nullptr;
+    QPushButton *m_export = nullptr;
 };
 
 } // namespace app

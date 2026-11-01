@@ -1,5 +1,7 @@
 # OSM 数据工作台（osm_workbench）
 
+已实现四维数据质量评分：完整性、准确性、一致性、时效性，默认权重为 40% / 25% / 20% / 15%。导入文件后使用“数据质量评分”或质量仪表盘的“检查并生成评分”；自动清洗后会刷新评分并保留首次基线。CLI 可使用 `osm_cli <文件> --quality`；GUI“导出评分报告…”和 CLI `--quality-report report.html`（或 `.json`）可导出评分依据。缺少时间等元数据时显示 N/A 和覆盖率；准确性为规则符合率，包含零长度线段检查。公式、适用范围与 OSMX v1/v2 兼容说明见 [四维评分说明](docs/design/quality-scoring.md)。
+
 OSM 数据导入与处理工具：OSM XML/PBF 解析、.osmx 中间格式、统计与拓扑质检，并向通用 GIS 核心库演进（QGIS 风格的数据模型与数据提供抽象）。
 
 技术栈：Qt 6.5+ / C++17 / CMake / Qt Test；GUI 基于 QtWidgets（`QMainWindow` + 停靠面板，仿 merkaartor 的桌面 GIS 布局），目标平台 Windows 桌面。可选依赖：GEOS（几何计算，已接入）、SpatiaLite（SQLite 空间扩展，已接入）、PostgreSQL + PostGIS（已接入）。
