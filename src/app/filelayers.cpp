@@ -75,6 +75,57 @@ void AppController::captureIssueBaseline()
         layer.issueBaseline = snapshot;
 }
 
+osm::qa::QualityReport AppController::qualityBaseline() const
+{
+    const int index = layerIndex(m_activeLayerId);
+    return index >= 0 ? m_fileLayers[index].qualityBaseline : osm::qa::QualityReport{};
+}
+
+osm::qa::QualityOptions AppController::qualityOptions() const
+{
+    const int index = layerIndex(m_activeLayerId);
+    auto options = index >= 0 ? m_fileLayers[index].qualityOptions : osm::qa::QualityOptions{};
+    options.evaluatedAt = QDateTime::currentDateTimeUtc();
+    return options;
+}
+
+bool AppController::setQualityOptions(const osm::qa::QualityOptions &options, QString *error)
+{
+    return setLayerQualityOptions(m_activeLayerId, options, error);
+}
+
+bool AppController::setLayerQualityOptions(const QString &id, const osm::qa::QualityOptions &options, QString *error)
+{
+    if (error) error->clear();
+    QString message = osm::qa::validateQualityOptions(options);
+    const int index = layerIndex(id);
+    if (busy() || index < 0) message = tr("请在任务结束后选中一个文件图层设置评分参数。");
+    if (!message.isEmpty()) { if (error) *error = message; return false; }
+    auto normalized = options;
+    double sum = 0; for (double w : normalized.weights) sum += w;
+    for (double &w : normalized.weights) w /= sum;
+    message = osm::qa::validateQualityOptions(normalized);
+    if (!message.isEmpty()) { if (error) *error = message; return false; }
+    for (auto &group : normalized.requiredTagGroups) {
+        auto keys = group.split(QLatin1Char('|'));
+        for (auto &key : keys) key = key.trimmed();
+        keys.removeDuplicates(); group = keys.join(QLatin1Char('|'));
+    }
+    normalized.requiredTagGroups.removeDuplicates();
+    auto &layer = m_fileLayers[index];
+    const auto &old = layer.qualityOptions;
+    if (normalized.profile == old.profile && normalized.requiredTagGroups == old.requiredTagGroups
+        && normalized.weights == old.weights && normalized.freshnessHalfLifeDays == old.freshnessHalfLifeDays
+        && normalized.recentDays == old.recentDays && normalized.staleDays == old.staleDays
+        && normalized.evidenceFile == old.evidenceFile) return true;
+    layer.qualityOptions = normalized;
+    // A different scoring configuration establishes a new baseline, even with cached checks.
+    layer.quality = {}; layer.qualityBaseline = {};
+    if (id == m_activeLayerId) { m_qualityReport = {}; emit statsChanged(); }
+    emit qualityOptionsChanged();
+    return true;
+}
+
 void AppController::saveActiveLayer()
 {
     const int index = layerIndex(m_activeLayerId);
@@ -86,6 +137,8 @@ void AppController::saveActiveLayer()
     layer.elapsedMs = m_elapsedMs;
     layer.peakMemoryBytes = m_peakMemoryBytes;
     layer.topology = m_topologyReport;
+    layer.quality = m_qualityReport;
+    if (m_qualityReport.ok() && !layer.qualityBaseline.ok()) layer.qualityBaseline = m_qualityReport;
     layer.attributes = m_attributeReport;
     layer.attributesElapsedMs = m_attributesElapsedMs;
     layer.allChecksElapsedMs = m_allChecksElapsedMs;
@@ -131,6 +184,7 @@ void AppController::restoreActiveLayer()
         m_peakMemoryBytes = layer.peakMemoryBytes;
         refreshStatistics();
         m_topologyReport = layer.topology;
+        m_qualityReport = layer.quality;
         m_attributeReport = layer.attributes;
         m_attributesElapsedMs = layer.attributesElapsedMs;
         m_allChecksElapsedMs = layer.allChecksElapsedMs;

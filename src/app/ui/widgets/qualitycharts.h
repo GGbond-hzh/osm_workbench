@@ -2,14 +2,13 @@
 // qualitycharts.h —— 仪表盘自绘图表
 // 所属：src/app/ui/widgets（osm_workbench 可执行目标）
 //
-// 作用：提供总分环占位、四维雷达占位、问题分布条形图和修复前后问题数量对比。
-// 思路：当前需求不实现质量评价，因此评分图表只保留结构并显示“待接入”；
-//       问题分布与前后对比直接消费 IssueSnapshot 的原始检测计数。
+// 作用：提供评分环、四维雷达、问题分布和修复前后问题数量对比。
 // ============================================================================
 
 #pragma once
 
 #include "issuecounts.h"
+#include "algo/qa/qualityscore.h"
 
 #include <QWidget>
 
@@ -20,6 +19,7 @@ class QualityScoreRing : public QWidget
 public:
     explicit QualityScoreRing(QWidget *parent = nullptr);
     void setPlaceholder(const QString &message = {});
+    void setReport(const osm::qa::QualityReport &report);
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
 
@@ -28,6 +28,7 @@ protected:
 
 private:
     QString m_message;
+    osm::qa::QualityReport m_report;
 };
 
 class QualityRadarChart : public QWidget
@@ -35,6 +36,7 @@ class QualityRadarChart : public QWidget
 public:
     explicit QualityRadarChart(QWidget *parent = nullptr);
     void setPlaceholder(const QString &message = {});
+    void setReport(const osm::qa::QualityReport &report);
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
 
@@ -43,6 +45,7 @@ protected:
 
 private:
     QString m_message;
+    osm::qa::QualityReport m_report;
 };
 
 class IssueDistributionChart : public QWidget

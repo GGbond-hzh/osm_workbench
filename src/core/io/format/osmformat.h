@@ -16,6 +16,6 @@ namespace osm::io {
 
 // .osmx 文件头 magic，对应字节 "OSMX"
 inline constexpr quint32 kMagic = 0x4F534D58u;
-inline constexpr quint32 kVersion = 1;
+inline constexpr quint32 kVersion = 2; // v2 adds per-element UTC timestamps; reader accepts v1.
 
 } // namespace osm::io

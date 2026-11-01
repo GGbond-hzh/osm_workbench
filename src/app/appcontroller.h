@@ -171,11 +171,18 @@ public:
     QString topologySummaryText() const { return m_topologyText; }
     double topologyElapsedMs() const { return m_topologyElapsedMs; }
     qint64 topologyPeakMemoryBytes() const { return m_topologyPeakMemoryBytes; }
-    // 仪表盘原始问题计数：不计算质量评分或评价结论。
+    // 仪表盘快照与四维评分，按文件图层独立保存。
     app::IssueSnapshot issueSnapshot() const;
     app::IssueSnapshot issueBaseline() const;
+    const osm::qa::QualityReport &qualityReport() const { return m_qualityReport; }
+    osm::qa::QualityReport qualityBaseline() const;
+    osm::qa::QualityOptions qualityOptions() const;
+    bool setQualityOptions(const osm::qa::QualityOptions &options, QString *error = nullptr);
+    bool setLayerQualityOptions(const QString &id, const osm::qa::QualityOptions &options,
+                                QString *error = nullptr);
 
 signals:
+    void qualityOptionsChanged();
     void editingChanged();
     void editApplied(int type, qint64 id);
     void editedFeatureReady(const app::MapSelection &selection);
@@ -228,7 +235,8 @@ private slots:
                          std::shared_ptr<osm::qa::TopologyReport> remaining,
                          std::shared_ptr<osm::qa::AttributeReport> remainingAttributes,
                          std::shared_ptr<osm::cleaner::CleanReport> report, double recheckMs,
-                         double elapsedMs, qint64 peakMemoryBytes);
+                         double elapsedMs, qint64 peakMemoryBytes,
+                         std::shared_ptr<osm::qa::QualityComparison> quality);
     void onCleanFailed(const QString &message);
 
 private:
@@ -288,6 +296,7 @@ private:
     QStringList m_exportLayerIds;
 
     std::shared_ptr<osm::qa::TopologyReport> m_topologyReport;
+    osm::qa::QualityReport m_qualityReport;
     QString m_topologyText;
     double m_topologyElapsedMs = 0.0;
     qint64 m_topologyPeakMemoryBytes = -1;

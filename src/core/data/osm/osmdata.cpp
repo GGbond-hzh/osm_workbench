@@ -61,6 +61,7 @@ void OsmData::extendBounds(const Node &node)
 
 void OsmData::addNode(const Node &node)
 {
+    if (retainElement && !retainElement(RelationMember::Type::Node, node.id)) return;
     extendBounds(node);
     if (!summaryOnly) {
         nodes.insert(node.id, node);
@@ -80,6 +81,7 @@ void OsmData::finalizeBounds()
 
 void OsmData::addWay(const Way &way)
 {
+    if (retainElement && !retainElement(RelationMember::Type::Way, way.id)) return;
     if (!summaryOnly) {
         ways.insert(way.id, way);
         return;
@@ -90,6 +92,7 @@ void OsmData::addWay(const Way &way)
 
 void OsmData::addRelation(const Relation &relation)
 {
+    if (retainElement && !retainElement(RelationMember::Type::Relation, relation.id)) return;
     if (!summaryOnly) {
         relations.insert(relation.id, relation);
         return;
@@ -100,17 +103,20 @@ void OsmData::addRelation(const Relation &relation)
 
 void OsmData::addNode(Node &&node)
 {
+    if (retainElement && !retainElement(RelationMember::Type::Node, node.id)) return;
     if (summaryOnly) { addNode(static_cast<const Node &>(node)); return; }
     extendBounds(node);
     nodes.insert(node.id, std::move(node));
 }
 void OsmData::addWay(Way &&way)
 {
+    if (retainElement && !retainElement(RelationMember::Type::Way, way.id)) return;
     if (summaryOnly) { addWay(static_cast<const Way &>(way)); return; }
     ways.insert(way.id, std::move(way));
 }
 void OsmData::addRelation(Relation &&relation)
 {
+    if (retainElement && !retainElement(RelationMember::Type::Relation, relation.id)) return;
     if (summaryOnly) { addRelation(static_cast<const Relation &>(relation)); return; }
     relations.insert(relation.id, std::move(relation));
 }

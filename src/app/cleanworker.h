@@ -22,6 +22,7 @@
 #include "algo/cleaner/topologyclean.h"
 #include "algo/qa/topologycheck.h"
 #include "algo/qa/attributecheck.h"
+#include "algo/qa/qualityscore.h"
 #include "mapscene.h"
 
 #include <QObject>
@@ -39,6 +40,7 @@ public:
     // 已有工作区编辑快照时直接用，避免清洗把之前的编辑成果丢掉
     void setData(std::shared_ptr<const osm::OsmData> data) { m_data = std::move(data); }
     void setSourceFile(const QString &path) { m_path = path; }
+    void setQualityOptions(const osm::qa::QualityOptions &options) { m_qualityOptions = options; }
     void setCheckOptions(const osm::qa::TopologyOptions &options);
     void setCleanOptions(const osm::cleaner::CleanOptions &options);
 
@@ -55,12 +57,14 @@ signals:
                   std::shared_ptr<osm::qa::TopologyReport> remaining,
                   std::shared_ptr<osm::qa::AttributeReport> remainingAttributes,
                   std::shared_ptr<osm::cleaner::CleanReport> report, double recheckMs,
-                  double elapsedMs, qint64 peakMemoryBytes);
+                  double elapsedMs, qint64 peakMemoryBytes,
+                  std::shared_ptr<osm::qa::QualityComparison> quality);
     void failed(const QString &message);
 
 private:
     std::shared_ptr<const osm::OsmData> m_data;
     QString m_path;
+    osm::qa::QualityOptions m_qualityOptions;
     osm::qa::TopologyOptions m_checkOptions;
     osm::cleaner::CleanOptions m_cleanOptions;
     std::atomic_bool m_cancel{false};

@@ -787,6 +787,7 @@ void MainWindow::connectController()
     connect(m_ctrl, &AppController::layersChanged, this, &MainWindow::onLayersChanged);
     // 图层集合变了（增删、显隐、要素开关、叠放顺序）就意味着工程文件该重写了
     connect(m_ctrl, &AppController::layersChanged, this, &MainWindow::markProjectDirty);
+    connect(m_ctrl, &AppController::qualityOptionsChanged, this, &MainWindow::markProjectDirty);
     connect(m_ctrl, &AppController::filesLoadFinished, this, [this] {
         setStatusText(tr("文件图层加载完成"), QString());
         updateActionStates();
@@ -846,6 +847,11 @@ void MainWindow::registerHandlers()
         { QStringLiteral("edit.delete"), [this] { m_editorDock->deleteCurrentNode(); } },
         { QStringLiteral("job2.allchecks"), [this] { actAllChecks(); } },
         { QStringLiteral("job2.clean.auto"), [this] { actAutoClean(); } },
+        { QStringLiteral("job2.quality.score"), [this] {
+            m_qualityDashboardDock->show();
+            m_qualityDashboardDock->raise();
+            m_ctrl->runAllChecks();
+        } },
         { QStringLiteral("job2.quality.dashboard"), [this] {
             m_qualityDashboardDock->refresh();
             m_qualityDashboardDock->show();
@@ -961,6 +967,7 @@ void MainWindow::actNewWorkspace()
     m_projectDirty = false;
     m_projectRestorePending = false;
     m_projectActiveLayerPath.clear();
+    m_projectQualityOptions.clear();
     addEvent(tr("已新建工作区"), EventKind::Info);
     setStatusText(tr("就绪"), QString());
     updateWindowTitle();
@@ -1121,6 +1128,10 @@ bool MainWindow::openProject(const QString &path)
             }
         }
     }
+
+    m_projectQualityOptions.clear();
+    for (const ResolvedLayer &item : std::as_const(resolved))
+        m_projectQualityOptions.insert(item.absolutePath, item.entry->qualityOptions);
 
     if (!paths.isEmpty())
         m_ctrl->addFiles(paths);
@@ -1414,6 +1425,16 @@ void MainWindow::finishProjectRestore()
     if (m_ctrl->filesLoading())
         return;                       // 等 filesLoadFinished 再收尾
 
+    for (auto it = m_projectQualityOptions.cbegin(); it != m_projectQualityOptions.cend(); ++it) {
+        const auto id = m_ctrl->fileLayerId(it.key());
+        QString error;
+        if (!id.isEmpty() && !m_ctrl->setLayerQualityOptions(id, it.value(), &error)) {
+            m_projectRestoreLost = true;
+            addEvent(tr("未恢复图层评分参数：%1（%2）").arg(it.key(), error), EventKind::Warning);
+        }
+    }
+    m_projectQualityOptions.clear();
+
     const int restored = m_dbRestoreIndex;
     m_pendingDbRestores.clear();
     m_dbRestoreIndex = 0;
@@ -1478,9 +1499,10 @@ bool MainWindow::saveProjectTo(const QString &projectPath)
     osm::project::Project project;
     project.applicationVersion = QCoreApplication::applicationVersion();
     for (const app::FileLayer &layer : m_ctrl->fileLayers()) {
-        const osm::project::Layer entry = osm::project::makeLayer(
+        osm::project::Layer entry = osm::project::makeLayer(
             projectPath, layer.path, layer.visible,
             (layer.elements & 1) != 0, (layer.elements & 2) != 0, (layer.elements & 4) != 0);
+        entry.qualityOptions = layer.qualityOptions;
         // activeLayer 存的是写入后的 path 文本（可能是相对路径），读回时按同一
         // 字段比对，工程文件被整体搬走也不会错位
         if (layer.id == m_ctrl->activeLayerId())
@@ -2630,6 +2652,7 @@ void MainWindow::updateActionStates()
     setEnabled("job2.allchecks", !busy && hasStats);
     // 清洗同样必须先有数据：它要在完整要素上改，没有解析过就点它只是搞错顺序
     setEnabled("job2.clean.auto", !busy && hasStats);
+    setEnabled("job2.quality.score", !busy && hasStats);
     setEnabled("job2.quality.dashboard", !busy && hasStats);
     setEnabled("job2.attr.roadname", !busy && hasStats);
     setEnabled("job2.attr.roadclass", !busy && hasStats);

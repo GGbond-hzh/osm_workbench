@@ -1,5 +1,11 @@
 # OSM 数据工作台（osm_workbench）
 
+可选增强：[离线道路参照与提取证据](docs/design/quality-evidence.md)支持参考覆盖率、匹配道路位置偏差和缺失引用边界核对。GUI 在“评分方案与参数…”选择证据清单，CLI 使用 `--quality-evidence manifest.json`；结果独立于四维规则总分，随报告导出，并按工程图层保存清单路径。`data/sample/quality-evidence` 提供人工合成样例验证流程。
+
+已实现四维数据质量评分：完整性、准确性、一致性、时效性，默认权重为 40% / 25% / 20% / 15%。导入文件后使用“数据质量评分”或质量仪表盘的“检查并生成评分”；自动清洗后会刷新评分并保留首次基线。CLI 可使用 `osm_cli <文件> --quality`；GUI“导出评分报告…”和 CLI `--quality-report report.html`（或 `.json`）可导出评分依据。缺少时间等元数据时显示 N/A 和覆盖率；准确性为规则符合率，包含零长度线段检查。公式、适用范围与 OSMX v1/v2 兼容说明见 [四维评分说明](docs/design/quality-scoring.md)。
+
+质量仪表盘的“评分方案与参数…”支持通用、道路命名、建筑地址、POI 名称方案，以及自定义属性组合、四维权重、时效半衰期和时间分段；CLI 对应 `--quality-profile` 等参数。业务方案只调整属性完整性，其余检查覆盖整份输入；必需属性是任务约定。报告同时展示五类时间分布、可评估权重和未进行实地准确性核验的说明。参数随文件图层写入 `.osmwp` 工程，重新打开后恢复；评分结果与首次基线重新计算。
+
 OSM 数据导入与处理工具：OSM XML/PBF 解析、.osmx 中间格式、统计与拓扑质检，并向通用 GIS 核心库演进（QGIS 风格的数据模型与数据提供抽象）。
 
 技术栈：Qt 6.5+ / C++17 / CMake / Qt Test；GUI 基于 QtWidgets（`QMainWindow` + 停靠面板，仿 merkaartor 的桌面 GIS 布局），目标平台 Windows 桌面。可选依赖：GEOS（几何计算，已接入）、SpatiaLite（SQLite 空间扩展，已接入）、PostgreSQL + PostGIS（已接入）。

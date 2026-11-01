@@ -2,7 +2,14 @@
 #include "io/datacache.h"
 #include "support/cacheenvironment.h"
 #include "ui/docks/allchecksdock.h"
+#include "ui/docks/qualitydashboarddock.h"
 #include <QPushButton>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QLineEdit>
+#include <QTimer>
 #include <QTableWidget>
 #include "maprenderer.h"
 #include "io/format/osmbinaryreader.h"
@@ -51,6 +58,9 @@ private slots:
     void independentFilesStatisticsReportsAndExport();
     void attributeCacheAndInvalidation();
     void oneClickSixChecks();
+    void qualityScoreLifecycle();
+    void qualityConfigurationLifecycle();
+    void editingPreservesSourceTimestamp();
     void duplicateFailureRetryAndCancel();
     void treeCheckboxesSelectionAndRemoval();
     void compositingOrderAndVisibility();
@@ -429,6 +439,130 @@ void TstLayers::oneClickSixChecks()
     dock.refresh(); QCOMPARE(table->item(0, 2)->text(), QString("未检查"));
     controller.clearWorkspace(); QVERIFY(!osm::io::cachedParsedData(a));
 }
+void TstLayers::editingPreservesSourceTimestamp()
+{
+    osm::OsmData data;
+    osm::Node a{1, 30, 114, {}}, b{2, 30, 115, {}}; a.timestampMs = 1234567; b.timestampMs = 2345678;
+    data.addNode(a); data.addNode(b);
+    osm::Way way{10, {1, 2}, {{"highway", "residential"}}}; way.timestampMs = 3456789; data.addWay(way);
+    osm::Relation relation; relation.id = 20; relation.timestampMs = 4567890;
+    relation.members = {{osm::RelationMember::Type::Way, 10, {}}}; data.addRelation(relation);
+    app::EditRequest request; request.id = 1; request.lat = 31; request.lon = 114;
+    auto result = app::applyEdit(data, request); QVERIFY(result.data);
+    QCOMPARE(result.data->nodes[1].timestampMs, a.timestampMs);
+    request = {}; request.type = 1; request.id = 10; request.nodeIds = {1, 2}; request.tags = {{"name", "Updated"}};
+    result = app::applyEdit(*result.data, request); QVERIFY(result.data);
+    QCOMPARE(result.data->ways[10].timestampMs, way.timestampMs);
+    request = {}; request.type = 2; request.id = 20; request.members = relation.members; request.tags = {{"type", "route"}};
+    result = app::applyEdit(*result.data, request); QVERIFY(result.data);
+    QCOMPARE(result.data->relations[20].timestampMs, relation.timestampMs);
+    request = {}; request.lat = 30; request.lon = 116;
+    result = app::applyEdit(*result.data, request); QVERIFY(result.data);
+    QCOMPARE(result.data->nodes[result.id].timestampMs, osm::kUnknownTimestamp);
+}
+
+void TstLayers::qualityConfigurationLifecycle()
+{
+    QTemporaryDir dir;
+    const auto a = writeCleanable(dir.filePath("options-a.osm"), 110);
+    const auto b = writeSquare(dir.filePath("options-b.osm"), 114);
+    AppController controller; app::QualityDashboardDock dashboard(&controller);
+    QVERIFY(controller.addFiles({a, b})); QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    const auto idA = controller.fileLayers()[0].id, idB = controller.fileLayers()[1].id;
+    QVERIFY(controller.activateLayer(idA)); controller.runAllChecks(); QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    QVERIFY(controller.qualityBaseline().ok());
+    const auto *topology = controller.topologyReport();
+    auto *settings = dashboard.findChild<QPushButton *>(QStringLiteral("ConfigureQualityScoring"));
+    QVERIFY(settings); QVERIFY(settings->isEnabled());
+    QTimer::singleShot(3000, &dashboard, [&] {
+        if (auto *dialog = dashboard.findChild<QDialog *>(QStringLiteral("QualityOptionsDialog"))) dialog->reject();
+    });
+    QTimer::singleShot(0, &dashboard, [&] {
+        auto *dialog = dashboard.findChild<QDialog *>(QStringLiteral("QualityOptionsDialog"));
+        QVERIFY(dialog);
+        auto *profile = dialog->findChild<QComboBox *>(QStringLiteral("QualityProfile"));
+        auto *rules = dialog->findChild<QLineEdit *>(QStringLiteral("QualityRequiredTags"));
+        auto *half = dialog->findChild<QDoubleSpinBox *>(QStringLiteral("QualityHalfLife"));
+        QVERIFY(profile && rules && half);
+        profile->setCurrentIndex(1); rules->setText(QStringLiteral("name|ref;maxspeed")); half->setValue(730);
+        dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+    });
+    settings->click(); // Exercise the actual settings dialog and controller connection.
+    QCOMPARE(controller.qualityOptions().profile, osm::qa::QualityProfile::Roads);
+    QCOMPARE(controller.qualityOptions().freshnessHalfLifeDays, 730.0);
+    QVERIFY(!controller.qualityReport().ok()); QVERIFY(!controller.qualityBaseline().ok());
+    QCOMPARE(controller.topologyReport(), topology); // Cached checks can be reused, stale scores cannot.
+    controller.runAllChecks(); QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    QVERIFY(controller.qualityReport().ok());
+    QCOMPARE(controller.qualityReport().requiredTagGroups.size(), 2);
+    const auto baseline = controller.qualityBaseline();
+    QVERIFY(controller.activateLayer(idB)); QCOMPARE(controller.qualityOptions().profile, osm::qa::QualityProfile::General);
+    QVERIFY(controller.activateLayer(idA)); QCOMPARE(controller.qualityOptions().profile, osm::qa::QualityProfile::Roads);
+    controller.runAutoClean(); QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 15000);
+    QVERIFY(controller.qualityReport().ok());
+    QVERIFY(osm::qa::comparableQualityReports(controller.qualityReport(), baseline));
+    auto invalid = controller.qualityOptions(); invalid.staleDays = invalid.recentDays;
+    QString error; QVERIFY(!controller.setQualityOptions(invalid, &error)); QVERIFY(!error.isEmpty());
+    QCOMPARE(controller.qualityReport().freshnessHalfLifeDays, 730.0);
+}
+
+void TstLayers::qualityScoreLifecycle()
+{
+    QTemporaryDir dir;
+    const auto a = writeCleanable(dir.filePath("quality-a.osm"), 110);
+    const auto b = writeSquare(dir.filePath("quality-b.osm"), 114);
+    QFile source(a); QVERIFY(source.open(QIODevice::ReadOnly)); const auto original = source.readAll(); source.close();
+    AppController controller;
+    app::QualityDashboardDock dashboard(&controller);
+    auto *scores = dashboard.findChild<QTableWidget *>(QStringLiteral("QualityScoresTable"));
+    QVERIFY(scores);
+    auto *exportReport = dashboard.findChild<QPushButton *>(QStringLiteral("ExportQualityReport"));
+    QVERIFY(exportReport);
+    QVERIFY(controller.addFiles({a, b}));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    const auto idA = controller.fileLayers()[0].id, idB = controller.fileLayers()[1].id;
+    QVERIFY(controller.activateLayer(idA)); controller.runAllChecks();
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    QVERIFY(exportReport->isEnabled());
+    QVERIFY(controller.qualityReport().ok()); QVERIFY(controller.qualityBaseline().ok());
+    const auto baseline = controller.qualityBaseline();
+    QCOMPARE(scores->item(4, 2)->text(), QString::number(baseline.total, 'f', 1));
+    QCOMPARE(scores->item(3, 2)->text(), QStringLiteral("N/A"));
+    QCOMPARE(controller.qualityReport().availableDimensions, 3);
+    QVERIFY(controller.activateLayer(idB)); QVERIFY(!controller.qualityReport().ok()); QVERIFY(!controller.qualityBaseline().ok());
+    controller.runAllChecks(); QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000); QVERIFY(controller.qualityReport().ok());
+    QVERIFY(controller.activateLayer(idA)); QCOMPARE(controller.qualityReport().total, baseline.total);
+    QVERIFY(controller.beginEditing()); QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    app::EditRequest request; request.type = 1; request.id = 10;
+    request.nodeIds = controller.editableData()->ways[10].nodeIds;
+    request.tags = {{"building", "yes"}, {"name", "Edited"}};
+    QSignalSpy applied(&controller, &AppController::editApplied);
+    controller.submitEdit(request); QTRY_COMPARE_WITH_TIMEOUT(applied.size(), 1, 10000);
+    QVERIFY(!controller.qualityReport().ok()); QCOMPARE(controller.qualityBaseline().total, baseline.total);
+    QCOMPARE(scores->item(4, 2)->text(), QStringLiteral("N/A"));
+    QVERIFY(!exportReport->isEnabled());
+    QCOMPARE(scores->item(4, 1)->text(), QString::number(baseline.total, 'f', 1));
+    controller.stopEditing(); controller.runAllChecks(); QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    QVERIFY(controller.qualityReport().ok());
+    controller.runAutoClean(); QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 15000);
+    QVERIFY(controller.qualityReport().ok());
+    QVERIFY(controller.qualityReport().dimensions[2].score > baseline.dimensions[2].score);
+    QCOMPARE(controller.qualityBaseline().total, baseline.total);
+    QCOMPARE(controller.qualityReport().evaluatedAt, baseline.evaluatedAt);
+    QVERIFY(source.open(QIODevice::ReadOnly)); QCOMPARE(source.readAll(), original); source.close();
+    // Existing safety rule protects edited documents from destructive reloads.
+    QSignalSpy parseFailed(&controller, &AppController::parseFailed);
+    controller.parse(); QCOMPARE(parseFailed.size(), 1); QCOMPARE(controller.qualityBaseline().total, baseline.total);
+    QVERIFY(controller.activateLayer(idB));
+    controller.clearStatistics(); controller.parse(); QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    QVERIFY(!controller.qualityReport().ok()); QVERIFY(!controller.qualityBaseline().ok());
+    // Direct cleaning, before any score request, also establishes a pre-clean score.
+    AppController direct; QVERIFY(direct.addFiles({a})); QTRY_VERIFY_WITH_TIMEOUT(!direct.busy(), 10000);
+    direct.runAutoClean(); QTRY_VERIFY_WITH_TIMEOUT(!direct.busy(), 15000);
+    QVERIFY(direct.qualityBaseline().ok()); QVERIFY(direct.qualityReport().ok());
+    QVERIFY(direct.qualityReport().total > direct.qualityBaseline().total);
+}
+
 void TstLayers::editorReloadsFreshSource()
 {
     QTemporaryDir dir;const auto path=writeSquare(dir.filePath("fresh.osm"),110);

@@ -43,19 +43,19 @@ bool OsmBinaryWriter::write(QIODevice &out, const OsmData &data, QString *error)
     ds << quint64(data.nodes.size());
     for (auto it = data.nodes.cbegin(); it != data.nodes.cend(); ++it) {
         const Node &n = it.value();
-        ds << n.id << n.lat << n.lon << n.tags;
+        ds << n.id << n.lat << n.lon << n.tags << n.timestampMs;
     }
 
     ds << quint64(data.ways.size());
     for (auto it = data.ways.cbegin(); it != data.ways.cend(); ++it) {
         const Way &w = it.value();
-        ds << w.id << w.nodeIds << w.tags;
+        ds << w.id << w.nodeIds << w.tags << w.timestampMs;
     }
 
     ds << quint64(data.relations.size());
     for (auto it = data.relations.cbegin(); it != data.relations.cend(); ++it) {
         const Relation &r = it.value();
-        ds << r.id << r.members << r.tags;
+        ds << r.id << r.members << r.tags << r.timestampMs;
     }
 
     if (ds.status() != QDataStream::Ok)

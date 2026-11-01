@@ -69,6 +69,7 @@ class TstQualityDashboard : public QObject
 private slots:
     void chartsRenderAtDockWidth();
     void themeSwitchRedraws();
+    void scoresAndMissingAxisRender();
 };
 
 void TstQualityDashboard::chartsRenderAtDockWidth()
@@ -124,6 +125,24 @@ void TstQualityDashboard::themeSwitchRedraws()
     QVERIFY(!light.isNull());
     QVERIFY(dark != light);
     QVERIFY(opaquePixels(light) > 2000);
+}
+
+void TstQualityDashboard::scoresAndMissingAxisRender()
+{
+    osm::qa::QualityReport report; report.total = 75; report.availableDimensions = 4;
+    report.elementCount = report.timestampCount = 10;
+    for (auto &dimension : report.dimensions) { dimension.available = true; dimension.score = 75; }
+    app::QualityScoreRing ring; app::QualityRadarChart radar;
+    ring.setPlaceholder(); radar.setPlaceholder();
+    const auto emptyRing = renderWidget(&ring, QSize(176, 190));
+    const auto emptyRadar = renderWidget(&radar, QSize(220, 230));
+    ring.setReport(report); radar.setReport(report);
+    QVERIFY(renderWidget(&ring, QSize(176, 190)) != emptyRing);
+    const auto full = renderWidget(&radar, QSize(220, 230)); QVERIFY(full != emptyRadar);
+    report.dimensions[3].available = false; report.availableDimensions = 3; report.timestampCount = 0;
+    radar.setReport(report); const auto partial = renderWidget(&radar, QSize(220, 230));
+    QVERIFY(partial != full);
+    radar.setPlaceholder(); QCOMPARE(renderWidget(&radar, QSize(220, 230)), emptyRadar);
 }
 
 QTEST_MAIN(TstQualityDashboard)

@@ -12,11 +12,18 @@
 # 调用：顶层启用 enable_testing() 后引入；运行 `ctest --test-dir build`。
 # ============================================================================
 
-foreach(test_name tst_pbfparser tst_model tst_xmlparser tst_io tst_stats tst_topology tst_cleaner tst_attributeclean tst_featureid tst_fields tst_feature tst_crs tst_datasourceuri tst_memoryprovider tst_providerregistry tst_postgresprovider tst_projectfile)
+foreach(test_name tst_qualityscore tst_pbfparser tst_model tst_xmlparser tst_io tst_stats tst_topology tst_cleaner tst_attributeclean tst_featureid tst_fields tst_feature tst_crs tst_datasourceuri tst_memoryprovider tst_providerregistry tst_postgresprovider tst_projectfile)
     qt_add_executable(${test_name} ${test_name}.cpp)
     target_link_libraries(${test_name} PRIVATE osm_core Qt6::Test)
     add_test(NAME ${test_name} COMMAND ${test_name})
 endforeach()
+add_dependencies(tst_qualityscore osm_cli)
+
+qt_add_executable(tst_qualityevidence tst_qualityevidence.cpp)
+target_link_libraries(tst_qualityevidence PRIVATE osm_core Qt6::Test)
+target_compile_definitions(tst_qualityevidence PRIVATE EVIDENCE_SAMPLE_PATH="${CMAKE_SOURCE_DIR}/data/sample/quality-evidence")
+add_dependencies(tst_qualityevidence osm_cli)
+add_test(NAME tst_qualityevidence COMMAND tst_qualityevidence)
 
 add_test(NAME cli_stats_smoke
          COMMAND osm_cli ${CMAKE_SOURCE_DIR}/data/sample/sample.osm --stats)
@@ -76,6 +83,8 @@ endif()
 add_test(NAME tst_mapcanvas COMMAND tst_mapcanvas -platform offscreen)
 
 qt_add_executable(tst_layers
+    ${CMAKE_SOURCE_DIR}/src/app/ui/docks/qualitydashboarddock.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/widgets/qualitycharts.cpp
     tst_layers.cpp
     ${CMAKE_SOURCE_DIR}/src/app/editing.cpp
     ${CMAKE_SOURCE_DIR}/src/app/editmodel.cpp
@@ -108,6 +117,27 @@ if(WIN32)
     target_link_libraries(tst_layers PRIVATE psapi dwmapi)
 endif()
 add_test(NAME tst_layers COMMAND tst_layers -platform offscreen)
+
+# Exercise project restoration and real window actions with the same GUI sources.
+# Omit main.cpp and generated resource/translation sources; tests own QApplication.
+get_target_property(_osm_gui_sources osm_workbench SOURCES)
+set(_osm_workflow_sources)
+foreach(_source IN LISTS _osm_gui_sources)
+    if(_source MATCHES "\\.cpp$" AND NOT _source STREQUAL "main.cpp" AND NOT IS_ABSOLUTE "${_source}")
+        list(APPEND _osm_workflow_sources "${CMAKE_SOURCE_DIR}/src/app/${_source}")
+    endif()
+endforeach()
+qt_add_executable(tst_projectworkflow tst_projectworkflow.cpp ${_osm_workflow_sources})
+target_include_directories(tst_projectworkflow PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_projectworkflow PRIVATE osm_core Qt6::Test Qt6::Widgets)
+target_compile_definitions(tst_projectworkflow PRIVATE
+    EVIDENCE_SAMPLE_PATH="${CMAKE_SOURCE_DIR}/data/sample/quality-evidence"
+    TOPOLOGY_SAMPLE_PATH="${CMAKE_SOURCE_DIR}/data/sample/topology_sample.osm")
+if(WIN32)
+    target_link_libraries(tst_projectworkflow PRIVATE psapi dwmapi shell32)
+endif()
+add_test(NAME tst_projectworkflow COMMAND tst_projectworkflow -platform offscreen)
+set_tests_properties(tst_projectworkflow PROPERTIES TIMEOUT 90)
 
 qt_add_executable(tst_attributes
     tst_attributes.cpp

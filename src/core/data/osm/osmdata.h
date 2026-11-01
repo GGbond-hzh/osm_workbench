@@ -18,6 +18,7 @@
 #include "data/osm/element.h"
 
 #include <QHash>
+#include <functional>
 
 namespace osm {
 
@@ -52,6 +53,9 @@ public:
     // GUI 的概览和标签页只需要这些汇总数据。启用后不保留完整要素，
     // 使城市级 OSM/PBF 文件不会因模型常驻而耗尽内存。
     bool summaryOnly = false;
+    // Optional streaming selection for reference lookups; never used by normal imports.
+    // Kept across clear(), like summaryOnly, so parsers may reset their destination.
+    std::function<bool(RelationMember::Type, qint64)> retainElement;
     qint64 summaryNodeCount = 0;
     qint64 summaryWayCount = 0;
     qint64 summaryRelationCount = 0;

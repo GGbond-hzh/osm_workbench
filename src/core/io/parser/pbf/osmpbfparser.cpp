@@ -264,8 +264,55 @@ bool parseStringTable(const char *data, int len, QVector<QString> &table, QStrin
 }
 
 // Node：id(1,sint64)、keys(2,packed uint32)、vals(3,packed uint32)、lat(8,sint64)、lon(9,sint64)
+bool scaleTimestamp(qint64 value, qint64 granularity, qint64 &result)
+{
+    if (granularity <= 0 || value > std::numeric_limits<qint64>::max() / granularity
+        || value < std::numeric_limits<qint64>::min() / granularity) return false;
+    result = value * granularity;
+    return result != kUnknownTimestamp;
+}
+
+// Info.timestamp is int64; DenseInfo.timestamp is delta-coded sint64.
+bool parseInfo(const char *data, int len, qint64 granularity, qint64 &timestamp)
+{
+    Cursor c{data, len, 0};
+    while (!c.atEnd()) {
+        int field = 0, wire = 0;
+        if (!c.readTag(field, wire)) return false;
+        if (field == 2 && wire == 0) {
+            quint64 value = 0;
+            if (!c.readVarint(value) || !scaleTimestamp(qint64(value), granularity, timestamp)) return false;
+        } else if (!c.skip(wire)) return false;
+    }
+    return true;
+}
+
+bool parseDenseInfo(const char *data, int len, QVector<qint64> &deltas)
+{
+    Cursor c{data, len, 0};
+    while (!c.atEnd()) {
+        int field = 0, wire = 0;
+        if (!c.readTag(field, wire)) return false;
+        if (field == 2 && wire == 2) {
+            const char *p = nullptr; int n = 0;
+            if (!c.readBytes(p, n)) return false;
+            Cursor packed{p, n, 0};
+            while (!packed.atEnd()) {
+                quint64 value = 0;
+                if (!packed.readVarint(value)) return false;
+                deltas.append(zigzagDecode(value));
+            }
+        } else if (field == 2 && wire == 0) {
+            quint64 value = 0;
+            if (!c.readVarint(value)) return false;
+            deltas.append(zigzagDecode(value));
+        } else if (!c.skip(wire)) return false;
+    }
+    return true;
+}
+
 bool parseNode(const char *data, int len, const QVector<QString> &st,
-               qint64 granularity, qint64 latOffset, qint64 lonOffset, OsmData &out)
+               qint64 granularity, qint64 latOffset, qint64 lonOffset, qint64 dateGranularity, OsmData &out)
 {
     Cursor c{data, len, 0};
     Node node;
@@ -287,6 +334,9 @@ bool parseNode(const char *data, int len, const QVector<QString> &st,
             const char *p = nullptr; int n = 0;
             if (!c.readBytes(p, n)) return false;
             parsePackedVarints(p, n, vals);
+        } else if (field == 4 && wire == 2) {
+            const char *p = nullptr; int n = 0;
+            if (!c.readBytes(p, n) || !parseInfo(p, n, dateGranularity, node.timestampMs)) return false;
         } else if (field == 8 && wire == 0) {
             quint64 v = 0;
             if (!c.readVarint(v)) return false;
@@ -312,10 +362,11 @@ bool parseNode(const char *data, int len, const QVector<QString> &st,
 
 // DenseNodes：id(1)/lat(8)/lon(9) 均为 packed sint64（delta），keys_vals(10) 为 packed int32（delta，0 分隔节点）
 bool parseDenseNodes(const char *data, int len, const QVector<QString> &st,
-                     qint64 granularity, qint64 latOffset, qint64 lonOffset, OsmData &out)
+                     qint64 granularity, qint64 latOffset, qint64 lonOffset, qint64 dateGranularity, OsmData &out)
 {
     Cursor c{data, len, 0};
     QVector<qint64> ids, lats, lons;
+    QVector<qint64> timestamps;
     QVector<qint32> keysVals;
 
     while (!c.atEnd()) {
@@ -326,6 +377,9 @@ bool parseDenseNodes(const char *data, int len, const QVector<QString> &st,
             const char *p = nullptr; int n = 0;
             if (!c.readBytes(p, n)) return false;
             parsePackedSint64(p, n, ids);
+        } else if (field == 5 && wire == 2) {
+            const char *p = nullptr; int n = 0;
+            if (!c.readBytes(p, n) || !parseDenseInfo(p, n, timestamps)) return false;
         } else if (field == 8 && wire == 2) {
             const char *p = nullptr; int n = 0;
             if (!c.readBytes(p, n)) return false;
@@ -347,6 +401,8 @@ bool parseDenseNodes(const char *data, int len, const QVector<QString> &st,
     }
 
     if (ids.size() != lats.size() || ids.size() != lons.size()) return false;
+    if (!timestamps.isEmpty() && timestamps.size() != ids.size()) return false;
+    qint64 timestamp = 0;
     qint64 id = 0, lat = 0, lon = 0;
     const auto *idDeltas = ids.constData();
     const auto *latDeltas = lats.constData();
@@ -356,6 +412,13 @@ bool parseDenseNodes(const char *data, int len, const QVector<QString> &st,
         id += idDeltas[i]; lat += latDeltas[i]; lon += lonDeltas[i];
         Node node;
         node.id = id;
+        if (!timestamps.isEmpty()) {
+            const qint64 delta = timestamps[i];
+            if ((delta > 0 && timestamp > std::numeric_limits<qint64>::max() - delta)
+                || (delta < 0 && timestamp < std::numeric_limits<qint64>::min() - delta)) return false;
+            timestamp += delta;
+            if (!scaleTimestamp(timestamp, dateGranularity, node.timestampMs)) return false;
+        }
         node.lat = double(latOffset + granularity * lat) / 1e9;
         node.lon = double(lonOffset + granularity * lon) / 1e9;
 
@@ -376,7 +439,7 @@ bool parseDenseNodes(const char *data, int len, const QVector<QString> &st,
 }
 
 // Way：id(1,int64)、keys(2)、vals(3)、refs(8, packed sint64 delta)
-bool parseWay(const char *data, int len, const QVector<QString> &st, OsmData &out)
+bool parseWay(const char *data, int len, const QVector<QString> &st, qint64 dateGranularity, OsmData &out)
 {
     Cursor c{data, len, 0};
     Way way;
@@ -399,6 +462,9 @@ bool parseWay(const char *data, int len, const QVector<QString> &st, OsmData &ou
             const char *p = nullptr; int n = 0;
             if (!c.readBytes(p, n)) return false;
             parsePackedVarints(p, n, vals);
+        } else if (field == 4 && wire == 2) {
+            const char *p = nullptr; int n = 0;
+            if (!c.readBytes(p, n) || !parseInfo(p, n, dateGranularity, way.timestampMs)) return false;
         } else if (field == 8 && wire == 2) {
             const char *p = nullptr; int n = 0;
             if (!c.readBytes(p, n)) return false;
@@ -422,7 +488,7 @@ bool parseWay(const char *data, int len, const QVector<QString> &st, OsmData &ou
 }
 
 // Relation：id(1,int64)、keys(2)、vals(3)、roles_sid(8,packed int32)、memids(9,packed sint64 delta)、types(10,packed enum)
-bool parseRelation(const char *data, int len, const QVector<QString> &st, OsmData &out)
+bool parseRelation(const char *data, int len, const QVector<QString> &st, qint64 dateGranularity, OsmData &out)
 {
     Cursor c{data, len, 0};
     Relation rel;
@@ -446,6 +512,9 @@ bool parseRelation(const char *data, int len, const QVector<QString> &st, OsmDat
             const char *p = nullptr; int n = 0;
             if (!c.readBytes(p, n)) return false;
             parsePackedVarints(p, n, vals);
+        } else if (field == 4 && wire == 2) {
+            const char *p = nullptr; int n = 0;
+            if (!c.readBytes(p, n) || !parseInfo(p, n, dateGranularity, rel.timestampMs)) return false;
         } else if (field == 8 && wire == 2) {
             const char *p = nullptr; int n = 0;
             if (!c.readBytes(p, n)) return false;
@@ -499,7 +568,7 @@ bool parseRelation(const char *data, int len, const QVector<QString> &st, OsmDat
 // PrimitiveGroup：nodes(1)、dense(2)、ways(3)、relations(4)
 bool parsePrimitiveGroup(const char *data, int len, const QVector<QString> &st,
                          qint64 granularity, qint64 latOffset, qint64 lonOffset,
-                         OsmData &out, QString *error)
+                         qint64 dateGranularity, OsmData &out, QString *error)
 {
     Cursor c{data, len, 0};
     while (!c.atEnd()) {
@@ -509,22 +578,22 @@ bool parsePrimitiveGroup(const char *data, int len, const QVector<QString> &st,
         if (field == 1 && wire == 2) {
             const char *p = nullptr; int n = 0;
             if (!c.readBytes(p, n)) return false;
-            if (!parseNode(p, n, st, granularity, latOffset, lonOffset, out))
+            if (!parseNode(p, n, st, granularity, latOffset, lonOffset, dateGranularity, out))
                 return fail(error, QStringLiteral("Node 解析失败"));
         } else if (field == 2 && wire == 2) {
             const char *p = nullptr; int n = 0;
             if (!c.readBytes(p, n)) return false;
-            if (!parseDenseNodes(p, n, st, granularity, latOffset, lonOffset, out))
+            if (!parseDenseNodes(p, n, st, granularity, latOffset, lonOffset, dateGranularity, out))
                 return fail(error, QStringLiteral("DenseNodes 解析失败"));
         } else if (field == 3 && wire == 2) {
             const char *p = nullptr; int n = 0;
             if (!c.readBytes(p, n)) return false;
-            if (!parseWay(p, n, st, out))
+            if (!parseWay(p, n, st, dateGranularity, out))
                 return fail(error, QStringLiteral("Way 解析失败"));
         } else if (field == 4 && wire == 2) {
             const char *p = nullptr; int n = 0;
             if (!c.readBytes(p, n)) return false;
-            if (!parseRelation(p, n, st, out))
+            if (!parseRelation(p, n, st, dateGranularity, out))
                 return fail(error, QStringLiteral("Relation 解析失败"));
         } else if (!c.skip(wire)) {
             return fail(error, QStringLiteral("PrimitiveGroup 未知字段解析失败"));
@@ -540,6 +609,7 @@ bool parsePrimitiveBlock(const QByteArray &data, OsmData &out, QString *error)
     QVector<QString> stringTable;
     QVector<QByteArrayView> groups;
     qint64 granularity = 100;
+    qint64 dateGranularity = 1000;
     qint64 latOffset = 0;
     qint64 lonOffset = 0;
 
@@ -563,8 +633,11 @@ bool parsePrimitiveBlock(const QByteArray &data, OsmData &out, QString *error)
             if (!c.readVarint(v)) return false;
             granularity = qint64(v);
         } else if (field == 18 && wire == 0) {
-            quint64 v = 0; // date_granularity，暂不使用
+            quint64 v = 0;
             if (!c.readVarint(v)) return false;
+            if (v == 0 || v > quint64(std::numeric_limits<qint32>::max()))
+                return fail(error, QStringLiteral("时间粒度无效"));
+            dateGranularity = qint64(v);
         } else if (field == 19 && wire == 0) {
             quint64 v = 0;
             if (!c.readVarint(v)) return false;
@@ -580,7 +653,7 @@ bool parsePrimitiveBlock(const QByteArray &data, OsmData &out, QString *error)
 
     for (QByteArrayView g : groups) {
         if (!parsePrimitiveGroup(g.data(), int(g.size()), stringTable,
-                                 granularity, latOffset, lonOffset, out, error))
+                                 granularity, latOffset, lonOffset, dateGranularity, out, error))
             return false;
     }
     return true;

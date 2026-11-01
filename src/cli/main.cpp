@@ -19,6 +19,9 @@
 #include "data/osm/osmdata.h"
 #include "io/parser/osmparser.h"
 #include "algo/qa/topologycheck.h"
+#include "algo/qa/qualityscore.h"
+#include "algo/qa/qualityreport.h"
+#include "algo/qa/qualityevidence.h"
 #include "algo/cleaner/topologyclean.h"
 #include "algo/stats/osmstats.h"
 
@@ -221,6 +224,25 @@ int main(int argc, char *argv[])
     parser.addOption(topologyOpt);
     parser.addOption(topologyCsvOpt);
     parser.addOption(cleanOpt);
+    const QCommandLineOption qualityOpt(QStringLiteral("quality"), QStringLiteral("输出四维质量评分与时间覆盖率"));
+    parser.addOption(qualityOpt);
+    const QCommandLineOption qualityReportOpt(QStringLiteral("quality-report"),
+        QStringLiteral("生成四维质量评分报告（.html 或 .json），可单独使用"), QStringLiteral("file"));
+    parser.addOption(qualityReportOpt);
+    const QCommandLineOption qualityProfileOpt(QStringLiteral("quality-profile"),
+        QStringLiteral("业务属性方案：general / roads / buildings / poi；其余检查覆盖全量数据"), QStringLiteral("profile"), QStringLiteral("general"));
+    const QCommandLineOption qualityRequiredOpt(QStringLiteral("quality-required"),
+        QStringLiteral("必需属性组（; 分组，| 表示任选，如 name|ref;maxspeed）"), QStringLiteral("rules"));
+    const QCommandLineOption qualityWeightsOpt(QStringLiteral("quality-weights"),
+        QStringLiteral("四维正权重，以逗号分隔，自动归一化"), QStringLiteral("weights"));
+    const QCommandLineOption qualityHalfLifeOpt(QStringLiteral("quality-half-life-days"),
+        QStringLiteral("时效评分半衰期天数"), QStringLiteral("days"));
+    const QCommandLineOption qualityAgeBinsOpt(QStringLiteral("quality-age-bins"),
+        QStringLiteral("时间分布的近期、中间期上限天数，如 365,1095"), QStringLiteral("days"));
+    parser.addOptions({qualityProfileOpt, qualityRequiredOpt, qualityWeightsOpt, qualityHalfLifeOpt, qualityAgeBinsOpt});
+    const QCommandLineOption evidenceOpt(QStringLiteral("quality-evidence"),
+        QStringLiteral("离线参照与提取证据清单 JSON（不改变全量规则总分）"), QStringLiteral("file"));
+    parser.addOption(evidenceOpt);
     parser.process(app);
 
     const QStringList args = parser.positionalArguments();
@@ -230,6 +252,32 @@ int main(int argc, char *argv[])
     }
 
     const QString inputPath = args.first();
+    const QStringList profiles{QStringLiteral("general"), QStringLiteral("roads"), QStringLiteral("buildings"), QStringLiteral("poi")};
+    const int profileIndex = profiles.indexOf(parser.value(qualityProfileOpt).toLower());
+    if (profileIndex < 0) { QTextStream(stderr) << "未知评分方案\n"; return 2; }
+    auto qualityOptions = osm::qa::qualityPreset(static_cast<osm::qa::QualityProfile>(profileIndex));
+    if (parser.isSet(evidenceOpt)) qualityOptions.evidenceFile = QFileInfo(parser.value(evidenceOpt)).absoluteFilePath();
+    if (parser.isSet(qualityRequiredOpt)) qualityOptions.requiredTagGroups = parser.value(qualityRequiredOpt).trimmed().isEmpty()
+        ? QStringList{} : parser.value(qualityRequiredOpt).split(QLatin1Char(';'));
+    const auto parseNumbers = [&](const QCommandLineOption &option, int count, double *values) {
+        if (!parser.isSet(option)) return true;
+        const auto parts = parser.value(option).split(QLatin1Char(','));
+        if (parts.size() != count) return false;
+        for (int i = 0; i < count; ++i) { bool ok = false; values[i] = parts[i].toDouble(&ok); if (!ok) return false; }
+        return true;
+    };
+    double bins[]{qualityOptions.recentDays, qualityOptions.staleDays};
+    if (!parseNumbers(qualityWeightsOpt, 4, qualityOptions.weights.data())
+        || !parseNumbers(qualityHalfLifeOpt, 1, &qualityOptions.freshnessHalfLifeDays)
+        || !parseNumbers(qualityAgeBinsOpt, 2, bins)) {
+        QTextStream(stderr) << "评分参数的数值格式或数量无效\n"; return 2;
+    }
+    qualityOptions.recentDays = bins[0]; qualityOptions.staleDays = bins[1];
+    const auto qualityError = osm::qa::validateQualityOptions(qualityOptions);
+    if (!qualityError.isEmpty()) { QTextStream(stderr) << qualityError << '\n'; return 2; }
+    const bool wantsQuality = parser.isSet(qualityOpt) || parser.isSet(qualityReportOpt) || parser.isSet(qualityProfileOpt)
+        || parser.isSet(qualityRequiredOpt) || parser.isSet(qualityWeightsOpt) || parser.isSet(qualityHalfLifeOpt) || parser.isSet(qualityAgeBinsOpt)
+        || parser.isSet(evidenceOpt);
     QFile in(inputPath);
     if (!in.open(QIODevice::ReadOnly)) {
         QTextStream(stderr) << "无法打开输入文件: " << inputPath << '\n';
@@ -367,6 +415,37 @@ int main(int argc, char *argv[])
             out << "问题清单已写入: " << csvPath << '\n';
             if (report.truncated)
                 out << "提示: 明细已被截断，该文件不含全部问题（计数见 --topology 的输出）\n";
+        }
+    }
+    if (wantsQuality) {
+        const auto topology = osm::qa::checkTopology(data);
+        const auto attributes = osm::qa::checkAttributes(data);
+        qualityOptions.evaluatedAt = QDateTime::currentDateTimeUtc();
+        const auto quality = osm::qa::scoreQuality(data, topology, attributes, qualityOptions);
+        if (!quality.ok()) { QTextStream(stderr) << "质量评分失败: " << quality.error << '\n'; return 1; }
+        QTextStream out(stdout);
+        out << "评价时点 UTC: " << quality.evaluatedAt.toString(Qt::ISODate) << '\n';
+        for (const auto &dimension : quality.dimensions) {
+            out << dimension.name << ": " << (dimension.available ? QString::number(dimension.score, 'f', 1) : QStringLiteral("N/A")) << '\n';
+            for (const auto &metric : dimension.metrics)
+                out << "  " << metric.name << ": 检查 " << metric.checked << ", 未通过 " << metric.failed << '\n';
+        }
+        out << "参考总分: " << QString::number(quality.total, 'f', 1)
+            << " (" << quality.availableDimensions << "/4 维可评估)\n时间覆盖: " << quality.timestampCount
+            << '/' << quality.elementCount << ", 未来时间: " << quality.futureTimestampCount << '\n';
+        if (quality.provisional()) out << "部分数据参考分，不能代表完整四维评价\n";
+        out << "准确性为规则符合率，未与实测真值比对\n";
+        out << "业务属性方案: " << osm::qa::qualityProfileName(quality.profile) << "，适用对象 " << quality.profileElementCount
+            << "（其余维度仍覆盖全量输入）\n可评估权重: " << quality.availableWeightPercent() << "%（不是置信度）\n";
+        out << "时间分布 (≤" << quality.recentDays << " / ≤" << quality.staleDays << " 天 / 陈旧 / 未来 / 未知): ";
+        for (qint64 count : quality.ageBuckets) out << count << ' ';
+        out << '\n' << quality.evidenceNotes.join(QLatin1Char('\n')) << '\n';
+        out << osm::qa::qualityEvidenceSummary(quality.externalEvidence) << '\n';
+        if (parser.isSet(qualityReportOpt)) {
+            if (!osm::qa::saveQualityReport(parser.value(qualityReportOpt), quality, inputPath, {}, &error)) {
+                QTextStream(stderr) << "评分报告导出失败: " << error << '\n'; return 1;
+            }
+            out << "评分报告已写入: " << parser.value(qualityReportOpt) << '\n';
         }
     }
     return 0;
