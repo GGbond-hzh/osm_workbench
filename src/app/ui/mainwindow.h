@@ -57,6 +57,7 @@ class QualityDashboardDock;
 class RoadmapDock;
 class TagDistributionDock;
 class TopologyDock;
+class CoordinateDock;
 
 class MainWindow : public QMainWindow
 {
@@ -178,6 +179,8 @@ private:
     // 拓扑检查：which = "dangling" | "isolated" | "duplicate"。有缓存则直接切
     // 标签页，无缓存才起后台任务（三项一次算完并缓存，见 AppController::runTopology）
     void actTopology(const QString &which);
+    // 坐标转换面板：tab 0 = 基准面转换，1 = 投影转换
+    void actCoordinateTool(int tab);
     void actAttributes(int type);
     void actAllChecks();
     // 一键自动清洗：确认策略后起后台任务（检查 → 清洗 → 复检），结果写进工作区
@@ -232,6 +235,7 @@ private:
     LayersDock *m_layersDock = nullptr;
     RoadmapDock *m_roadmapDock = nullptr;
     TopologyDock *m_topologyDock = nullptr;
+    CoordinateDock *m_coordinateDock = nullptr;
 
     // 状态栏
     QWidget *m_statusDot = nullptr; // StatusDot，具体类型定义在 .cpp 内

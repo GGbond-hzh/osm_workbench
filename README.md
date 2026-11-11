@@ -55,7 +55,7 @@ osm_workbench/
 | `FeatureId` / `Fields` / `Feature` | 已实现，含单元测试 |
 | `Geometry` / `WkbType`（GEOS 封装） | 已实现；未装 GEOS 时为桩实现 |
 | `CoordinateReferenceSystem` | 已实现（authId 级表示） |
-| `CoordinateTransform` | 待实现（依赖 PROJ） |
+| `CoordinateTransform` | 已实现（内置公式；WGS84/GCJ02/BD09 + EPSG:3857），精度验证见 [docs/reports/coord-transform-validation.md](docs/reports/coord-transform-validation.md) |
 | `DataSourceURI` / `FeatureIterator` / `DataProvider` / `DataProviderRegistry` | 已实现，含单元测试 |
 | 内存 / SQLite+SpatiaLite / PostgreSQL+PostGIS Provider | 已实现；SQLite 需 SpatiaLite，PG 集成测试需 `OSM_TEST_PG_URI` |
 | `VectorLayer` / `EditBuffer` / `SpatialIndex` | 规划中 |

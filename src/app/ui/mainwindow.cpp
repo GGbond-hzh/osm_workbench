@@ -38,6 +38,7 @@
 #include "ui/docks/roadmapdock.h"
 #include "ui/docks/tagdistributiondock.h"
 #include "ui/docks/topologydock.h"
+#include "ui/docks/coordinatedock.h"
 #include "ui/featurecatalog.h"
 #include "ui/formatutils.h"
 #include "ui/icons.h"
@@ -443,6 +444,7 @@ void MainWindow::buildMenus()
                                     QStringLiteral("QualityDashboardDock"),
                                     QStringLiteral("TagDistributionDock"),
                                     QStringLiteral("TopologyDock"),
+                                    QStringLiteral("CoordinateDock"),
                                     QStringLiteral("PropertiesDock"), QStringLiteral("EventLogDock"),
                                     QStringLiteral("RoadmapDock") };
     for (const QString &id : dockOrder) {
@@ -593,6 +595,7 @@ void MainWindow::buildDocks()
     m_attributeDock = new AttributeDock(this);
     m_allChecksDock = new AllChecksDock(m_ctrl, this);
     m_qualityDashboardDock = new QualityDashboardDock(m_ctrl, this);
+    m_coordinateDock = new CoordinateDock(this);
 
     // 右侧共享同一块内容区域，面板入口由纵向导航完整展示。
     // 拓扑检查排在标签分布之后：作业2 的截图主角是它，但不该在一启动就顶掉
@@ -612,6 +615,7 @@ void MainWindow::buildDocks()
     tabifyDockWidget(m_overviewDock, m_attributeDock);
     tabifyDockWidget(m_overviewDock, m_allChecksDock);
     tabifyDockWidget(m_overviewDock, m_qualityDashboardDock);
+    tabifyDockWidget(m_overviewDock, m_coordinateDock);
     tabifyDockWidget(m_overviewDock, m_editorDock);
     m_editorDock->hide();
     m_overviewDock->raise();
@@ -626,6 +630,7 @@ void MainWindow::buildDocks()
                                static_cast<QDockWidget *>(m_attributeDock),
                                static_cast<QDockWidget *>(m_allChecksDock),
                                static_cast<QDockWidget *>(m_qualityDashboardDock),
+                               static_cast<QDockWidget *>(m_coordinateDock),
                                static_cast<QDockWidget *>(m_topologyDock),
                                static_cast<QDockWidget *>(m_propertiesDock),
                                static_cast<QDockWidget *>(m_eventDock),
@@ -745,10 +750,15 @@ void MainWindow::buildDocks()
     connect(m_browserDock, &BrowserDock::importTableRequested, this,
             [this](const DatabaseTable &table) { importDatabaseTable(table, true); });
     connect(m_canvas, &MapCanvasWidget::cursorMoved, this, [this](double lon, double lat) {
-        Q_UNUSED(lon);
-        Q_UNUSED(lat);
-        // 经纬度已在画布左下角就地显示；此处预留状态栏联动
+        // 经纬度已在画布左下角就地显示；坐标转换面板用它实现「取画布光标」
+        if (m_coordinateDock)
+            m_coordinateDock->setCursorPosition(lon, lat);
     });
+    connect(m_coordinateDock, &CoordinateDock::locateRequested, this,
+            [this](double lon, double lat, const QString &label) {
+                m_canvas->focusOn(lon, lat, label);
+                addEvent(tr("画布已定位到 %1").arg(label), EventKind::Info);
+            });
 }
 
 void MainWindow::buildStatusBar()
@@ -909,6 +919,8 @@ void MainWindow::registerHandlers()
           [this] { actTopology(QStringLiteral("isolated")); } },
         { QStringLiteral("job2.topology.duplicate"),
           [this] { actTopology(QStringLiteral("duplicate")); } },
+        { QStringLiteral("job3.coord.convert"), [this] { actCoordinateTool(0); } },
+        { QStringLiteral("job3.coord.projection"), [this] { actCoordinateTool(1); } },
         { QStringLiteral("help.manual"), [this] { actShowManual(); } },
         { QStringLiteral("help.roadmap"), [this] { actShowRoadmap(); } },
         { QStringLiteral("help.shortcuts"), [this] { actShowShortcuts(); } },
@@ -1828,6 +1840,14 @@ void MainWindow::actTopology(const QString &which)
              EventKind::Info);
     setStatusText(tr("正在做拓扑检查…"), QString());
     m_ctrl->runTopology();
+}
+
+void MainWindow::actCoordinateTool(int tab)
+{
+    // 纯计算工具：不依赖已解析数据、也不受后台任务影响，随时可打开
+    m_coordinateDock->show();
+    m_coordinateDock->raise();
+    m_coordinateDock->setCurrentTab(tab);
 }
 
 void MainWindow::actAllChecks()
@@ -2788,7 +2808,7 @@ void MainWindow::resetLayout()
     const QList<QDockWidget *> docks = { m_browserDock, m_layersDock, m_overviewDock, m_tagsDock,
                                           m_topologyDock, m_propertiesDock, m_eventDock,
                                           m_featureInfoDock, m_editorDock, m_attributeDock, m_allChecksDock,
-                                          m_qualityDashboardDock, m_roadmapDock };
+                                          m_qualityDashboardDock, m_coordinateDock, m_roadmapDock };
     for (QDockWidget *dock : docks) {
         dock->setFloating(false);
         removeDockWidget(dock);
@@ -2808,6 +2828,7 @@ void MainWindow::resetLayout()
     tabifyDockWidget(m_overviewDock, m_allChecksDock);
     tabifyDockWidget(m_overviewDock, m_editorDock);
     tabifyDockWidget(m_overviewDock, m_qualityDashboardDock);
+    tabifyDockWidget(m_overviewDock, m_coordinateDock);
     m_editorDock->hide();
     m_overviewDock->raise();
     m_roadmapDock->hide();

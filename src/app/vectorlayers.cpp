@@ -3,6 +3,7 @@
 #include "io/provider/DataProvider.h"
 #include "io/provider/DataProviderRegistry.h"
 #include "io/provider/DataSourceURI.h"
+#include "data/geometry/CoordinateTransform.h"
 
 #include <QtCore/qstringlist.h>
 #include <QtGui/qpolygon.h>
@@ -15,18 +16,18 @@ namespace app {
 
 namespace {
 
-constexpr double kWebMercatorRadius = 6378137.0;
 constexpr int kMaxWkbDepth = 32;
 
 // ---------------------------------------------------------------------------
 // 坐标换算
 // ---------------------------------------------------------------------------
 
+// Web 墨卡托反算统一走 core::CoordinateTransform，避免应用层再维护一份公式；
+// 公式与 EPSG:3857 定义一致（R = 6378137 m，λ = x/R，φ = atan(sinh(y/R))）。
 QPointF fromWebMercator(const QPointF &point)
 {
-    const double lon = point.x() * 180.0 / (M_PI * kWebMercatorRadius);
-    const double lat = std::atan(std::sinh(point.y() / kWebMercatorRadius)) * 180.0 / M_PI;
-    return QPointF(lon, lat);
+    const core::LonLat lonLat = core::CoordinateTransform::fromWebMercator({ point.x(), point.y() });
+    return QPointF(lonLat.lon, lonLat.lat);
 }
 
 // ---------------------------------------------------------------------------

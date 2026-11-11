@@ -122,6 +122,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/docks/topologyissuemodel.h
     ui/docks/topologydock.cpp
     ui/docks/topologydock.h
+    ui/docks/coordinatedock.cpp
+    ui/docks/coordinatedock.h
     ui/docks/qualitydashboarddock.cpp
     ui/docks/qualitydashboarddock.h
 )
