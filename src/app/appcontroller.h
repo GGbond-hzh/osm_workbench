@@ -18,6 +18,7 @@
 #include "algo/qa/topologycheck.h"
 #include "algo/cleaner/topologyclean.h"
 #include "mapscene.h"
+#include "coordconvertworker.h"
 #include "filelayer.h"
 #include "editmodel.h"
 #include "vectorlayers.h"
@@ -38,6 +39,7 @@ class QThread;
 QT_END_NAMESPACE
 
 class ExportWorker;
+class CoordConvertWorker;
 class AttributeWorker;
 class AllChecksWorker;
 class ParseWorker;
@@ -139,6 +141,21 @@ public:
     Q_INVOKABLE void clearStatistics();
     // 合并导出左侧勾选的完整文件到目标路径（格式由目标扩展名决定：.osmx / .json）
     Q_INVOKABLE void exportTo(const QUrl &saveUrl);
+    // 整层坐标转换：把 layerId 这一层的全部节点按目标基准面（mode=0）或
+    // Web 墨卡托（mode=1）转换，写成点表 CSV。与 osm_cli --input 同一套口径：
+    // 只产出新文件，不改写源数据；有工作区编辑/清洗结果时转的是那份数据
+    Q_INVOKABLE void convertLayerTo(const QString &layerId, int mode, int fromDatum,
+                                    int toDatum, const QUrl &saveUrl);
+    /**
+     * 识别图层的源坐标基准面，返回 core::GeoDatum 的整数值；-1 表示「不是
+     * 经纬度坐标，不能按基准面转换」。reason 给出判定依据，直接显示在面板上。
+     *
+     * 判定口径：OSM 的 lat/lon 在规范上恒为 WGS84，因此默认结论是 WGS84；
+     * 唯一例外是图层范围明显不是经纬度（|经度| > 180 或 |纬度| > 90），
+     * 那多半是有人把 EPSG:3857 之类的米制值塞进了 .osm。数值上无法区分
+     * WGS84 / GCJ02 / BD09（三者只差几百米），所以不做「猜偏移」。
+     */
+    int detectLayerDatum(const QString &layerId, QString *reason = nullptr) const;
     // 关闭当前文件：清空数据、统计、标签分布与进度（忙碌时不做任何事）
     Q_INVOKABLE void clearFile();
 
@@ -205,6 +222,15 @@ signals:
     void exportFinished(const QString &path, double elapsedMs, qint64 nodes, qint64 ways,
                         qint64 relations, int workspaceLayers);
     void exportFailed(const QString &message);
+    // 整层坐标转换：进度、完成（mode 0 基准面 / 1 投影）、失败或取消
+    void layerConvertProgress(int percent);
+    void layerConvertFinished(const QString &path, qint64 nodes, double elapsedMs,
+                              double minOffsetMeters, double maxOffsetMeters, qint64 clamped,
+                              qint64 peakMemoryBytes, int mode);
+    void layerConvertFailed(const QString &message);
+    // 转换完成后自动叠加到画布的那张只读快照，已经作为派生图层登记
+    void convertedOverlayAdded(const QString &layerId, const QString &name,
+                               qint64 shownPoints, qint64 shownWays, bool sampled);
     // 拓扑检查完成（报告可由 topologyReport() 取得）/ 失败
     void allChecksFinished();
     void allChecksFailed(const QString &message);
@@ -225,6 +251,13 @@ private slots:
                           qint64 relations, int workspaceLayers);
     void onExportFailed(const QString &message);
     void onExportProgress(int percent);
+    void onLayerConvertProgress(int percent);
+    void onLayerConvertFinished(const QString &path, qint64 nodes, double elapsedMs,
+                                double minOffsetMeters, double maxOffsetMeters, qint64 clamped,
+                                qint64 peakMemoryBytes);
+    void onLayerConvertFailed(const QString &message);
+    // 显示快照先于 finished 到达：先存下来，完成后与 CSV 信息一起登记成图层
+    void onLayerConvertOverlay(const app::CoordOverlay &overlay);
     void onTopologyProgress(int percent);
     void onTopologyFinished(std::shared_ptr<osm::qa::TopologyReport> report, double elapsedMs,
                             qint64 peakMemoryBytes);
@@ -242,6 +275,7 @@ private slots:
 private:
     void finishThread();
     void finishExportThread();
+    void finishConvertThread();
     void finishTopologyThread();
     void finishAttributesThread();
     void finishAllChecksThread();
@@ -294,6 +328,11 @@ private:
     QThread *m_exportThread = nullptr;
     ExportWorker *m_exportWorker = nullptr;
     QStringList m_exportLayerIds;
+    QThread *m_convertThread = nullptr;
+    CoordConvertWorker *m_convertWorker = nullptr;
+    int m_convertMode = 0;
+    QString m_convertLayerId;             ///< 触发转换的源图层（派生图层 id 的前缀）
+    app::CoordOverlay m_convertOverlay;   ///< 本次任务的显示快照，完成后清空
 
     std::shared_ptr<osm::qa::TopologyReport> m_topologyReport;
     osm::qa::QualityReport m_qualityReport;

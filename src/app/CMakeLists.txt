@@ -37,6 +37,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     appcontroller.h
     exportworker.cpp
     exportworker.h
+    coordconvertworker.cpp
+    coordconvertworker.h
     tagcountmodel.cpp
     tagcountmodel.h
     parseworker.cpp

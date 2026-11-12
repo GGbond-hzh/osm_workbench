@@ -1,6 +1,6 @@
 # 坐标转换与投影转换精度验证
 
-验证日期：2026-11-11（北京时间）。验证对象为分支 `feature/job3-coord-transform` 的工作区代码（提交前）。实现范围是 `core::CoordinateTransform`、`osm_cli` 的 `--coord` / `--project` 选项，以及 GUI「坐标转换」停靠面板；不含图层级批量转换与渲染坐标系改造。
+验证日期：2026-11-11（北京时间）。图层批量模式与 GUI 面板「整层转换」于 2026-11-12 补充并实测；同日的第二轮补充还包括「转换结果自动叠加到中心地图」与「按文件自动识别源坐标系」。验证对象为分支 `feature/job3-coord-transform` 的工作区代码（提交前）。实现范围是 `core::CoordinateTransform`、`osm_cli` 的 `--coord` / `--project` 选项（点表模式与 `--input` 图层批量模式），以及 GUI「坐标转换」停靠面板；不含渲染坐标系改造与其他几何导出格式。
 
 ## 一、口径与公式
 
@@ -128,9 +128,21 @@ GCJ02 的 8 位小数下限说明：核心迭代在双精度下收敛到 1e-12°
 `tst_coordinate_transform` 的 10 个测试槽（QtTest 计数含 init/cleanup 共 12 项）全部通过：4 个中国城市的已知点、东京/纽约/0,0 等境外原值、0.5° 网格往返、矩形边界往返、BD09 往返与基准面组合、3857 已知值/截断/5° 网格往返、haversine 距离。CLI 另有两个 CTest 冒烟用例：
 
 - `cli_coord_smoke`：`--coord wgs84:gcj02 --point 116.3912757,39.9062170`，期待输出 `116.39751671,39.90761821` 与偏移 `554.66`；
-- `cli_projection_smoke`：`--project to3857` 同一点，期待 `12956617.5437,4852323.3338`。
+- `cli_projection_smoke`：`--project to3857` 同一点，期待 `12956617.5437,4852323.3338`；
+- `cli_coord_layer_smoke`：`--input data/sample/sample.osm --coord wgs84:gcj02`，走的是「解析器 + 全节点遍历」的另一条代码路径，期待 4 个节点的偏移落在 `554.9–555.0 m`。
 
-本地结果见 `build/gui-check/tst_coord.txt`（QtTest 文本输出）。全量 CTest 共 34 个测试目标，33 个通过、1 个失败：`tst_browser` 的 `sqliteTableContextMenuAndPayload` 报「本次构建未启用 SQLite 支持，未找到 sqlite3 库文件」，属于本机未启用 SQLite 的既有环境问题，与坐标转换无关。
+GUI 路径由 `tst_projectworkflow::coordinateDockConvertsLayerToCsv` 覆盖：在离屏窗口里加载样例图层，点面板的「转换整层并导出 CSV…」，接管保存对话框后等待后台任务结束，断言基准面 CSV 的表头、行数（等于图层节点数）、首行经纬度与 `core::CoordinateTransform` 的结果一致；投影页同样断言表头、行数与首行 E/N 小于 1 mm；最后比对源文件字节未变，确认「只出不改」。
+
+同一测试还覆盖 2026-11-12 新增的两块行为：
+
+- **源坐标系自动识别**：面板「源坐标」一栏显示 `WGS84`（依据是 OSM 的 lat/lon 规范），`AppController::detectLayerDatum()` 对样例图层返回 `core::GeoDatum::Wgs84`；目标下拉识别后自动落在 GCJ02（与源不同），源=目标时点击转换会被明确拦下。
+- **结果叠加到中心地图**：转换结束后 `controller.vectorLayers()` 里出现一张 `derived = true` 的只读图层，名称含目标坐标系、`crsAuthId` 为 `GCJ02` / `EPSG:3857`，其 `MapScene::points` 数量等于图层节点数（样例句柄未触发抽样）、路径非空、范围有效；`visibleMapLayers()` 由 1 张（源文件）变为 2 张。测试同时在 `OSM_WB_TEST_ARTIFACT_DIR` 下留了截图 `coordinate-layer-convert.png`，可直接看到图层列表顶部的两张转换结果图层与面板的识别说明。
+
+真实 GUI 也走了一遍（2026-11-12，运行中的 `osm_workbench.exe` + 原生保存对话框）：加载 `data/sample/sample.osm` → 面板「转换整层并导出 CSV…」→ 保存为 `layer_gui_live.csv`，面板显示「已转换 4 个节点，用时 0.0 秒；偏移 554.9–555.0 m」，状态栏「整层转换完成」。该文件与 `osm_cli --input data/sample/sample.osm --coord wgs84:gcj02` 的输出经 `cmp` 比对**逐字节相同**（源文件名一致时，首列也相同）。叠加与识别这一轮在离屏 GUI 上复跑（截图见上），画布、图层列表与面板状态一致。
+
+叠加层的抽样上限另由 `tst_layers::layerConvertOverlayIsSampledAndCapped` 覆盖：构造 15 万节点 + 3 万路径，断言显示快照被抽到 75,000 点 / 15,000 条（步长 2、不超过 12 万 / 2 万上限）、`sampled` 为真、图层提示含「抽样」，而 CSV 仍写出全部 150,000 行。分层测试与各项实测数字汇总见 [coord-transform-test-summary.md](coord-transform-test-summary.md)。
+
+本地结果见 `build/gui-check/tst_coord.txt`（QtTest 文本输出）。全量 CTest 共 35 个测试目标，34 个通过、1 个失败：`tst_browser` 的 `sqliteTableContextMenuAndPayload` 报「本次构建未启用 SQLite 支持，未找到 sqlite3 库文件」，属于本机未启用 SQLite 的既有环境问题，与坐标转换无关。
 
 ## 八、局限性
 
@@ -141,6 +153,8 @@ GCJ02 的 8 位小数下限说明：核心迭代在双精度下收敛到 1e-12°
 5. **BD09 反解是近似式**。百度公开的极坐标反解不精确，本程序全精度单元测试与 0.5° 网格实测最大残差 0.22 m，满足 1 m 要求但不适合亚米级应用。
 6. **EPSG:3857 只适用于 Web 制图**。纬度截断到 ±85.05112878°，高纬地区面积变形极大，不是等积/等距投影，不能用于面积量算或大地测量。
 7. **不是大地测量级转换**。没有七参数、基准面旋转与高程，不能替代 PROJ 的 `EPSG:4326 ↔ EPSG:4490` 等椭球基准转换。
+8. **源坐标系识别是「按规范」而不是「按数值」**。WGS84、GCJ02、BD09 之间只差几百米，单看坐标值无法区分，任何声称能猜出偏移量的做法都只能靠国界数据碰运气。本程序因此只做格式判定：OSM 文件（`.osm/.osmx/.pbf`）的 lat/lon 规范上恒为 WGS84，工作区也不会把 GCJ02 写进 OSM 文件；只有当图层范围明显不是经纬度（|经度| > 180° 或 |纬度| > 90°）时判为「疑似米制投影值」并拒绝转换。拿一份内容其实是 GCJ02、扩展名却是 `.osm` 的文件进来，识别结果仍是 WGS84——这一条在实现里无法自证，只能靠数据来源保证。
+9. **叠加层是显示快照，不是数据**。转换结果图层按 12 万节点 / 2 万路径封顶抽样，抽样规则固定（按 id 排序后等步长），面板与图层提示会写明比例；它不参与导出、拓扑检查与工程保存，画布上看到的点位置与 CSV 里的全量结果一一对应，但**不要**把它当成可继续编辑的数据源。Web 墨卡托模式的叠加层仍按经纬度绘制（画布没有 CRS 概念），因此与源图层重合，这是预期行为而非转换失败；米制数值只在 CSV 与结果表里。
 
 ## 九、复现命令
 
@@ -159,10 +173,36 @@ build\ninja-debug\osm_cli.exe --coord wgs84:bd09 --point 128.543,37.065
 :: 批量投影（CSV 带 UTF-8 BOM）
 build\ninja-debug\osm_cli.exe --project to3857 --points data\sample\coord_points.csv --csv build\gui-check\mercator.csv
 
+:: 图层级批量：整个文件的节点一起转换，输出点表 CSV（源文件不改）
+build\ninja-debug\osm_cli.exe --input data\sample\sample.osm --coord wgs84:gcj02 --csv build\gui-check\layer_gcj.csv
+build\ninja-debug\osm_cli.exe --input data\sample\sample.osm --project to3857 --csv build\gui-check\layer_3857.csv
+:: --input 可重复，多文件合并到一个 CSV（首列区分来源文件）
+build\ninja-debug\osm_cli.exe --input a.osm --input b.osm --coord wgs84:bd09 --csv build\gui-check\layer_multi.csv
+
+:: GUI：工具 → 坐标与投影（作业3）→ 坐标转换工具
+::   1. 左侧加载 data\sample\topology_sample.osm
+::   2. 面板底部「整层转换」的图层下拉选中它，点「转换整层并导出 CSV…」
+::   3. 保存为 build\gui-check\layer_gui.csv，与 CLI 的结果逐字节对比：
+build\ninja-debug\osm_cli.exe --input data\sample\topology_sample.osm --coord wgs84:gcj02 --csv build\gui-check\layer_cli.csv
+fc /b build\gui-check\layer_cli.csv build\gui-check\layer_gui.csv
+::   4. 切到「投影转换」页重复一遍，得到 EPSG:3857 点表
+::   自动化等价物：tst_projectworkflow 的 coordinateDockConvertsLayerToCsv。
+::   设 OSM_WB_TEST_ARTIFACT_DIR=build\gui-check 时会把界面产物复制成 layer_gui.csv；
+::   该用例把源文件复制成临时目录里的「样例.osm」，所以首列文件名与 CLI 不同，
+::   去掉首列后两份文件逐字节相同（本次验证 15 行数据全部一致）。
+
 :: pyproj 对照的最小片段
 python -I -c "from pyproj import Transformer; t=Transformer.from_crs('EPSG:4326','EPSG:3857',always_xy=True); print(t.transform(116.3912757,39.9062170))"
 :: 期望 (12956617.543703515, 4852323.333826009)
 ```
+
+图层批量模式（`--input`）的三条口径：
+
+1. **只出不改**：OSM 的 `lat/lon` 语义固定是 WGS84，把 GCJ02 写回源文件会让下游静默用错坐标，因此结果只落到 `--csv` 指定的新文件。
+2. **`--project to4326` 在图层模式被拒绝**：文件里的坐标本身就是经纬度，没有 EPSG:3857 坐标可反算；需要反算时用 `--points` 给 E,N 点表。
+3. **输出可复现**：节点按 id 升序写出（`QHash` 遍历顺序不稳定），同一输入多次运行得到逐字节相同的 CSV；百万级节点边算边写，不在内存里攒全部结果行。
+
+实测（调试构建，2026-11-12，三次独立运行）：湖北 `hubei-260926.osm.pbf`（53.1 MiB、9,020,637 个节点 / 588,625 条路径）端到端整层转换并写 854 MiB CSV，平均 **79.9 s**、峰值工作集约 **1.54 GB**；只解析约 15.5 s，解析 + 转换但不写 CSV 约 31.8 s，因此写盘约占端到端六成。同一输入多次运行的 CSV 逐字节相同，与 GUI 整层转换的产物也逐字节相同。拼行用 `snprintf` 而非 `QString::arg`——后者每次要新建并整串拷贝，同一条命令实测从 8 min 降到秒级。完整的三次采样、耗时分解与峰值内存口径见 [coord-transform-test-summary.md](coord-transform-test-summary.md) 第三节。
 
 本次的批量统计脚本为 `build/gui-check/verify_coord.py`（构建目录，已被 gitignore），运行时调用 `build/ninja-debug/osm_cli.exe` 与 pyproj，生成 `build/gui-check/verify_coord_summary_utf8.txt`。脚本不参与构建，也不进入提交。
 

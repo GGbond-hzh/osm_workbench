@@ -10,13 +10,16 @@
 #include "data/geometry/CoordinateTransform.h"
 
 #include <QComboBox>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QPointF>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSignalBlocker>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTextCursor>
@@ -82,6 +85,223 @@ void CoordinateDock::setCursorPosition(double lon, double lat)
     m_cursorLat = lat;
 }
 
+// ---------------------------------------------------------------------------
+// 整层转换（对应 QGIS 的「重投影图层」：产生新数据，不动源文件，
+// 也不像 Set Layer CRS 那样只换个标签）
+// ---------------------------------------------------------------------------
+
+CoordinateDock::LayerSection *CoordinateDock::sectionForMode(int mode)
+{
+    return mode == 1 ? &m_projectionSection : &m_datumSection;
+}
+
+QWidget *CoordinateDock::buildLayerSection(QWidget *parent, LayerSection *section, int mode)
+{
+    auto *box = new QGroupBox(tr("整层转换（对已加载图层的全部节点）"), parent);
+    auto *layout = new QVBoxLayout(box);
+    layout->setContentsMargins(8, 6, 8, 6);
+    layout->setSpacing(4);
+
+    section->mode = mode;
+    auto *row = new QHBoxLayout;
+    section->layerCombo = new QComboBox(box);
+    section->layerCombo->setToolTip(tr("只列出左侧已加载的文件图层"));
+    auto *refresh = new QPushButton(tr("刷新"), box);
+    refresh->setToolTip(tr("重新读取已加载的图层列表"));
+    row->addWidget(section->layerCombo, 1);
+    row->addWidget(refresh);
+    layout->addLayout(row);
+
+    // 源坐标系不用用户选：OSM 的 lat/lon 规范上就是 WGS84，直接从文件识别；
+    // 识别不出来（比如米制值被塞进 .osm）就把原因写在这里并禁用转换
+    section->sourceLabel = new QLabel(box);
+    section->sourceLabel->setWordWrap(true);
+    section->sourceLabel->setTextFormat(Qt::PlainText);
+    layout->addWidget(section->sourceLabel);
+
+    section->convertButton = new QPushButton(tr("转换整层并导出 CSV，并叠加到中心地图…"), box);
+    layout->addWidget(section->convertButton);
+
+    section->progress = new QProgressBar(box);
+    section->progress->setRange(0, 100);
+    section->progress->setTextVisible(true);
+    section->progress->hide();
+    layout->addWidget(section->progress);
+
+    section->status = new QLabel(tr("尚未转换。源文件不会被改写，结果另存为 CSV。"), box);
+    section->status->setWordWrap(true);
+    section->status->setTextFormat(Qt::PlainText);
+    layout->addWidget(section->status);
+
+    // 对象名给自动化测试用（tst_projectworkflow 按名字找控件）；两页各一套
+    const QString prefix = mode == 0 ? QStringLiteral("Datum") : QStringLiteral("Projection");
+    section->sourceLabel->setObjectName(prefix + QStringLiteral("LayerSource"));
+    section->layerCombo->setObjectName(prefix + QStringLiteral("LayerCombo"));
+    section->convertButton->setObjectName(prefix + QStringLiteral("LayerConvert"));
+    section->progress->setObjectName(prefix + QStringLiteral("LayerProgress"));
+    section->status->setObjectName(prefix + QStringLiteral("LayerStatus"));
+
+    connect(refresh, &QPushButton::clicked, this, &CoordinateDock::layersRefreshRequested);
+    connect(section->layerCombo, &QComboBox::currentIndexChanged, this,
+            [this, section] { updateLayerSource(section); });
+    connect(section->convertButton, &QPushButton::clicked, this, [this, section, mode] {
+        const QString id = section->layerCombo->currentData().toString();
+        const int source = selectedSourceDatum(section);
+        if (id.isEmpty() || source < 0)
+            return;
+        // 基准面页的「源坐标」下拉只服务于手动点表；整层的源是文件识别出来的
+        const int target = mode == 1 ? 0 : m_toDatum->currentData().toInt();
+        m_runningMode = mode;
+        emit layerConvertRequested(id, mode, source, target);
+    });
+
+    refreshLayerCombo(section);
+    return box;
+}
+
+void CoordinateDock::refreshLayerCombo(LayerSection *section)
+{
+    if (!section->layerCombo)
+        return;
+    const QString previous = section->layerCombo->currentData().toString();
+    {
+        const QSignalBlocker blocker(section->layerCombo);
+        section->layerCombo->clear();
+        for (const auto &layer : m_layers) {
+            section->layerCombo->addItem(layer.label, layer.id);
+            const int row = section->layerCombo->count() - 1;
+            section->layerCombo->setItemData(row, layer.sourceDatum, Qt::UserRole + 1);
+            section->layerCombo->setItemData(row, layer.sourceText, Qt::UserRole + 2);
+        }
+        const int index = section->layerCombo->findData(previous);
+        if (index >= 0)
+            section->layerCombo->setCurrentIndex(index);
+    }
+    updateLayerSource(section);
+}
+
+void CoordinateDock::setLayers(const QVector<LayerInfo> &layers)
+{
+    m_layers = layers;
+    refreshLayerCombo(&m_datumSection);
+    refreshLayerCombo(&m_projectionSection);
+}
+
+int CoordinateDock::selectedSourceDatum(LayerSection *section) const
+{
+    if (!section->layerCombo || section->layerCombo->currentIndex() < 0)
+        return -1;
+    return section->layerCombo->currentData(Qt::UserRole + 1).toInt();
+}
+
+void CoordinateDock::updateLayerSource(LayerSection *section)
+{
+    const int source = selectedSourceDatum(section);
+    const QString reason = section->layerCombo->currentData(Qt::UserRole + 2).toString();
+    QString text;
+    if (section->layerCombo->count() == 0) {
+        text = tr("源坐标：尚未加载图层。先在左侧打开 OSM 文件。");
+    } else if (source < 0) {
+        text = tr("源坐标：无法按经纬度识别，不能转换。%1").arg(reason);
+    } else {
+        const QString name = core::CoordinateTransform::datumName(
+            static_cast<core::GeoDatum>(source));
+        text = section->mode == 1
+                   ? tr("源坐标：%1 经纬度 → 输出 EPSG:3857 米制\n%2").arg(name, reason)
+                   : tr("源坐标：%1（自动识别，无需选择）\n%2").arg(name, reason);
+        if (section->mode == 0) {
+            // 目标与源相同就等于没转换：识别出源之后顺手挑一个「另一个坐标系」
+            int target = m_toDatum->currentData().toInt();
+            if (target == source) {
+                target = source == int(core::GeoDatum::Wgs84) ? int(core::GeoDatum::Gcj02)
+                                                              : int(core::GeoDatum::Wgs84);
+                const QSignalBlocker blocker(m_toDatum);
+                const int index = m_toDatum->findData(target);
+                if (index >= 0)
+                    m_toDatum->setCurrentIndex(index);
+            }
+        }
+    }
+    section->sourceLabel->setText(text);
+    const bool canConvert = source >= 0 && m_runningMode < 0;
+    section->convertButton->setEnabled(canConvert);
+    section->convertButton->setToolTip(canConvert ? QString() : tr("没有可转换的图层"));
+}
+
+void CoordinateDock::setLayerConvertBusy(bool busy)
+{
+    if (busy) {
+        m_runningMode = m_runningMode < 0 ? 0 : m_runningMode;
+        for (LayerSection *section : { &m_datumSection, &m_projectionSection }) {
+            section->convertButton->setEnabled(false);
+            if (section == sectionForMode(m_runningMode)) {
+                section->progress->setValue(0);
+                section->progress->show();
+                section->status->setText(tr("正在转换…"));
+            }
+        }
+        return;
+    }
+    m_runningMode = -1;
+    for (LayerSection *section : { &m_datumSection, &m_projectionSection }) {
+        section->progress->hide();
+        updateLayerSource(section);
+    }
+}
+
+void CoordinateDock::setLayerConvertProgress(int percent)
+{
+    LayerSection *section = sectionForMode(m_runningMode);
+    section->progress->setValue(percent);
+    section->status->setText(tr("正在转换… %1%").arg(percent));
+}
+
+void CoordinateDock::setLayerConvertFinished(const QString &path, qint64 nodes,
+                                             double elapsedMs, double minOffsetMeters,
+                                             double maxOffsetMeters, qint64 clamped,
+                                             qint64 peakMemoryBytes, int mode)
+{
+    LayerSection *section = sectionForMode(mode);
+    const QString seconds = elapsedMs >= 60000.0
+                                ? tr("%1 分钟").arg(elapsedMs / 60000.0, 0, 'f', 1)
+                                : tr("%1 秒").arg(elapsedMs / 1000.0, 0, 'f', 1);
+    // 与解析/清洗/拓扑的「峰值内存」同一口径：进程历史峰值工作集，含 GUI 自身开销
+    const QString memory = peakMemoryBytes >= 0
+                               ? tr("，峰值内存 %1 MB")
+                                     .arg(QString::number(peakMemoryBytes / 1048576.0, 'f', 0))
+                               : QString();
+    QString text;
+    if (mode == 1) {
+        text = tr("已转换 %1 个节点，用时 %2%3；纬度截断 %4 个。\n结果：%5")
+                   .arg(nodes)
+                   .arg(seconds, memory)
+                   .arg(clamped)
+                   .arg(path);
+    } else {
+        text = tr("已转换 %1 个节点，用时 %2%3；偏移 %4–%5 m（境外点原值返回，偏移为 0）。\n结果：%6")
+                   .arg(nodes)
+                   .arg(seconds, memory)
+                   .arg(minOffsetMeters, 0, 'f', 1)
+                   .arg(maxOffsetMeters, 0, 'f', 1)
+                   .arg(path);
+    }
+    section->status->setText(text);
+    section->progress->hide();
+    m_runningMode = -1;
+    for (LayerSection *s : { &m_datumSection, &m_projectionSection })
+        updateLayerSource(s);
+}
+
+void CoordinateDock::setLayerConvertFailed(const QString &message)
+{
+    LayerSection *section = m_runningMode >= 0 ? sectionForMode(m_runningMode) : &m_datumSection;
+    section->status->setText(message);
+    section->progress->hide();
+    m_runningMode = -1;
+    for (LayerSection *s : { &m_datumSection, &m_projectionSection })
+        updateLayerSource(s);
+}
+
 QWidget *CoordinateDock::buildDatumTab()
 {
     auto *page = new QWidget(this);
@@ -145,6 +365,8 @@ QWidget *CoordinateDock::buildDatumTab()
         page);
     footer->setWordWrap(true);
     layout->addWidget(footer);
+
+    layout->addWidget(buildLayerSection(page, &m_datumSection, 0));
 
     connect(convert, &QPushButton::clicked, this, &CoordinateDock::runDatumConversion);
     connect(cursor, &QPushButton::clicked, this, &CoordinateDock::fillCursor);
@@ -216,6 +438,8 @@ QWidget *CoordinateDock::buildProjectionTab()
         page);
     footer->setWordWrap(true);
     layout->addWidget(footer);
+
+    layout->addWidget(buildLayerSection(page, &m_projectionSection, 1));
 
     connect(convert, &QPushButton::clicked, this, &CoordinateDock::runProjectionConversion);
     connect(cursor, &QPushButton::clicked, this, &CoordinateDock::fillCursor);

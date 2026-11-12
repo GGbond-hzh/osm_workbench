@@ -99,6 +99,14 @@ private slots:
     void onAutoCleanFailed(const QString &message);
     // 双击问题清单某一行：把画布定位到该问题点
     void onIssueActivated(double lon, double lat, const QString &label);
+    // 整层坐标转换：进度/完成/失败由控制器回报，转发给坐标面板并记日志
+    void onLayerConvertProgress(int percent);
+    void onLayerConvertFinished(const QString &path, qint64 nodes, double elapsedMs,
+                                double minOffsetMeters, double maxOffsetMeters, qint64 clamped,
+                                qint64 peakMemoryBytes, int mode);
+    void onLayerConvertFailed(const QString &message);
+    void onConvertedOverlayAdded(const QString &layerId, const QString &name,
+                                 qint64 shownPoints, qint64 shownWays, bool sampled);
 
     // ---- 功能分发 ----
     void triggerFeature(const QString &id);
@@ -204,6 +212,10 @@ private:
     void refreshTopologyView();
     osm::Bounds m_workspaceBounds;
     void addEvent(const QString &message, EventKind kind);
+    // 把当前可转换的文件图层灌进坐标面板的图层下拉
+    void syncCoordinateLayers();
+    // 面板点了「转换整层并导出 CSV」：选目标文件后交给控制器的后台任务
+    void startLayerConversion(const QString &layerId, int mode, int fromDatum, int toDatum);
     void setStatusText(const QString &text, const QString &colorName);
     void addRecentFile(const QString &path);
     void rebuildRecentMenu();

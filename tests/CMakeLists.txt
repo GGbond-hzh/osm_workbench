@@ -51,6 +51,14 @@ add_test(NAME cli_projection_smoke
 set_tests_properties(cli_projection_smoke PROPERTIES
     PASS_REGULAR_EXPRESSION "12956617.5437,4852323.3338")
 
+# 图层批量冒烟：--input 走的是解析器 + 全节点遍历，与点表模式是两条代码路径。
+# 样例文件 4 个节点全在北京，偏移量应落在 554.9–555.0 m
+add_test(NAME cli_coord_layer_smoke
+         COMMAND osm_cli --input ${CMAKE_SOURCE_DIR}/data/sample/sample.osm
+                 --coord wgs84:gcj02 --csv ${CMAKE_BINARY_DIR}/coord_layer_smoke.csv)
+set_tests_properties(cli_coord_layer_smoke PROPERTIES
+    PASS_REGULAR_EXPRESSION "节点 4 个，偏移 554.9–555.0 m")
+
 # 自动清洗冒烟：样例数据的三类问题各一处（确认断链 1、孤立节点 1、重复组 1），
 # 清洗后应当全部消失，只留下「待确认」的合法尽头路——这些数字是照着几何关系
 # 手工核对过的硬指标，任何一项对不上都说明清洗或检查的口径被改动了
@@ -106,6 +114,7 @@ qt_add_executable(tst_layers
     ${CMAKE_SOURCE_DIR}/src/app/ui/docks/allchecksdock.cpp
     ${CMAKE_SOURCE_DIR}/src/app/parseworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/exportworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/coordconvertworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/topologyworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/cleanworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/tagcountmodel.cpp

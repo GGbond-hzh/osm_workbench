@@ -326,7 +326,10 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              "GCJ02→WGS84 没有闭式逆解，用不动点迭代（通常 2–3 次收敛）；"
              "GCJ02↔BD09 为固定极坐标变换。精度验证见 docs/reports/"
              "coord-transform-validation.md。"),
-          tr("右侧「坐标转换」面板的批量结果表 + CLI --coord + 与 "
+          tr("右侧「坐标转换」面板：点表批量结果 + 「整层转换」把整个图层的节点换算成"
+             " CSV 点表并自动叠加到中心地图（相当于 QGIS「重投影图层」）；源坐标系"
+             "按文件自动识别（OSM 规范恒为 WGS84，米制值会被判为不可转换）；"
+             "CLI --coord（点表，或 --input 对整个文件批量转换）+ 与 "
              "coordTransform_py / pyproj 对比的精度验证报告"),
           { QStringLiteral("src/core/data/geometry"), QStringLiteral("core") }));
     add(D(F(QStringLiteral("job3.coord.projection"), tr("投影转换（Web 墨卡托 EPSG:3857）"),
@@ -337,7 +340,10 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              "85.05112878° 做截断（该纬度以外投影发散）；GUI 在输出值后标注"
              "「已截断」，CLI 在备注列写完整提示。结果与 pyproj EPSG:3857 "
              "抽样比对验证。"),
-          tr("投影坐标结果 + CLI --project + 与 pyproj / EPSG 定义的一致性验证数据"),
+          tr("投影坐标结果 + 面板「整层转换」导出 EPSG:3857 点表 CSV 并叠加显示到"
+             "中心地图（画布按经纬度绘制，叠加层与源图层重合，米制值以 CSV 为准）+ "
+             "CLI --project（含 --input 图层批量，to4326 仅限点表）+ 与 pyproj / "
+             "EPSG 定义的一致性验证数据"),
           { QStringLiteral("src/core/data/geometry"), QStringLiteral("core") }));
 
     // ------------------------------------------------------------------

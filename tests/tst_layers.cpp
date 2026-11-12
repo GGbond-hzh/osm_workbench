@@ -1,4 +1,6 @@
 #include "appcontroller.h"
+#include "coordconvertworker.h"
+#include "data/geometry/CoordinateTransform.h"
 #include "io/datacache.h"
 #include "support/cacheenvironment.h"
 #include "ui/docks/allchecksdock.h"
@@ -69,6 +71,7 @@ private slots:
     void autoCleanWritesWorkspaceAndExportsCleanedData();
     void autoCleanSurvivesLayerSwitchAndMultiLayerExport();
     void autoCleanRealPbfAcceptance();
+    void layerConvertOverlayIsSampledAndCapped();
 };
 
 static QString writeSquare(const QString &path, double lon, bool water = false)
@@ -884,6 +887,75 @@ void TstLayers::autoCleanRealPbfAcceptance()
     QVERIFY(qint64(written.nodes.size()) != sourceNodes);
     // 工作区数据来源必须是这份被清洗的图层
     QCOMPARE(exported.first().at(5).toInt(), 1);
+}
+
+// 叠加层上限：省份级文件上千万节点，整份复制进画布既慢又吃内存，必须抽样。
+// 这里用 15 万节点 + 3 万路径（都超过上限）验证：CSV 仍是全量，显示快照
+// 按固定步长抽到 12 万点 / 2 万路径以内，且报告字段与场景规模一致——
+// 面板与图层提示就是靠 sampled / shownX 来写明「显示为抽样」的。
+void TstLayers::layerConvertOverlayIsSampledAndCapped()
+{
+    constexpr qint64 kNodes = 150000;
+    constexpr qint64 kWays = 30000;
+
+    osm::OsmData data;
+    data.nodes.reserve(kNodes);
+    for (qint64 i = 0; i < kNodes; ++i) {
+        osm::Node node;
+        node.id = i + 1;
+        node.lon = 114.0 + double(i) * 1e-5;
+        node.lat = 30.5 + double(i % 1000) * 1e-5;
+        data.nodes.insert(node.id, node);
+    }
+    data.ways.reserve(kWays);
+    for (qint64 i = 0; i < kWays; ++i) {
+        osm::Way way;
+        way.id = 1000000 + i;
+        way.nodeIds = { i + 1, i + 2 };
+        way.tags = { { QStringLiteral("highway"), QStringLiteral("residential") } };
+        data.ways.insert(way.id, way);
+    }
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString csv = temp.filePath(QStringLiteral("sampled.csv"));
+
+    qRegisterMetaType<app::CoordOverlay>("app::CoordOverlay");
+    CoordConvertWorker worker;
+    worker.setSnapshot(std::make_shared<const osm::OsmData>(std::move(data)));
+    worker.setMode(CoordConvertWorker::Mode::Datum);
+    worker.setDatums(int(core::GeoDatum::Wgs84), int(core::GeoDatum::Gcj02));
+    worker.setOutputFile(csv);
+    QSignalSpy overlaySpy(&worker, &CoordConvertWorker::overlayReady);
+    QSignalSpy finishedSpy(&worker, &CoordConvertWorker::finished);
+    QSignalSpy failSpy(&worker, &CoordConvertWorker::failed);
+    worker.run();
+
+    QVERIFY2(failSpy.isEmpty(), qPrintable(failSpy.isEmpty()
+                                               ? QString()
+                                               : failSpy.first().at(0).toString()));
+    QCOMPARE(overlaySpy.count(), 1);
+    // 完成后回报峰值工作集：面板/事件日志靠它显示「峰值内存」，取不到时为 -1
+    QCOMPARE(finishedSpy.count(), 1);
+    const QList<QVariant> finishedArgs = finishedSpy.first();
+    QCOMPARE(finishedArgs.size(), 7);
+    QVERIFY(finishedArgs.at(6).toLongLong() >= 0);
+    const auto overlay = overlaySpy.first().at(0).value<app::CoordOverlay>();
+    QVERIFY(overlay.scene);
+    QCOMPARE(overlay.nodeCount, kNodes);
+    QVERIFY(overlay.sampled);
+    // 150000 / 120000 向上取整 = 步长 2，取到 75000 点；路径同理 15000 条
+    QCOMPARE(overlay.shownPoints, 75000);
+    QCOMPARE(overlay.shownWays, 15000);
+    QCOMPARE(qint64(overlay.scene->points.size()), overlay.shownPoints);
+    QCOMPARE(qint64(overlay.scene->features.size()), overlay.shownWays);
+    QVERIFY(overlay.details.contains(QStringLiteral("抽样")));
+
+    // CSV 不受抽样影响：表头 + 全部 15 万个节点
+    QFile file(csv);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto bytes = file.readAll();
+    QCOMPARE(bytes.count('\n'), int(kNodes) + 1);
 }
 
 QTEST_MAIN(TstLayers)
