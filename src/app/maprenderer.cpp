@@ -190,6 +190,7 @@ MapRenderFrame renderMapFrame(const MapRenderRequest &request, MapProgress progr
         }
         frame.labelCandidates = placer.candidateCount();
         frame.placed = placer.solve();
+        frame.labelScale = placer.sizeScale();
         placer.draw(painter, frame.placed);
     }
     painter.end();

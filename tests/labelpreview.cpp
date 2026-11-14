@@ -50,7 +50,10 @@ int main(int argc, char **argv)
                         * (argc > 6 ? QString::fromLatin1(argv[6]).toDouble() : 1.0);
     const double sx = factor;
     const double sy = factor;
-    const QPointF center((b.minLon + b.maxLon) / 2.0, (b.minLat + b.maxLat) / 2.0);
+    // 第 8/9 个参数可以指定视图中心（经纬度），用来把大范围数据定位到某个城区。
+    const double centerLon = argc > 9 ? QString::fromLatin1(argv[8]).toDouble() : (b.minLon + b.maxLon) / 2.0;
+    const double centerLat = argc > 9 ? QString::fromLatin1(argv[9]).toDouble() : (b.minLat + b.maxLat) / 2.0;
+    const QPointF center(centerLon, centerLat);
 
     QTransform transform(sx, 0, 0, -sy,
                          width / 2.0 - center.x() * sx,
@@ -62,18 +65,19 @@ int main(int argc, char **argv)
         const QRectF visible = inverse.mapRect(QRectF(QPointF(0, 0), QSizeF(width, height)));
         qInfo() << "invertible" << ok << "visible" << visible
                 << "query" << scene->queryLabels(visible).size();
-        for (const auto &label : scene->labels)
-            qInfo() << "candidate" << label.text << "cls" << int(label.cls)
-                    << "minZoom" << int(label.minZoom) << "kind" << int(label.kind);
     }
 
     app::MapRenderRequest request;
     request.scene = scene;
     request.transform = transform;
     request.size = QSize(width, height);
+    // 第 7 个参数是 devicePixelRatio，用来验证高分屏下字号是否被重复放大。
+    request.devicePixelRatio = argc > 7 ? QString::fromLatin1(argv[7]).toDouble() : 1.0;
     request.zoom = full ? 18 : 17;
     request.layers = 7;
     request.labelOptions.maxLabels = 400;
+    // OSM_LABEL_FIXED=1 关掉自适应字号，用于和基准字号做对比。
+    request.labelOptions.dynamicSize = !qEnvironmentVariableIsSet("OSM_LABEL_FIXED");
 
     // 前两帧含字体首次加载，不计入；取后续帧的最小值作为稳态耗时。
     // 再跑一遍关掉标注的，差值就是标注这一遍的真实开销。
@@ -94,6 +98,8 @@ int main(int argc, char **argv)
                                         : plain.elapsedNanoseconds;
     }
     qInfo() << "placed" << frame.placed.size() << "candidates" << frame.labelCandidates
+            << "scale" << frame.labelScale
+            << "image" << frame.image.size() << "dpr" << frame.image.devicePixelRatio()
             << "total-ms" << steady / 1000000.0 << "geometry-ms" << bareSteady / 1000000.0
             << "label-ms" << (steady - bareSteady) / 1000000.0;
     if (!frame.image.save(output)) {

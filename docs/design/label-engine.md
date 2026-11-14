@@ -33,6 +33,7 @@
 | 缩放阈值按**屏幕尺度换算的等价 OSM z 级别**判断 | 画布的 `zoom` 是「相对全图适配」的倍数，同一倍数额在 3km 城区与 400km 省域意味着完全不同的比例尺，直接比会一打开就满屏 POI |
 | 放置用**贪心 + 优先级**，不求全局最优 | 全局最优是 maximum independent set（NP-hard），工业实现（OSM Carto、Mapbox、QGIS）都是贪心 |
 | 文字预渲染成**带 halo 的精灵**（ARGB 图）再 `drawImage` | 实测逐帧 `addText + strokePath` 占标注开销七成；精灵把 28 个标注的 pass 从 10ms 压到 1.4ms |
+| 字号**随缩放级别与要素密度自适应**，而不是固定像素 | 固定字号在整城视野下会压满路网、在街区视野下又偏小；两个维度分别建模见 §8.4 |
 
 ## 3. 分层与文件
 
@@ -45,7 +46,7 @@ src/app/
 └── maprenderer.cpp         绘制 pass（在 layer 循环之后）
 
 tests/
-├── tst_labelengine.cpp     单元测试（11 项：回退链、polylabel、碰撞、沿线排字、LOD）
+├── tst_labelengine.cpp     单元测试（13 项：回退链、polylabel、碰撞、沿线排字、LOD、字号自适应）
 └── labelpreview.cpp        开发工具：把地图渲染成 PNG 目视检查
 scripts/gen_label_demo.py   生成合成城区数据，供 labelpreview 使用
 ```
@@ -116,7 +117,7 @@ QVector<QVector<int>> labelCells;   // 与 featureCells 同尺寸（GridSize²�
 
 ## 6. 类别与样式
 
-| 类别 | 判定 | 锚点 | 字号@1x | minZoom | rank |
+| 类别 | 判定 | 锚点 | 字号@z15–17 | minZoom | rank |
 |---|---|---|---|---|---|
 | City | `place=city` | 点 / 面心 | 20 | 3 | 1000 |
 | Town | `place=town/county/district` | 点 / 面心 | 16 | 8 | 900 |
@@ -128,6 +129,9 @@ QVector<QVector<int>> labelCells;   // 与 featureCells 同尺寸（GridSize²�
 | Land | `landuse` / `leisure` / `natural=wood…` | 面心 | 12 | 13 | 450 |
 | Building | `building=*` | 面内点 | 11 | 16 | 350 |
 | Poi | `amenity` / `shop` / `tourism` / `office` / 车站 | 点 8 向 | 11 | 16 | 300 |
+
+表里的字号是**基准字号**，实际每帧还要乘自适应倍率（§8.4），因此「字号@z15–17」
+指的是倍率为 1 的区间。下限 9px、上限基准 ×1.15 由 `buildFonts` 统一夹住。
 
 `minZoom` 是**等价 OSM z 级别**，不是画布的 `zoom` 倍数。换算写在
 `labelLevelOfDetail()`：`z = log2(360 / (256 × 每像素经度度数))`，其中每像素度数
@@ -156,16 +160,16 @@ score = rank * (1 + log10(max(1, pixelExtent))) / (1 + textLen / 12.0)
 
 世界坐标路径先经 `transform` 映射到屏幕，然后：
 
-1. 沿折线按 **4 逻辑像素** 步长采样，记录累计弧长与切线角。
+1. 沿折线按 **4 逻辑像素** 步长采样，记录累计弧长与切线角。采样点**只保留落在
+   视口（外扩 24px）内的那部分**，离开视口时照常累计弧长但不记点，重新进入时把
+   该点标成断点。理由：放大后一条长路往往只有一小段在屏幕上，从路径起点开始攒
+   采样点会把标注摆到屏幕外（实测 z15.8 的城市数据里 90 个候选全部因此被丢弃）。
 2. 滑窗搜索：从每个采样点起，向后累加字符宽度直到文字宽度；窗口内切线角
    最大变化 ≤ 30° 且窗口长度足够 → 该窗口可用。
-3. 起点从采样点里按等间隔取，最多试 24 个起点，取「评分最高」的窗口（评分 =
-   居中程度 - 角度变化惩罚）。找不到就退化为「不旋转的短段」，再不行就丢弃。
-4. 绘制时逐字 `drawText`：每个字的基线点由窗口内的弧长插值得到，角度取该处
-   切线角；转角超过阈值的相邻两字之间断开（更接近 OSM 的断词效果）。
-
-长度超过 250 逻辑像素的道路，在视口内**重复标注**：每 250px 再放一个，但只有在
-首个标注成功且后续位置不冲突时才放。
+3. 起点在「第一段可见路径的起止弧长」之间等间隔取，最多试 24 个起点，取评分
+   最高者（评分 = 居中程度 - 角度变化惩罚）。找不到就丢弃。
+4. 绘制时逐字 `drawImage`：每个字的基线点由窗口内的弧长插值得到，角度取该处
+   切线角。
 
 ### 7.3 面要素
 
@@ -215,21 +219,67 @@ for each candidate:
    `renderMapFrame` 是纯函数，状态需由 `MapRenderWorker` 持有。**尚未实现**，
    见 §13。
 
+### 8.4 自适应字号
+
+固定字号在两种场景下都不对：缩到整城视野时字显得过大（地物被压紧，同样的
+12px 压在 7px 间隔的路网上），放大到街区时又嫌小。所以字号按
+
+```
+实际字号 = 基准字号 × 用户倍率(fontScale) × 缩放倍率 × 密度倍率
+```
+
+**缩放倍率**（按等价 OSM z 线性插值，两端夹住）：
+
+| z | ≤10 | 11 | 12 | 13 | 14 | 15 | 17 | ≥19 |
+|---|---|---|---|---|---|---|---|---|
+| 倍率 | 0.70 | 0.76 | 0.84 | 0.92 | 0.97 | 1.00 | 1.04 | 1.08 |
+
+z15–17 基本压平，因为那是日常看图区间；只在更小的级别明显收缩。曲线只负责
+「同一块屏幕上的地物尺度」这一维度。
+
+**密度倍率**：视口里抢位置的候选越多，字越小。
+
+```
+perMpx = 候选数 / (视口像素面积 / 1e6)
+density = clamp(0.9 ^ log2(perMpx / 420), 0.86, 1.0)
+```
+
+- 用「每百万像素的候选数」而不是绝对数量：窗口变大时候选自然变多，用绝对数
+  会让字号随窗口尺寸跳。
+- 420 是基准：1400×900 的视口约 530 个候选时开始收缩。参考实测——整屏武汉
+  城区（z13.3）约 3600 个候选，倍率 0.86；z15.3 的街区约 660 个，倍率 1.0。
+- 下限 0.86 是刻意的：再往下压就不是「排版紧凑」而是「看不清」，那种情况该由
+  碰撞丢掉多余标注，而不是把字挤成蚂蚁。
+- 两个倍率是相乘关系，但各自负责不同的维度（尺度 vs 拥挤度），曲线都不陡，
+  避免叠加后把 12px 压到 8px。
+
+字号最终取整到整数像素（`std::lround`），类目上下限 `[max(9, base×0.70),
+base×1.15]`。取整同时起到量化作用：连续变化的密度不会让精灵缓存每帧失效，
+最多在边界上跳 1px。
+
+`MapRenderFrame::labelScale` 回传当帧实际倍率，便于排查「为什么这次字变小了」。
+`LabelPlacementOptions::dynamicSize=false` 可以关掉整套自适应（回归对比用）。
+
 ## 9. 绘制
 
 - 坐标系：所有图层绘制完成后 `painter.setWorldTransform(QTransform())`，之后全部
   按逻辑像素绘制。
-- 文字以**精灵**形式绘制：每个 `(style, pixelSize, dark, text)` 组合预渲染成一张
-  带 halo 的 ARGB 图，缓存于 `thread_local QCache`（上限 2048 条）。绘制时只
+- 文字以**精灵**形式绘制：每个 `(style, pixelSize, dpr, dark, text)` 组合预渲染成
+  一张带 halo 的 ARGB 图，缓存于 `thread_local QCache`（上限 2048 条）。绘制时只
   `drawImage(baseline + sprite.offset, sprite.image)`。
   不用逐帧 `addText + strokePath` 的原因见 §12 实测：那是标注开销的大头。
 - 沿线：逐字 `translate / rotate / drawImage`。精灵自带 halo，因此不存在
   「后一个字的白边压掉前一个字笔画」的问题。
-- Halo 宽度：字号 11–13 用 2.2–2.6px，16+ 用 3.0–3.4px；夜间主题 halo 用深色
-  （不是白色），否则深色底上一圈白边发光刺眼。
+- Halo 宽度随字号等比缩放（`spec.haloWidth × 实际字号/基准字号`，夹在 1.4–4.2px），
+  否则小字裹一圈固定粗的白边会糊成一团。夜间主题 halo 用深色（不是白色），
+  否则深色底上一圈白边发光刺眼。
 - 子像素对齐：`std::floor(v) + 0.5`，否则 11px 中文发虚。
-- 字体：`setPixelSize(px * dpr)` 而非 `setPointSize`——后者会再乘一次 DPI，
-  125% 缩放下字号失控。字体族队列 `"Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif`。
+- **字号全部用逻辑像素**：渲染目标的 `QImage` 已经 `setDevicePixelRatio(dpr)`，
+  `QPainter` 的逻辑坐标会自动乘 dpr，所以 `setPixelSize(px)` 就够了。
+  多乘一次 dpr 会让 200% 缩放下的字整整大一倍——这条踩过坑，见 §14。
+- 精灵光栅化才是需要 dpr 的地方：设备字号 `px × dpr`、halo 与留白同样乘 dpr，
+  画完再给 `QImage` 打上 `setDevicePixelRatio(dpr)`，贴图时按逻辑尺寸绘制。
+  这样高分屏下字形锐利而字号不变。
 
 ## 10. 性能预算
 
@@ -250,7 +300,7 @@ for each candidate:
 |---|---|
 | `MapScene` | `+ QVector<LabelCandidate> labels`、`+ QVector<QVector<int>> labelCells`、`+ QVector<int> labelLarge`、`+ queryLabels()`、`+ static cellsFor()` |
 | `MapRenderRequest` | `+ LabelPlacementOptions labelOptions` |
-| `MapRenderFrame` | `+ QVector<PlacedLabel> placed`、`+ qsizetype labelCandidates` |
+| `MapRenderFrame` | `+ QVector<PlacedLabel> placed`、`+ qsizetype labelCandidates`、`+ double labelScale` |
 | `prepareMapScene` | 末尾调用 `buildLabels(scene, cancel)`，其返回值即取消信号 |
 | `renderMapFrame` | 末尾新增绘制 pass（跨图层共用一个 `LabelPlacer`） |
 
@@ -274,6 +324,18 @@ for each candidate:
 缓存后降到 1.4–3.2ms，占整帧比例从 50% 降到 15% 左右。Debug 构建下整体约为
 Release 的 5–6 倍，调试时不要拿它判断性能。
 
+真实数据（`data/hubei260926/hubei-260926.osm.pbf`，58.9 万要素 / 121 万标注，
+视口 1400×900 定位到武汉武昌）：
+
+| 缩放 | 等价 z | 视口候选 | 放置 | 字号倍率 | 实际字号(路名/POI) |
+|---|---|---|---|---|---|
+| 全城 | 13.34 | 3631 | 400（上限） | 0.81 | 10 / 9 |
+| 街道 | 14.34 | 2110 | 400（上限） | 0.84 | 10 / 9 |
+| 街区 | 15.34 | 660 | 258 | 1.01 | 12 / 11 |
+
+同一视图关掉自适应（`dynamicSize=false`）时路名固定 12–13px，整屏 3600 个候选
+互相挤压，字把路网压满；自适应后 0.81 倍，路网与地名的主次关系才出来。
+
 ## 13. 已知限制
 
 - 不支持标注框的多边形（pitch/rotation 下的地图）——当前视图始终正北朝上。
@@ -286,3 +348,17 @@ Release 的 5–6 倍，调试时不要拿它判断性能。
 - 南北向道路的竖排字序取决于路径绘制方向，同一批数据中可能出现「从下往上」与
   「从上往下」两种朝向。
 - 语言回退链固定，未接入界面语言设置。
+- 自适应字号是逐帧重算的，密度跨越档位时字号可能跳 1px；跨帧平滑需要
+  `MapRenderWorker` 持有状态，暂未做。
+
+## 14. 踩坑记录
+
+1. **高分屏字号翻倍**：渲染目标是 `QImage` 且已 `setDevicePixelRatio(dpr)`，
+   `QPainter` 的逻辑坐标自动乘 dpr。若字号再乘一次 dpr，150%/200% 缩放下
+   文字会整体放大 1.5/2 倍——从截图看就是「字体太大了」。验证方法：同一视图
+   用 dpr=1 与 dpr=2 各渲染一张，把后者缩回一半，两张的字号应完全一致。
+2. **零面积矩形不相交**：`QRectF::intersects()` 用严格小于比较，水平道路的
+   包围盒高度为 0，与任何视口都不相交——整条横路会被过滤掉。要么把宽高撑到
+   一个极小正数，要么改用 `contains`。
+3. **`slots` 是 Qt 宏**：用作变量名会被预处理器展开成空，报一堆莫名的语法错。
+4. **`QCache` 不是线程安全的**：渲染在 worker 线程，缓存必须 `thread_local`。

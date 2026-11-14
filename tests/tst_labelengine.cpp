@@ -118,6 +118,8 @@ private slots:
     void zoomGateHidesMinorLabels();
     void lineLabelFollowsPath();
     void overlongTextIsDropped();
+    void fontShrinksWithZoom();
+    void fontShrinksWhenCrowded();
 };
 
 void TestLabelEngine::nameFallbackChain()
@@ -316,6 +318,59 @@ void TestLabelEngine::overlongTextIsDropped()
     LabelPlacer placer(QSize(800, 600), 1.0, transform, options, false);
     placer.addScene(scene, 7);
     QVERIFY(placer.solve().isEmpty());
+}
+
+// 缩放级别决定的字号：同一份数据，缩得越远字越小。用等价 OSM z 的屏幕尺度
+// 造变换（z 级的像素尺度 ≈ 2^z × 256/360 像素每度）。
+void TestLabelEngine::fontShrinksWithZoom()
+{
+    const auto pixelSizeAt = [](double lod) {
+        MapScene scene;
+        scene.bounds = osm::Bounds{true, -1.0, -1.0, 1.0, 1.0};
+        addCandidate(scene, 1, QStringLiteral("Shop"), 300, QPointF(0, 0));
+
+        const double scale = std::pow(2.0, lod) * 256.0 / 360.0;
+        QTransform transform(scale, 0, 0, -scale, 400, 300);
+        LabelPlacementOptions options;
+        LabelPlacer placer(QSize(800, 600), 1.0, transform, options, false);
+        placer.addScene(scene, 7);
+        placer.solve();
+        return placer.fontPixelSize(LabelClass::Poi);
+    };
+    const int far = pixelSizeAt(12.0);
+    const int mid = pixelSizeAt(15.0);
+    const int near = pixelSizeAt(18.0);
+    QVERIFY2(far < mid, qPrintable(QStringLiteral("far=%1 mid=%2").arg(far).arg(mid)));
+    QVERIFY2(mid <= near, qPrintable(QStringLiteral("mid=%1 near=%2").arg(mid).arg(near)));
+    QVERIFY(far >= 9);   // 再挤也不能小到读不清
+}
+
+// 同一缩放级别下，视口里抢位置的标注越多，字号越小。
+void TestLabelEngine::fontShrinksWhenCrowded()
+{
+    const auto pixelSizeWith = [](int count) {
+        MapScene scene;
+        scene.bounds = osm::Bounds{true, -1.0, -1.0, 1.0, 1.0};
+        const int side = int(std::ceil(std::sqrt(double(count))));
+        for (int i = 0; i < count; ++i) {
+            // 铺在视口范围内（z16 下 800×600 约对应 ±0.0086 × ±0.0064 度）。
+            const double lon = -0.0080 + 0.0160 * (i % side) / std::max(1, side - 1);
+            const double lat = -0.0060 + 0.0120 * (i / side) / std::max(1, side - 1);
+            addCandidate(scene, i + 1, QStringLiteral("Shop"), 300, QPointF(lon, lat));
+        }
+        const double scale = std::pow(2.0, 16.0) * 256.0 / 360.0;
+        QTransform transform(scale, 0, 0, -scale, 400, 300);
+        LabelPlacementOptions options;
+        options.maxLabels = 800;
+        LabelPlacer placer(QSize(800, 600), 1.0, transform, options, false);
+        placer.addScene(scene, 7);
+        placer.solve();
+        return placer.fontPixelSize(LabelClass::Poi);
+    };
+    const int sparse = pixelSizeWith(2);
+    const int crowded = pixelSizeWith(1600);
+    QVERIFY2(crowded < sparse,
+             qPrintable(QStringLiteral("sparse=%1 crowded=%2").arg(sparse).arg(crowded)));
 }
 
 int main(int argc, char **argv)

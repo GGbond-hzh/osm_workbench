@@ -32,7 +32,11 @@ struct MapFeature;
 struct LabelPlacementOptions {
     bool enabled = true;
     int maxLabels = 200;
+    // 用户偏好倍率（设置项）。默认 1.0，动态字号在此基础上再乘。
     double fontScale = 1.0;
+    // 字号随缩放级别与要素密度自适应。关掉后所有级别都用 StyleSpec 的基准字号，
+    // 只在做回归对比时有用。
+    bool dynamicSize = true;
 };
 
 // 一个已经落位的标注。只带屏幕几何与文字，不带 QPainterPath，
@@ -63,6 +67,10 @@ public:
     void draw(QPainter &painter, const QVector<PlacedLabel> &placed) const;
 
     qsizetype candidateCount() const { return m_seen; }
+    // 当前帧实际采用的缩放倍率（字号 = 基准字号 × 该倍率）。
+    double sizeScale() const { return m_sizeScale; }
+    // 某类标注最终的光栅字号（逻辑像素），供测试与诊断。
+    int fontPixelSize(LabelClass cls) const;
 
 private:
     struct Slot {
@@ -83,6 +91,11 @@ private:
         double score = 0;
     };
 
+    double zoomSizeScale() const;
+    double densitySizeScale() const;
+    void buildFonts();
+    void measure();
+
     void buildLineSlots(const Entry &entry, QVector<Slot> &out) const;
     void buildPointSlots(const Entry &entry, QVector<Slot> &out) const;
 
@@ -95,10 +108,12 @@ private:
     // 那是「相对全图适配」的放大倍数，同一个倍数在 3km 城区和 400km 省域
     // 意味着完全不同的比例尺，拿它跟 minZoom 比会在小范围文件上满屏 POI。
     double m_lod = 0;
+    double m_sizeScale = 1.0;
     qsizetype m_seen = 0;
     QVector<Entry> m_entries;
     QVector<QFont> m_fonts;
     QVector<QFontMetrics> m_metrics;
+    QVector<qreal> m_halos;
 };
 
 } // namespace app

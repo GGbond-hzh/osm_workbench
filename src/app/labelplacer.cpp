@@ -18,6 +18,7 @@
 #include "mapscene.h"
 
 #include <QCache>
+#include <QDebug>
 #include <QPainterPath>
 #include <QtMath>
 #include <algorithm>
@@ -30,9 +31,13 @@ constexpr qreal kPi = 3.14159265358979323846;
 constexpr qreal kHalfPi = kPi / 2.0;
 constexpr int kStyleCount = int(LabelClass::Count);
 constexpr qreal kSampleStep = 4.0;        // 沿线采样的屏幕步长
-constexpr qreal kMaxSampleLength = 4096;  // 超长道路只在前 4K 像素里找位置
+constexpr qreal kMaxSampleLength = 8192;  // 单条道路最多收集这么多可见路径
 constexpr qreal kMaxSpread = 0.52;        // 窗口内允许的最大转角（30°）
 constexpr int kMaxSamples = 4000;
+// 视口每百万像素里「舒适」的候选数。低于它字号不缩；超过后按对数缩放。
+// 取值参考：整屏武汉城区（z13~14）约 3000 个候选，1400×900 的视口正好铺满
+// 且互相打架，所以基准压得比「肉眼刚好」更低一档，让密集区明显收一档。
+constexpr double kReferenceDensity = 420.0;
 
 struct StyleSpec {
     int pixelSize;
@@ -71,7 +76,7 @@ const StyleSpec *styleSpecs()
     return specs;
 }
 
-QFont labelFont(const StyleSpec &spec, double scale, double dpr)
+QFont labelFont(const StyleSpec &spec, int pixelSize)
 {
     QFont font;
     font.setFamilies(QStringList{QStringLiteral("Microsoft YaHei UI"),
@@ -80,7 +85,9 @@ QFont labelFont(const StyleSpec &spec, double scale, double dpr)
                                  QStringLiteral("Source Han Sans SC"),
                                  QStringLiteral("sans-serif")});
     // 用 pixelSize 而不是 pointSize：后者会再乘一次屏幕 DPI，125% 缩放下字号失控。
-    font.setPixelSize(std::max(6, int(std::lround(spec.pixelSize * scale * dpr))));
+    // 这里传进来的已经是「逻辑像素」的最终字号——设备像素换算只发生在精灵光栅化，
+    // 渲染目标本身已带 devicePixelRatio，再乘一次会让高分屏上的字大一圈。
+    font.setPixelSize(std::max(6, pixelSize));
     font.setItalic(spec.italic);
     return font;
 }
@@ -102,19 +109,28 @@ struct PathSample {
     bool breakBefore = false;
 };
 
-void sampleScreenPath(const QPainterPath &path, QVector<PathSample> &samples)
+// 只保留落在 clip 里的采样点。放大后一条长路往往只有一小段在屏幕上，
+// 从路径起点开始攒采样点会把标注摆到屏幕外——所以采样阶段就按视口裁。
+// 离开视口的那一段距离照常累计（离开再进来说明是两个不同的可见段），
+// 重新进入时把 breakBefore 置真，窗口就不会跨过看不见的缺口。
+void sampleScreenPath(const QPainterPath &path, const QRectF &clip, QVector<PathSample> &samples)
 {
     samples.clear();
     QPointF last;
     qreal total = 0;
+    qreal kept = 0;
     bool haveLast = false;
+    bool inRun = false;
     for (int i = 0; i < path.elementCount(); ++i) {
-        if (samples.size() >= kMaxSamples || total >= kMaxSampleLength)
+        if (samples.size() >= kMaxSamples || kept >= kMaxSampleLength)
             break;
         const auto element = path.elementAt(i);
         const QPointF point(element.x, element.y);
+        const bool inside = clip.contains(point);
         if (element.isMoveTo()) {
-            samples.append({point, total, true});
+            if (inside)
+                samples.append({point, total, true});
+            inRun = inside;
             last = point;
             haveLast = true;
             continue;
@@ -130,9 +146,20 @@ void sampleScreenPath(const QPainterPath &path, QVector<PathSample> &samples)
         if (length < 0.05)
             continue;
         const int steps = std::max(1, int(length / kSampleStep));
+        bool enter = !inRun;
         for (int step = 1; step <= steps; ++step) {
             const qreal t = qreal(step) / steps;
-            samples.append({last + QPointF(dx * t, dy * t), total + length * t, false});
+            const QPointF sample = last + QPointF(dx * t, dy * t);
+            if (!clip.contains(sample)) {
+                inRun = false;
+                continue;
+            }
+            samples.append({sample, total + length * t, enter});
+            enter = false;
+            inRun = true;
+            kept += length / steps;
+            if (samples.size() >= kMaxSamples || kept >= kMaxSampleLength)
+                break;
         }
         total += length;
         last = point;
@@ -282,24 +309,28 @@ const TextSprite &cachedSprite(const QFont &font, int style, bool dark, const QC
                                const QColor &halo, qreal haloWidth, const QString &text, double dpr)
 {
     auto &cache = spriteCache();
-    // pixelSize 已包含 fontScale × dpr；dark 决定文字与 halo 颜色，都必须进 key，
-    // 否则切换夜间主题会命中白天的图。
-    const QString key = QStringLiteral("%1|%2|%3|%4")
+    // 字体像素尺寸 + dpr + dark 决定最终像素，都必须进 key，否则切换主题或
+    // 拖动到显示器之间（dpr 变化）会命中上一张不匹配的图。
+    const QString key = QStringLiteral("%1|%2|%3|%4|%5")
                             .arg(style)
                             .arg(font.pixelSize())
+                            .arg(dpr, 0, 'f', 2)
                             .arg(dark ? 1 : 0)
                             .arg(text);
     if (const auto *hit = cache.object(key))
         return *hit;
 
-    const QFontMetrics metrics(font);
-    const QRectF bounds = metrics.boundingRect(text);
-    const qreal pad = haloWidth + 1.0;
+    // 光栅化在设备像素空间做：字体、halo、留白都乘 dpr，画完再给 QImage 打上
+    // devicePixelRatio。这样贴图时按逻辑尺寸绘制，200% 缩放下字是锐的，
+    // 而不会连字号一起放大。
+    QFont deviceFont = font;
+    deviceFont.setPixelSize(std::max(1, int(std::lround(font.pixelSize() * dpr))));
+    const QFontMetrics deviceMetrics(deviceFont);
+    const QRectF bounds = deviceMetrics.boundingRect(text);
+    const qreal pad = haloWidth * dpr + 1.0;
     auto *sprite = new TextSprite;
-    const QSizeF logical(bounds.width() + pad * 2.0, bounds.height() + pad * 2.0);
-    sprite->image = QImage(QSize(qCeil(logical.width() * dpr), qCeil(logical.height() * dpr)),
+    sprite->image = QImage(QSize(qCeil(bounds.width() + pad * 2.0), qCeil(bounds.height() + pad * 2.0)),
                            QImage::Format_ARGB32_Premultiplied);
-    sprite->image.setDevicePixelRatio(dpr);
     sprite->image.fill(Qt::transparent);
     {
         QPainter painter(&sprite->image);
@@ -307,11 +338,14 @@ const TextSprite &cachedSprite(const QFont &font, int style, bool dark, const QC
         painter.setRenderHint(QPainter::TextAntialiasing, true);
         painter.translate(-bounds.left() + pad, -bounds.top() + pad);
         QPainterPath path;
-        path.addText(QPointF(0, 0), font, text);
-        painter.strokePath(path, QPen(halo, haloWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        path.addText(QPointF(0, 0), deviceFont, text);
+        painter.strokePath(path, QPen(halo, haloWidth * dpr, Qt::SolidLine, Qt::RoundCap,
+                                     Qt::RoundJoin));
         painter.fillPath(path, color);
     }
-    sprite->offset = QPointF(bounds.left() - pad, bounds.top() - pad);
+    sprite->image.setDevicePixelRatio(dpr);
+    // 偏移按逻辑像素回算，绘制端只管 drawImage(基线 + offset)。
+    sprite->offset = QPointF((bounds.left() - pad) / dpr, (bounds.top() - pad) / dpr);
     cache.insert(key, sprite);
     return *sprite;
 }
@@ -380,14 +414,96 @@ LabelPlacer::LabelPlacer(const QSize &viewport, double devicePixelRatio, const Q
     , m_dark(dark)
     , m_lod(labelLevelOfDetail(transform))
 {
+    // 字号要等 addScene 统计完候选数才能定（密度依赖候选数），这里只算基础倍率。
+    m_sizeScale = m_options.fontScale * (m_options.dynamicSize ? zoomSizeScale() : 1.0);
+}
+
+int LabelPlacer::fontPixelSize(LabelClass cls) const
+{
+    const int index = int(cls);
+    return index >= 0 && index < m_fonts.size() ? m_fonts[index].pixelSize() : 0;
+}
+
+double LabelPlacer::zoomSizeScale() const
+{
+    // 低缩小时整张地图被压紧，按基准字号画会显得过大；放大后路面更宽，字也
+    // 该跟着长一点才协调。曲线在 z15~17 之间基本平（那是日常看图的区间），
+    // 只在更小的级别明显收缩——拥挤程度另有 densitySizeScale 负责，两者叠加
+    // 过头会把字压到读不清。
+    struct Stop {
+        double lod;
+        double scale;
+    };
+    static constexpr Stop kCurve[] = {
+        {10.0, 0.70}, {11.0, 0.76}, {12.0, 0.84}, {13.0, 0.92}, {14.0, 0.97},
+        {15.0, 1.00}, {17.0, 1.04}, {19.0, 1.08},
+    };
+    constexpr int count = int(sizeof(kCurve) / sizeof(kCurve[0]));
+    if (m_lod <= kCurve[0].lod)
+        return kCurve[0].scale;
+    for (int i = 1; i < count; ++i) {
+        if (m_lod <= kCurve[i].lod) {
+            const double span = kCurve[i].lod - kCurve[i - 1].lod;
+            const double t = span > 0 ? (m_lod - kCurve[i - 1].lod) / span : 0.0;
+            return kCurve[i - 1].scale + (kCurve[i].scale - kCurve[i - 1].scale) * t;
+        }
+    }
+    return kCurve[count - 1].scale;
+}
+
+double LabelPlacer::densitySizeScale() const
+{
+    if (m_seen <= 0 || m_viewport.isEmpty())
+        return 1.0;
+    // 按「每百万屏幕像素的候选数」衡量拥挤程度：窗口变大时候选也会变多，
+    // 直接用绝对数量会让字号随窗口尺寸跳。
+    const double megapixels = std::max(0.12, double(m_viewport.width()) * m_viewport.height() / 1.0e6);
+    const double perMpx = double(m_seen) / megapixels;
+    if (perMpx <= kReferenceDensity)
+        return 1.0;
+    // 密度每翻一倍缩 10%，下限 0.86。再往下压就不是「排版更紧凑」而是「看不清」了，
+    // 那种情况该由碰撞丢掉多余标注，而不是把字挤成蚂蚁。
+    return std::clamp(std::pow(0.9, std::log2(perMpx / kReferenceDensity)), 0.86, 1.0);
+}
+
+void LabelPlacer::buildFonts()
+{
     const auto *specs = styleSpecs();
+    m_fonts.clear();
+    m_metrics.clear();
+    m_halos.clear();
     m_fonts.reserve(kStyleCount);
     m_metrics.reserve(kStyleCount);
+    m_halos.reserve(kStyleCount);
     for (int i = 0; i < kStyleCount; ++i) {
-        const QFont font = labelFont(specs[i], m_options.fontScale, m_dpr);
-        m_fonts.append(font);
-        m_metrics.append(QFontMetrics(font));
+        const StyleSpec &spec = specs[i];
+        const int base = spec.pixelSize;
+        // 每类各有上下限：缩得再狠也不能让「城市名」和「门牌」一样大，
+        // 涨得再多也不能把一条小街的字画得比主干道还粗。
+        const int low = std::max(9, int(std::lround(base * 0.70)));
+        const int high = std::max(low, int(std::lround(base * 1.15)));
+        const int px = std::clamp(int(std::lround(base * m_sizeScale)), low, high);
+        m_fonts.append(labelFont(spec, px));
+        m_metrics.append(QFontMetrics(m_fonts.last()));
+        // halo 跟着字号走，否则小字裹一圈粗白边会糊成一团。
+        m_halos.append(std::clamp(spec.haloWidth * (px / double(base)), 1.4, 4.2));
     }
+}
+
+void LabelPlacer::measure()
+{
+    for (auto &entry : m_entries) {
+        const auto &metrics = m_metrics[int(entry.cls)];
+        entry.textWidth = metrics.horizontalAdvance(entry.candidate->text);
+        entry.textHeight = metrics.height();
+    }
+    // 一个名字比视口还宽时，它既放不下也抢不到位置，先剔除省掉后面的路径采样。
+    const qreal maxWidth = m_viewport.width() * 0.55;
+    m_entries.erase(std::remove_if(m_entries.begin(), m_entries.end(),
+                                   [maxWidth](const Entry &entry) {
+                                       return entry.textWidth < 1 || entry.textWidth > maxWidth;
+                                   }),
+                    m_entries.end());
 }
 
 void LabelPlacer::addScene(const MapScene &scene, int layers)
@@ -415,21 +531,15 @@ void LabelPlacer::addScene(const MapScene &scene, int layers)
         const bool visibleNow = candidate.kind == LabelCandidate::Point
             ? visible.contains(candidate.anchor)
             : visible.intersects(probe);
-        if (!visibleNow)
-            continue;
-        const auto &metrics = m_metrics[int(candidate.cls)];
-        const qreal textWidth = metrics.horizontalAdvance(candidate.text);
-        if (textWidth < 1)
+        if (!visibleNow || candidate.text.isEmpty())
             continue;
         // 只统计真正进入评分的候选：视口查询回来但被 zoom/图层过滤掉的，
-        // 不该计入「参与放置的候选数」。
+        // 不该计入「参与放置的候选数」——密度就是靠这个数算的。
         ++m_seen;
         Entry entry;
         entry.candidate = &candidate;
         entry.cls = candidate.cls;
         entry.anchor = m_transform.map(candidate.anchor);
-        entry.textWidth = textWidth;
-        entry.textHeight = metrics.height();
         const QRectF screenBounds = m_transform.mapRect(candidate.bounds);
         if (candidate.kind == LabelCandidate::Line) {
             if (candidate.source < 0 || candidate.source >= scene.features.size())
@@ -455,18 +565,23 @@ void LabelPlacer::buildLineSlots(const Entry &entry, QVector<Slot> &out) const
         return;
     const QPainterPath screenPath = m_transform.map(entry.feature->path);
     QVector<PathSample> samples;
-    sampleScreenPath(screenPath, samples);
+    sampleScreenPath(screenPath, QRectF(QPointF(0, 0), QSizeF(m_viewport)).adjusted(-24, -24, 24, 24),
+                     samples);
+    // 采样已经裁到视口内，可用的排字区间是第一段可见路径的起止距离；
+    // 用首尾采样点的距离而不是 0..总长，否则尝试位置有一半落在屏幕外。
+    const qreal first = samples.first().distance;
     const qreal total = samples.last().distance;
+    const qreal span = total - first;
     const qreal width = entry.textWidth;
-    if (total < width + 2)
+    if (span < width + 2)
         return;
-    const int tries = (total - width < 8) ? 1 : 24;
+    const int tries = (span - width < 8) ? 1 : 24;
     const qreal denominator = std::max(1, tries - 1);
     qreal bestScore = -1e9;
     qreal bestStart = 0;
     bool found = false;
     for (int attempt = 0; attempt < tries; ++attempt) {
-        const qreal start = (total - width) * qreal(attempt) / denominator;
+        const qreal start = first + (span - width) * qreal(attempt) / denominator;
         if (spansBreak(samples, start, start + width))
             continue;
         qreal spread = 0;
@@ -475,8 +590,9 @@ void LabelPlacer::buildLineSlots(const Entry &entry, QVector<Slot> &out) const
             continue;
         if (spread > kMaxSpread)
             continue;
-        // 越靠路中间越优先，转角越小越优先。
-        const qreal centered = std::abs(start + width / 2.0 - total / 2.0) / std::max<qreal>(1, total);
+        // 越靠可见路段中间越优先，转角越小越优先。
+        const qreal centered = std::abs(start + width / 2.0 - (first + span / 2.0))
+                             / std::max<qreal>(1, span);
         const qreal score = -spread * 2.0 - centered;
         if (score > bestScore) {
             bestScore = score;
@@ -541,7 +657,16 @@ void LabelPlacer::buildPointSlots(const Entry &entry, QVector<Slot> &out) const
 QVector<PlacedLabel> LabelPlacer::solve()
 {
     QVector<PlacedLabel> result;
+    // 字号要在统计完候选数之后定：密度是「有多少标注在抢同一块屏幕」，
+    // 和缩放级别一起决定这一帧整体用小字还是正常字。
+    if (m_options.dynamicSize) {
+        m_sizeScale = m_options.fontScale * zoomSizeScale() * densitySizeScale();
+    }
+    buildFonts();
     if (m_entries.isEmpty() || m_viewport.isEmpty())
+        return result;
+    measure();
+    if (m_entries.isEmpty())
         return result;
     // 全序比较：分数相同时按 featureId，保证同一帧反复渲染结果一致，
     // 否则空间查询顺序会随视口平移变化，标注会跳。
@@ -556,6 +681,7 @@ QVector<PlacedLabel> LabelPlacer::solve()
     result.reserve(limit);
     Occupancy occupancy(m_viewport);
     const QRectF guard = QRectF(QPointF(0, 0), QSizeF(m_viewport)).adjusted(-8, -8, 8, 8);
+    qsizetype noSlots = 0, offscreen = 0, blocked = 0;
     for (const auto &entry : m_entries) {
         if (result.size() >= limit)
             break;
@@ -564,11 +690,17 @@ QVector<PlacedLabel> LabelPlacer::solve()
             buildLineSlots(entry, out);
         else
             buildPointSlots(entry, out);
+        if (out.isEmpty())
+            ++noSlots;
         for (const auto &slot : out) {
-            if (!guard.contains(slot.box.center()))
+            if (!guard.contains(slot.box.center())) {
+                ++offscreen;
                 continue;
-            if (!occupancy.free(slot.box))
+            }
+            if (!occupancy.free(slot.box)) {
+                ++blocked;
                 continue;
+            }
             occupancy.insert(slot.box);
             PlacedLabel placed;
             placed.featureId = entry.candidate->featureId;
@@ -584,12 +716,20 @@ QVector<PlacedLabel> LabelPlacer::solve()
             break;
         }
     }
+    if (qEnvironmentVariableIsSet("OSM_LABEL_DEBUG")) {
+        qInfo() << "labels: lod" << m_lod << "seen" << m_seen << "entries" << m_entries.size()
+                << "scale" << m_sizeScale << "placed" << result.size()
+                << "noSlots" << noSlots << "offscreen" << offscreen << "blocked" << blocked
+                << "poiPx" << fontPixelSize(LabelClass::Poi)
+                << "roadPx" << fontPixelSize(LabelClass::MinorRoad);
+    }
     return result;
 }
 
 void LabelPlacer::draw(QPainter &painter, const QVector<PlacedLabel> &placed) const
 {
-    if (placed.isEmpty())
+    // 字体在 solve() 里按当帧倍率重建；没跑过 solve 就没有可用的字体。
+    if (placed.isEmpty() || m_fonts.size() < kStyleCount)
         return;
     const auto *specs = styleSpecs();
     painter.save();
@@ -600,11 +740,12 @@ void LabelPlacer::draw(QPainter &painter, const QVector<PlacedLabel> &placed) co
         const int index = std::min<int>(label.style, kStyleCount - 1);
         const auto &spec = specs[index];
         const auto &font = m_fonts[index];
+        const qreal haloWidth = m_halos.value(index, spec.haloWidth);
         const QColor color = m_dark ? spec.dark : spec.light;
         if (label.glyphs.isEmpty()) {
             const auto &sprite = cachedSprite(font, index, m_dark, color,
                                               m_dark ? spec.haloDark : spec.haloLight,
-                                              spec.haloWidth, label.text, m_dpr);
+                                              haloWidth, label.text, m_dpr);
             const QPointF baseline(std::floor(label.rect.left()) + 0.5,
                                    std::floor(label.rect.top()) + 0.5 + m_metrics[index].ascent());
             painter.drawImage(baseline + sprite.offset, sprite.image);
@@ -616,7 +757,7 @@ void LabelPlacer::draw(QPainter &painter, const QVector<PlacedLabel> &placed) co
             const QString glyph = label.text.mid(i, 1);
             const auto &sprite = cachedSprite(font, index, m_dark, color,
                                               m_dark ? spec.haloDark : spec.haloLight,
-                                              spec.haloWidth, glyph, m_dpr);
+                                              haloWidth, glyph, m_dpr);
             painter.save();
             painter.translate(std::floor(label.glyphs[i].x()) + 0.5,
                               std::floor(label.glyphs[i].y()) + 0.5);
