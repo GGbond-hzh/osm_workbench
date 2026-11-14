@@ -177,6 +177,21 @@ MapRenderFrame renderMapFrame(const MapRenderRequest &request, MapProgress progr
             }
         }
     } // file layers, bottom to top
+    // 标注是所有图层都画完之后的独立一遍：跨图层统一排序，上层文件的标注
+    // 不会仅因为后画就压住下层的。全部用屏幕逻辑像素，字号与避让间距不随缩放变形。
+    if (!obsolete(request) && request.labelOptions.enabled) {
+        painter.setWorldTransform(QTransform());
+        LabelPlacer placer(request.size, request.devicePixelRatio, request.transform,
+                           request.labelOptions, dark);
+        for (const auto &file : files) {
+            const int fileLayers = file.elements & request.layers;
+            if (file.scene && fileLayers)
+                placer.addScene(*file.scene, fileLayers);
+        }
+        frame.labelCandidates = placer.candidateCount();
+        frame.placed = placer.solve();
+        placer.draw(painter, frame.placed);
+    }
     painter.end();
     if (obsolete(request))
         return {};

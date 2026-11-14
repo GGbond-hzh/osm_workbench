@@ -21,6 +21,12 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     mapoverview.cpp
     mapscene.h
 
+    # ---- 标注引擎（候选抽取 + 屏幕空间放置） ----
+    labelmodel.cpp
+    labelmodel.h
+    labelplacer.cpp
+    labelplacer.h
+
     # ---- 非界面部分 ----
     editing.cpp
     editmodel.cpp

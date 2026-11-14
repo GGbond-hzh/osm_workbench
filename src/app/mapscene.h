@@ -1,6 +1,8 @@
 #pragma once
 
 #include "data/osm/osmdata.h"
+#include "labelmodel.h"
+
 #include <QPainterPath>
 #include <QVector>
 #include <atomic>
@@ -42,8 +44,19 @@ struct MapScene {
     QVector<int> overviewFeatures;
     std::array<double, 2> overviewTolerances{};
 
+    // 标注候选：prepareMapScene 阶段一次性抽好（见 labelmodel.h）。
+    // 候选按 source 下标引用上面的 features / points，不复制几何。
+    QVector<LabelCandidate> labels;
+    QVector<QVector<int>> labelCells;
+    QVector<int> labelLarge;
+
     QVector<int> queryFeatures(const QRectF &viewport) const;
     QVector<int> queryPoints(const QRectF &viewport) const;
+    QVector<int> queryLabels(const QRectF &viewport) const;
+
+    // 世界坐标矩形落在哪些网格单元里。featureCells / labelCells 共用同一口径，
+    // 抽成静态函数避免两处各写一份索引规则后逐渐不一致。
+    static QRect cellsFor(const osm::Bounds &bounds, const QRectF &rect);
 };
 
 struct MapSceneLayer {

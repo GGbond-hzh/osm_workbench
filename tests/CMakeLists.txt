@@ -58,6 +58,19 @@ target_include_directories(tst_exportworker PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
 target_link_libraries(tst_exportworker PRIVATE osm_core Qt6::Test)
 target_compile_definitions(tst_exportworker PRIVATE
     SAMPLE_OSM_PATH="${CMAKE_SOURCE_DIR}/data/sample/sample.osm")
+
+# 标注引擎：直接编译 app 侧实现。字体度量需要 QGuiApplication，测试 main 里
+# 设 QT_QPA_PLATFORM=offscreen，因此不需要真实显示环境。
+qt_add_executable(tst_labelengine
+    tst_labelengine.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelplacer.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
+)
+target_include_directories(tst_labelengine PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_labelengine PRIVATE osm_core Qt6::Test Qt6::Gui)
+add_test(NAME tst_labelengine COMMAND tst_labelengine)
 add_test(NAME tst_exportworker COMMAND tst_exportworker)
 
 qt_add_executable(tst_mapcanvas
@@ -68,6 +81,8 @@ qt_add_executable(tst_mapcanvas
     ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
     ${CMAKE_SOURCE_DIR}/src/app/maprenderer.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapoverview.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelplacer.cpp
     ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/widgets/mapcanvaswidget.cpp
     ${CMAKE_SOURCE_DIR}/src/app/browser/browserdrag.cpp
@@ -104,6 +119,8 @@ qt_add_executable(tst_layers
     ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
     ${CMAKE_SOURCE_DIR}/src/app/maprenderer.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapoverview.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelplacer.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/widgets/mapcanvaswidget.cpp
     ${CMAKE_SOURCE_DIR}/src/app/browser/browserdrag.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/docks/layersdock.cpp
@@ -171,6 +188,7 @@ qt_add_executable(tst_browser
     ${CMAKE_SOURCE_DIR}/src/app/vectorlayers.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/docks/browserdock.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/dialogs/postgresconnectiondialog.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/dialogs/sqlconsoledialog.cpp
@@ -217,7 +235,8 @@ if(OSM_WB_WITH_SQLITE)
         ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
         ${CMAKE_SOURCE_DIR}/src/app/vectorlayers.cpp
         ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
-        ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp)
+        ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
+        ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp)
     target_include_directories(tst_browserworker PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
     target_link_libraries(tst_browserworker PRIVATE osm_core Qt6::Test Qt6::Gui SQLite3::SQLite3)
     add_test(NAME tst_browserworker COMMAND tst_browserworker)
@@ -233,7 +252,8 @@ if(OSM_WB_WITH_SQLITE)
         ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
         ${CMAKE_SOURCE_DIR}/src/app/vectorlayers.cpp
         ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
-        ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp)
+        ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
+        ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp)
     target_include_directories(tst_vectorlayers PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
     target_link_libraries(tst_vectorlayers PRIVATE osm_core Qt6::Test Qt6::Gui SQLite3::SQLite3)
     add_test(NAME tst_vectorlayers COMMAND tst_vectorlayers)
@@ -276,3 +296,16 @@ if(WIN32)
     set_tests_properties(${_osm_all_tests} PROPERTIES
         ENVIRONMENT "PATH=${_osm_path_escaped}")
 endif()
+
+# 临时开发工具：把地图渲染成 PNG，目视检查标注效果。
+qt_add_executable(label_preview
+    labelpreview.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelplacer.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/maprenderer.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapoverview.cpp
+)
+target_include_directories(label_preview PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(label_preview PRIVATE osm_core Qt6::Gui)
