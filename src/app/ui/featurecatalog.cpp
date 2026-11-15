@@ -344,33 +344,24 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     // ------------------------------------------------------------------
     // 工具 / 坐标与投影（第3次作业）
     // ------------------------------------------------------------------
-    add(D(F(QStringLiteral("job3.coord.convert"), tr("坐标转换工具（WGS84 / GCJ02 / BD09）"),
-             g3a, Impl, J3, {}, {}, 10),
+    add(D(F(QStringLiteral("job3.coord.convert"), tr("坐标转换工具（WGS84 / GCJ02 / BD09）…"),
+             g3a, Plan, J3, {}, {}, 10),
           tr("在 WGS84、火星坐标 GCJ02、百度坐标 BD09 之间互转"),
           tr("WGS84→GCJ02 采用公开的偏移量解析式：先由纬度算出多项式系数，再叠加"
              "长周期正弦项得到 dLat / dLon，并对中国境外坐标直接返回原值。"
-             "GCJ02→WGS84 没有闭式逆解，用不动点迭代（通常 2–3 次收敛）；"
-             "GCJ02↔BD09 为固定极坐标变换。精度验证见 docs/reports/"
-             "coord-transform-validation.md。"),
-          tr("右侧「坐标转换」面板：点表批量结果 + 「整层转换」把整个图层的节点换算成"
-             " CSV 点表并自动叠加到中心地图（相当于 QGIS「重投影图层」）；源坐标系"
-             "按文件自动识别（OSM 规范恒为 WGS84，米制值会被判为不可转换）；"
-             "CLI --coord（点表，或 --input 对整个文件批量转换）+ 与 "
-             "coordTransform_py / pyproj 对比的精度验证报告"),
-          { QStringLiteral("src/core/data/geometry"), QStringLiteral("core") }));
-    add(D(F(QStringLiteral("job3.coord.projection"), tr("投影转换（Web 墨卡托 EPSG:3857）"),
-             g3a, Impl, J3, {}, {}, 20),
+             "GCJ02↔BD09 为两系之间的固定极坐标变换。往返一致性用逆变换加一次"
+             "迭代校正保证，目标误差小于 1 米。"),
+          tr("转换结果表 + 与在线工具对比的精度验证报告"),
+          { QStringLiteral("src/core/geo"), QStringLiteral("osm::geo") }));
+    add(D(F(QStringLiteral("job3.coord.projection"), tr("投影转换（Web 墨卡托 EPSG:3857）…"),
+             g3a, Plan, J3, {}, {}, 20),
           tr("在经纬度与 Web 墨卡托平面坐标之间转换"),
           tr("正投影 x = R·λ，y = R·ln(tan(π/4 + φ/2))，R 取 WGS84 赤道半径 "
-             "6378137 m；反投影 λ = x/R，φ = atan(sinh(y/R))。对 |φ| > "
-             "85.05112878° 做截断（该纬度以外投影发散）；GUI 在输出值后标注"
-             "「已截断」，CLI 在备注列写完整提示。结果与 pyproj EPSG:3857 "
-             "抽样比对验证。"),
-          tr("投影坐标结果 + 面板「整层转换」导出 EPSG:3857 点表 CSV 并叠加显示到"
-             "中心地图（画布按经纬度绘制，叠加层与源图层重合，米制值以 CSV 为准）+ "
-             "CLI --project（含 --input 图层批量，to4326 仅限点表）+ 与 pyproj / "
-             "EPSG 定义的一致性验证数据"),
-          { QStringLiteral("src/core/data/geometry"), QStringLiteral("core") }));
+             "6378137 m；反投影用 y/R 的双曲正切恢复纬度。对 |φ| > 85.05112878° "
+             "做截断（该纬度以外投影发散）并在界面给出截断提示。结果与 pyproj "
+             "抽取样本比对验证。"),
+          tr("投影坐标结果 + 与 pyproj / EPSG 定义的一致性验证数据"),
+          { QStringLiteral("src/core/geo"), QStringLiteral("osm::geo") }));
 
     // ------------------------------------------------------------------
     // 工具 / 标准化与导出（第3次作业）

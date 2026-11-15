@@ -31,7 +31,6 @@ add_library(osm_core STATIC
     data/feature/Fields.cpp
     data/feature/Feature.cpp
     data/geometry/CoordinateReferenceSystem.cpp
-    data/geometry/CoordinateTransform.cpp
     io/provider/DataProvider.cpp
     io/provider/DataSourceURI.cpp
     io/provider/FeatureIterator.cpp

@@ -57,7 +57,7 @@ osm_workbench/
 | `FeatureId` / `Fields` / `Feature` | 已实现，含单元测试 |
 | `Geometry` / `WkbType`（GEOS 封装） | 已实现；未装 GEOS 时为桩实现 |
 | `CoordinateReferenceSystem` | 已实现（authId 级表示） |
-| `CoordinateTransform` | 已实现（内置公式；WGS84/GCJ02/BD09 + EPSG:3857），精度验证见 [docs/reports/coord-transform-validation.md](docs/reports/coord-transform-validation.md) |
+| `CoordinateTransform` | 待实现（依赖 PROJ） |
 | `DataSourceURI` / `FeatureIterator` / `DataProvider` / `DataProviderRegistry` | 已实现，含单元测试 |
 | 内存 / SQLite+SpatiaLite / PostgreSQL+PostGIS Provider | 已实现；SQLite 需 SpatiaLite，PG 集成测试需 `OSM_TEST_PG_URI` |
 | `VectorLayer` / `EditBuffer` / `SpatialIndex` | 规划中 |
@@ -67,7 +67,7 @@ osm_workbench/
 | 子系统 | 位置 |
 |--------|------|
 | 数据清洗 | `src/core/algo/cleaner/` |
-| 坐标转换/几何 | `src/core/data/geometry/`（CoordinateTransform 已实现：WGS84/GCJ02/BD09 + EPSG:3857） |
+| 坐标转换/几何 | `src/core/data/geometry/`（已建，类逐步落地） |
 | 数据提供（内存 / SQLite / PostgreSQL） | `src/core/io/provider/`（已实现） |
 | 标准化导出 | `src/core/io/format/` |
 | PBF 解析 | `src/core/io/parser/pbf/`（已建） |
@@ -182,9 +182,6 @@ Ninja 要求 `cl.exe` 已在 PATH 里（先跑一次 `vcvars64.bat`），否则�
 ```
 osm_cli <input.osm|input.pbf|input.osmx> [-o out.osmx] [--json out.json] [--stats]
         [--topology] [--topology-csv out.csv] [--clean]
-
-osm_cli --coord <from>:<to> | --project <to3857|to4326>
-        (--point a,b ... | --points list.csv | --input layer.osm [--input ...]) [--csv out.csv]
 ```
 
 - `<input>`：输入文件（.osm XML、.pbf 二进制或 .osmx 中间格式）
@@ -194,12 +191,6 @@ osm_cli --coord <from>:<to> | --project <to3857|to4326>
 - `--topology`：拓扑检查（悬挂边 / 孤立节点 / 重复节点），打印摘要与每类前 30 条明细
 - `--topology-csv <file>`：把完整问题清单写成 CSV（UTF-8 BOM，Excel 可直接打开）
 - `--clean`：自动清洗（删除孤立节点 / 合并重复节点 / 吸附确认断链的悬挂端点），清洗后的数据用于后续 `-o`、`--json` 与 `--stats`；末尾打印修复统计与复检结果
-- `--coord <from>:<to>`：基准面转换，取值 `wgs84` / `gcj02` / `bd09`，如 `wgs84:gcj02`
-- `--project <to3857|to4326>`：投影转换；`to4326` 只用于点表，图层里的坐标本身就是经纬度
-- `--point <a,b>`（可重复）/ `--points <file>`：点表输入；`--coord` 与 `to3857` 时是 `经度,纬度`，`to4326` 时是 `E,N`
-- `--input <file>`（可重复）：图层级批量转换，遍历 `.osm/.pbf/.osmx` 里的全部节点，需配合 `--coord` 或 `--project`；结果按节点 id 升序写出，不修改源文件
-- `--csv <file>`：把转换结果写成 CSV（UTF-8 BOM）
-- 图层级转换（`--input`）结束时额外打印**转换耗时**与**峰值内存**（含解析与写盘，与 `--stats` 同一口径）
 - 退出码：0 成功 / 1 处理错误 / 2 参数错误
 
 示例：
@@ -209,11 +200,7 @@ osm_cli data/sample/sample.osm -o out.osmx --json out.json --stats
 osm_cli data/sample/topology_sample.osm --topology
 osm_cli data/hubei260926/hubei-260926.osm.pbf --topology --topology-csv docs/reports/topology_hubei.csv
 osm_cli data/sample/topology_sample.osm --clean -o cleaned.osmx
-
-# 坐标 / 投影：单点、点表、整个文件的节点
-osm_cli --coord wgs84:gcj02 --point 116.3912757,39.9062170
-osm_cli --project to3857 --points data/sample/coord_points.csv --csv out.csv
-osm_cli --coord wgs84:gcj02 --input data/sample/sample.osm --csv layer_gcj.csv
+```
 
 拓扑检查的口径（阈值、截断上限、真实数据结果）见 [docs/reports/topology_hubei.md](docs/reports/topology_hubei.md) 与 [docs/design/architecture-and-optimization.md](docs/design/architecture-and-optimization.md) 的「质检模块」一节；自动清洗的策略、真实数据效果与数字对账见 [docs/reports/auto-clean_hubei.md](docs/reports/auto-clean_hubei.md)。
 
@@ -233,11 +220,9 @@ osm_cli --coord wgs84:gcj02 --input data/sample/sample.osm --csv layer_gcj.csv
 
 **自动清洗**（作业2）：「工具 → 数据清洗与质检（作业2） → 一键自动清洗」。后台一次完成「检查 → 清洗 → 复检」：先按与检测完全相同的口径拿到问题清单，再依次删除孤立节点（无标签且无任何引用）、合并重复节点（保留组内最小 ID，其余节点的标签按键补齐、路径与关系的引用改指保留节点）、吸附悬挂端点（只处理邻域内确实还有别的道路却没接上的「确认断链」：把端点搬到最近线段的投影点；投影落在既有顶点 0.5 m 内——即重复节点的判定阈值——时直接共用该顶点，避免吸附自己造出重复节点）。「待确认」的合法尽头路、非道路路径、桥梁/隧道/分层道路按策略保持原样，统计里单独列出跳过量。清洗结果写进当前文件图层的工作区数据、源文件不变，用「文件 → 导出…」导出左侧勾选的文件即可保存；导出完成的事件日志会写明**实际写进文件的要素数**与**数据来源**（是否用了工作区数据），拿它和清洗前的统计一比即可确认导出的是不是清洗后的数据。右侧「拓扑检查」面板随即显示清洗之后仍然存在的问题。
 
-**坐标转换与投影**（作业3）：「工具 → 坐标与投影（作业3）」打开右侧「坐标转换」面板，两页分别对应基准面转换（WGS84 ↔ GCJ02 ↔ BD09）与 Web 墨卡托投影（经纬度 ↔ EPSG:3857）。页内可直接粘贴/输入多行 `经度,纬度` 批量换算，点「取画布光标」填入鼠标当前经纬度，结果表双击可把画布定位到该点（GCJ02/BD09 的几百米偏移肉眼可见）。面板底部的「整层转换」对应 QGIS 的「重投影图层」（`native:reprojectlayer`）而不是只改标签的「设置图层 CRS」：选中已加载的文件图层，后台遍历它的全部节点换算后另存为 CSV 点表（UTF-8 BOM，Excel 直接打开），源文件与工作区数据都不改写；图层有编辑/自动清洗结果时转的是那份工作区数据。CSV 列与 `osm_cli --input` 完全一致，同一个源文件（文件名相同）两条路径的输出逐字节相同；进度与结果显示在面板和状态栏（完成后给出节点数、用时与峰值内存），可随时取消。转换完成后结果会**自动叠加到中心地图**：图层列表顶部多出一张「源文件名 → 目标坐标系（转换结果）」的只读派生图层，节点与路径按与原始图层相同的样式绘制，可直接目视核对偏移；它不落地、不参与导出与检查、不写进工程文件，关闭即移除，同一源图层 + 同一目标坐标系重复转换时原位刷新。显示快照有上限（12 万节点 / 2 万路径），大文件按固定步长抽样，面板与图层提示会写明抽样比例，完整数值始终以 CSV 为准。源坐标系**不用手选**：面板按文件自动识别——OSM 的 lat/lon 规范上恒为 WGS84，若图层范围明显不是经纬度（|经度| > 180° 或 |纬度| > 90°，多半是米制投影值）则判定为无法转换并显示原因；识别出源坐标后面板会自动把目标换成另一个基准面（源 WGS84 → 目标 GCJ02）。GCJ02/BD09 不是 EPSG 坐标系（非线性加密），QGIS 里同样要靠插件，所以这里和 CLI 一样输出点表而不是 GeoJSON（RFC 7946 规定 GeoJSON 只能是 WGS84）。
-
 界面为 QtWidgets 原生实现（`src/app/ui/`）：`QMainWindow` + 可停靠面板 + 中央矢量地图画布，菜单栏/工具栏/停靠面板/状态栏齐备；布局、主题与最近文件经 `QSettings` 持久化，可用「视图 → 重置布局」还原。C++ 侧仍由 `AppController` 暴露状态与操作。
 
-其余未实现的功能（第 2～4 次作业的其余清洗质检项、标准化导出、批量处理等）已按作业分组摆进「工具」菜单与绘制工具栏，点开会弹出规划说明（所属作业 / 计划算法 / 预期输出 / 依赖模块）；帮助菜单下的「功能路线图」以表格形式列出全部条目。这些按钮与菜单项都由 `src/app/ui/featurecatalog.cpp` 这一份功能目录生成，算法模块落地后改 `status` 并在 `registerHandlers()` 里接上处理器即可启用（拓扑检查这三条就是这么翻成「已实现」的）。
+其余未实现的功能（第 2～4 次作业的其余清洗质检项、坐标转换、标准化导出、批量处理等）已按作业分组摆进「工具」菜单与绘制工具栏，点开会弹出规划说明（所属作业 / 计划算法 / 预期输出 / 依赖模块）；帮助菜单下的「功能路线图」以表格形式列出全部条目。这些按钮与菜单项都由 `src/app/ui/featurecatalog.cpp` 这一份功能目录生成，算法模块落地后改 `status` 并在 `registerHandlers()` 里接上处理器即可启用（拓扑检查这三条就是这么翻成「已实现」的）。
 
 ## 中间格式 .osmx
 

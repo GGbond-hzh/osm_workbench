@@ -39,7 +39,6 @@
 #include "ui/docks/roadmapdock.h"
 #include "ui/docks/tagdistributiondock.h"
 #include "ui/docks/topologydock.h"
-#include "ui/docks/coordinatedock.h"
 #include "ui/featurecatalog.h"
 #include "ui/formatutils.h"
 #include "ui/icons.h"
@@ -457,7 +456,6 @@ void MainWindow::buildMenus()
                                     QStringLiteral("QualityDashboardDock"),
                                     QStringLiteral("TagDistributionDock"),
                                     QStringLiteral("TopologyDock"),
-                                    QStringLiteral("CoordinateDock"),
                                     QStringLiteral("PropertiesDock"), QStringLiteral("EventLogDock"),
                                     QStringLiteral("RoadmapDock") };
     for (const QString &id : dockOrder) {
@@ -608,7 +606,6 @@ void MainWindow::buildDocks()
     m_attributeDock = new AttributeDock(this);
     m_allChecksDock = new AllChecksDock(m_ctrl, this);
     m_qualityDashboardDock = new QualityDashboardDock(m_ctrl, this);
-    m_coordinateDock = new CoordinateDock(this);
 
     // 右侧共享同一块内容区域，面板入口由纵向导航完整展示。
     // 拓扑检查排在标签分布之后：作业2 的截图主角是它，但不该在一启动就顶掉
@@ -628,7 +625,6 @@ void MainWindow::buildDocks()
     tabifyDockWidget(m_overviewDock, m_attributeDock);
     tabifyDockWidget(m_overviewDock, m_allChecksDock);
     tabifyDockWidget(m_overviewDock, m_qualityDashboardDock);
-    tabifyDockWidget(m_overviewDock, m_coordinateDock);
     tabifyDockWidget(m_overviewDock, m_editorDock);
     m_editorDock->hide();
     m_overviewDock->raise();
@@ -643,7 +639,6 @@ void MainWindow::buildDocks()
                                static_cast<QDockWidget *>(m_attributeDock),
                                static_cast<QDockWidget *>(m_allChecksDock),
                                static_cast<QDockWidget *>(m_qualityDashboardDock),
-                               static_cast<QDockWidget *>(m_coordinateDock),
                                static_cast<QDockWidget *>(m_topologyDock),
                                static_cast<QDockWidget *>(m_propertiesDock),
                                static_cast<QDockWidget *>(m_eventDock),
@@ -782,20 +777,10 @@ void MainWindow::buildDocks()
     connect(m_browserDock, &BrowserDock::importTableRequested, this,
             [this](const DatabaseTable &table) { importDatabaseTable(table, true); });
     connect(m_canvas, &MapCanvasWidget::cursorMoved, this, [this](double lon, double lat) {
-        // 经纬度已在画布左下角就地显示；坐标转换面板用它实现「取画布光标」
-        if (m_coordinateDock)
-            m_coordinateDock->setCursorPosition(lon, lat);
+        Q_UNUSED(lon);
+        Q_UNUSED(lat);
+        // 经纬度已在画布左下角就地显示；此处预留状态栏联动
     });
-    connect(m_coordinateDock, &CoordinateDock::locateRequested, this,
-            [this](double lon, double lat, const QString &label) {
-                m_canvas->focusOn(lon, lat, label);
-                addEvent(tr("画布已定位到 %1").arg(label), EventKind::Info);
-            });
-    connect(m_coordinateDock, &CoordinateDock::layersRefreshRequested, this,
-            &MainWindow::syncCoordinateLayers);
-    connect(m_coordinateDock, &CoordinateDock::layerConvertRequested, this,
-            &MainWindow::startLayerConversion);
-    syncCoordinateLayers();
 }
 
 void MainWindow::buildStatusBar()
@@ -849,14 +834,6 @@ void MainWindow::connectController()
     connect(m_ctrl, &AppController::parseFailed, this, &MainWindow::onParseFailed);
     connect(m_ctrl, &AppController::exportFinished, this, &MainWindow::onExportFinished);
     connect(m_ctrl, &AppController::exportFailed, this, &MainWindow::onExportFailed);
-    connect(m_ctrl, &AppController::layerConvertProgress, this,
-            &MainWindow::onLayerConvertProgress);
-    connect(m_ctrl, &AppController::layerConvertFinished, this,
-            &MainWindow::onLayerConvertFinished);
-    connect(m_ctrl, &AppController::layerConvertFailed, this,
-            &MainWindow::onLayerConvertFailed);
-    connect(m_ctrl, &AppController::convertedOverlayAdded, this,
-            &MainWindow::onConvertedOverlayAdded);
     connect(m_ctrl, &AppController::topologyFinished, this, &MainWindow::onTopologyFinished);
     connect(m_ctrl, &AppController::attributesFinished, this, [this] {
         m_allChecksDock->refresh();
@@ -969,8 +946,6 @@ void MainWindow::registerHandlers()
           [this] { actTopology(QStringLiteral("isolated")); } },
         { QStringLiteral("job2.topology.duplicate"),
           [this] { actTopology(QStringLiteral("duplicate")); } },
-        { QStringLiteral("job3.coord.convert"), [this] { actCoordinateTool(0); } },
-        { QStringLiteral("job3.coord.projection"), [this] { actCoordinateTool(1); } },
         { QStringLiteral("help.manual"), [this] { actShowManual(); } },
         { QStringLiteral("help.roadmap"), [this] { actShowRoadmap(); } },
         { QStringLiteral("help.shortcuts"), [this] { actShowShortcuts(); } },
@@ -1783,10 +1758,6 @@ bool MainWindow::saveProjectTo(const QString &projectPath)
     int dbWritten = 0;
     int dbSkipped = 0;
     for (const app::VectorLayer &layer : m_ctrl->vectorLayers()) {
-        // 转换结果是本次会话的显示快照：写进工程只会得到一份过期的坐标，
-        // 也不该被算作「来源不明的数据库图层」
-        if (layer.derived)
-            continue;
         if (layer.sourceTable.providerKey.isEmpty()) {
             ++dbSkipped;   // 来源不明（例如旧版本导入的）：写进去也打不开
             continue;
@@ -2105,14 +2076,6 @@ void MainWindow::actTopology(const QString &which)
     m_ctrl->runTopology();
 }
 
-void MainWindow::actCoordinateTool(int tab)
-{
-    // 纯计算工具：不依赖已解析数据、也不受后台任务影响，随时可打开
-    m_coordinateDock->show();
-    m_coordinateDock->raise();
-    m_coordinateDock->setCurrentTab(tab);
-}
-
 void MainWindow::actAllChecks()
 {
     if (m_ctrl->busy()) return;
@@ -2386,89 +2349,8 @@ void MainWindow::onLayersChanged()
             m_canvas->clearBounds();
     }
     refreshTopologyView();
-    syncCoordinateLayers();
     updateWindowTitle();
     updateActionStates();
-}
-
-void MainWindow::syncCoordinateLayers()
-{
-    QVector<CoordinateDock::LayerInfo> layers;
-    for (const auto &layer : m_ctrl->fileLayers()) {
-        // 解析失败的图层根本没有坐标可谈：放进去只会让人选完再报错
-        if (!layer.error.isEmpty())
-            continue;
-        CoordinateDock::LayerInfo info;
-        info.id = layer.id;
-        info.label = QFileInfo(layer.path).fileName();
-        if (layer.modified)
-            info.label += tr("（含工作区修改）");
-        // 源坐标系由控制器按文件识别：OSM 规范上是 WGS84；范围明显是米制值时
-        // 返回 -1 并给出原因，面板据此禁用转换
-        info.sourceDatum = m_ctrl->detectLayerDatum(layer.id, &info.sourceText);
-        layers.append(info);
-    }
-    m_coordinateDock->setLayers(layers);
-}
-
-void MainWindow::startLayerConversion(const QString &layerId, int mode, int fromDatum, int toDatum)
-{
-    if (m_ctrl->busy()) {
-        showNotice(this, QMessageBox::Information, tr("请稍候"),
-                   tr("有任务正在运行（解析/检查/清洗/导出/转换），请等它结束后再转换。"));
-        m_coordinateDock->setLayerConvertFailed(tr("有任务正在运行，请稍后重试。"));
-        return;
-    }
-    // 源 = 目标时转换出来的值与输入完全相同，写一份无意义的 CSV 还多一层叠加，
-    // 不如直接说清楚。面板识别出源坐标后会自动换目标，走到这里说明是手动改回同值
-    if (mode == 0 && fromDatum == toDatum) {
-        m_coordinateDock->setLayerConvertFailed(
-            tr("源坐标与目标坐标相同，没有可转换的内容；请换一个目标坐标系。"));
-        return;
-    }
-
-    QString sourcePath;
-    QString layerName;
-    for (const auto &layer : m_ctrl->fileLayers()) {
-        if (layer.id != layerId)
-            continue;
-        sourcePath = layer.path;
-        layerName = QFileInfo(layer.path).completeBaseName();
-        break;
-    }
-    if (sourcePath.isEmpty()) {
-        m_coordinateDock->setLayerConvertFailed(tr("找不到该图层，请点「刷新」后重试。"));
-        return;
-    }
-
-    // 默认文件名写清目标坐标系：同一个图层转多种坐标系时不会互相覆盖。
-    // 顺便说一句「转的是什么」——文件名本身就是最省事的记录
-    static const QLatin1String kDatumNames[] = { QLatin1String("wgs84"), QLatin1String("gcj02"),
-                                                 QLatin1String("bd09") };
-    QString target = QStringLiteral("3857");
-    if (mode == 0) {
-        target = (fromDatum >= 0 && fromDatum < 3 && toDatum >= 0 && toDatum < 3)
-                     ? QString::fromLatin1(kDatumNames[fromDatum]) + QLatin1Char('_')
-                           + QString::fromLatin1(kDatumNames[toDatum])
-                     : QStringLiteral("converted");
-    }
-    const QString suggested = QFileInfo(sourcePath).absolutePath() + QLatin1Char('/')
-                              + layerName + QLatin1Char('_') + target + QStringLiteral("_nodes.csv");
-    const QString path = QFileDialog::getSaveFileName(
-        this, tr("整层转换结果（点表 CSV）"), suggested, tr("CSV 文件 (*.csv)"));
-    if (path.isEmpty())
-        return;
-
-    QString finalPath = path;
-    if (QFileInfo(finalPath).suffix().compare(QLatin1String("csv"), Qt::CaseInsensitive) != 0)
-        finalPath += QStringLiteral(".csv");
-
-    addEvent(tr("开始整层转换：%1 → %2（后台遍历全部节点，源文件不改）")
-                 .arg(QFileInfo(sourcePath).fileName(), QFileInfo(finalPath).fileName()),
-             EventKind::Info);
-    setStatusText(tr("正在转换图层坐标…"), QString());
-    m_coordinateDock->setLayerConvertBusy(true);
-    m_ctrl->convertLayerTo(layerId, mode, fromDatum, toDatum, QUrl::fromLocalFile(finalPath));
 }
 
 void MainWindow::onParseFinished()
@@ -2527,73 +2409,6 @@ void MainWindow::onExportFailed(const QString &message)
     setStatusText(tr("导出失败"), QString());
     updateActionStates();
     showNotice(this, QMessageBox::Critical, tr("导出失败"), message);
-}
-
-void MainWindow::onLayerConvertProgress(int percent)
-{
-    m_coordinateDock->setLayerConvertProgress(percent);
-    // 状态栏进度条与解析/导出共用；转换是独立任务，也让它走同一根进度条
-    m_progressBar->setVisible(true);
-    m_progressBar->setValue(percent);
-}
-
-void MainWindow::onLayerConvertFinished(const QString &path, qint64 nodes, double elapsedMs,
-                                        double minOffsetMeters, double maxOffsetMeters,
-                                        qint64 clamped, qint64 peakMemoryBytes, int mode)
-{
-    m_coordinateDock->setLayerConvertFinished(path, nodes, elapsedMs, minOffsetMeters,
-                                              maxOffsetMeters, clamped, peakMemoryBytes, mode);
-    m_progressBar->setVisible(false);
-    m_progressBar->setValue(0);
-
-    // 峰值内存与解析/清洗/拓扑的口径一致：进程历史峰值工作集，含 GUI 自身开销
-    const QString memory = peakMemoryBytes >= 0
-                               ? tr("，峰值内存 %1 MB")
-                                     .arg(QString::number(peakMemoryBytes / 1048576.0, 'f', 0))
-                               : QString();
-    if (mode == 0) {
-        addEvent(tr("整层转换完成：%1（节点 %2，耗时 %3，偏移 %4–%5 m%6）")
-                     .arg(QFileInfo(path).fileName(), formatCount(nodes),
-                          formatElapsed(static_cast<qint64>(elapsedMs)),
-                          QString::number(minOffsetMeters, 'f', 1),
-                          QString::number(maxOffsetMeters, 'f', 1), memory),
-                 EventKind::Success);
-    } else {
-        addEvent(tr("整层投影完成：%1（节点 %2，耗时 %3%4%5）")
-                     .arg(QFileInfo(path).fileName(), formatCount(nodes),
-                          formatElapsed(static_cast<qint64>(elapsedMs)),
-                          clamped > 0 ? tr("，纬度截断 %1 个").arg(formatCount(clamped))
-                                      : QString(),
-                          memory),
-                 EventKind::Success);
-    }
-    addEvent(tr("转换只产出新文件，源图层数据未被修改。"), EventKind::Info);
-    setStatusText(tr("整层转换完成"), QStringLiteral("green"));
-    updateActionStates();
-}
-
-void MainWindow::onConvertedOverlayAdded(const QString &layerId, const QString &name,
-                                         qint64 shownPoints, qint64 shownWays, bool sampled)
-{
-    Q_UNUSED(layerId)
-    QString text = tr("转换结果已叠加到中心地图：%1（显示节点 %2 / 路径 %3")
-                       .arg(name, formatCount(shownPoints), formatCount(shownWays));
-    if (sampled)
-        text += tr("；大文件按固定步长抽样显示，完整数值以 CSV 为准");
-    text += QLatin1Char('）');
-    addEvent(text, EventKind::Info);
-    setStatusText(tr("整层转换完成，结果已叠加到地图"), QStringLiteral("green"));
-}
-
-void MainWindow::onLayerConvertFailed(const QString &message)
-{
-    m_coordinateDock->setLayerConvertFailed(message);
-    m_progressBar->setVisible(false);
-    m_progressBar->setValue(0);
-    addEvent(tr("整层转换未完成：%1").arg(message), EventKind::Error);
-    setStatusText(tr("整层转换未完成"), QString());
-    updateActionStates();
-    showNotice(this, QMessageBox::Information, tr("整层转换未完成"), message);
 }
 
 void MainWindow::onTopologyFinished()
@@ -3235,7 +3050,7 @@ void MainWindow::resetLayout()
     const QList<QDockWidget *> docks = { m_browserDock, m_layersDock, m_overviewDock, m_tagsDock,
                                           m_topologyDock, m_propertiesDock, m_eventDock,
                                           m_featureInfoDock, m_editorDock, m_attributeDock, m_allChecksDock,
-                                          m_qualityDashboardDock, m_coordinateDock, m_roadmapDock };
+                                          m_qualityDashboardDock, m_roadmapDock };
     for (QDockWidget *dock : docks) {
         dock->setFloating(false);
         removeDockWidget(dock);
@@ -3255,7 +3070,6 @@ void MainWindow::resetLayout()
     tabifyDockWidget(m_overviewDock, m_allChecksDock);
     tabifyDockWidget(m_overviewDock, m_editorDock);
     tabifyDockWidget(m_overviewDock, m_qualityDashboardDock);
-    tabifyDockWidget(m_overviewDock, m_coordinateDock);
     m_editorDock->hide();
     m_overviewDock->raise();
     m_roadmapDock->hide();

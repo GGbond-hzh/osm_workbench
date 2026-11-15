@@ -22,9 +22,7 @@ QStringView tag(const QVector<osm::Tag> &tags, const char *key)
     return {};
 }
 
-} // namespace
-
-MapFeature::Style styleForTags(const QVector<osm::Tag> &tags)
+MapFeature::Style style(const QVector<osm::Tag> &tags)
 {
     const auto highway = tag(tags, "highway");
     if (!highway.isEmpty()) {
@@ -50,8 +48,6 @@ MapFeature::Style styleForTags(const QVector<osm::Tag> &tags)
         return MapFeature::Land;
     return MapFeature::Generic;
 }
-
-namespace {
 
 bool coordinate(const osm::OsmData &data, qint64 id, QPointF &point)
 {
@@ -192,7 +188,7 @@ std::shared_ptr<const MapScene> buildMapScene(const osm::OsmData &data, std::ato
         feature.path.addPath(rings(inner, data, cancel));
         feature.path.setFillRule(Qt::OddEvenFill);
         feature.bounds = feature.path.boundingRect();
-        feature.style = styleForTags(relation.tags);
+        feature.style = style(relation.tags);
         feature.area = true;
         feature.layer = 2;
         scene->features.append(std::move(feature));
@@ -207,7 +203,7 @@ std::shared_ptr<const MapScene> buildMapScene(const osm::OsmData &data, std::ato
     const auto makeFeature = [&](const osm::Way &way) -> std::optional<MapFeature> {
         MapFeature feature;
         feature.id = way.id; feature.tags = way.tags; feature.referenceCount = way.nodeIds.size();
-        feature.style = styleForTags(way.tags);
+        feature.style = style(way.tags);
         const bool closed = way.nodeIds.size() >= 4 && way.nodeIds.first() == way.nodeIds.last();
         feature.area = closed && tag(way.tags, "area") != QLatin1String("no")
             && (feature.style == MapFeature::Land || feature.style == MapFeature::Water

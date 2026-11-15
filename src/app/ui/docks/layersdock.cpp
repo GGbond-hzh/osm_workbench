@@ -210,9 +210,7 @@ void LayersDock::refreshTree()
         if (!layer.crsAuthId.isEmpty())
             tip += "\n" + tr("坐标系：%1").arg(layer.crsAuthId);
         tip += "\n" + tr("要素数：%1").arg(formatCount(layer.featureCount));
-        tip += "\n"
-               + (layer.derived ? tr("转换结果图层为只读显示快照，不参与导出与检查；关闭即移除")
-                                : tr("数据库图层为只读快照，重新导入即可刷新"));
+        tip += "\n" + tr("数据库图层为只读快照，重新导入即可刷新");
         root->setToolTip(0, tip);
         root->setCheckState(0, layer.visible ? Qt::Checked : Qt::Unchecked);
         const QColor color = layer.geometryType.contains(QLatin1String("Point")) ? theme.blue
