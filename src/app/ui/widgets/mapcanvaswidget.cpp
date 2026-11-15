@@ -927,6 +927,22 @@ void MapCanvasWidget::selectCandidate(int index)
     m_selected = hit; emit selectionChanged(); update();
 }
 
+bool MapCanvasWidget::cursorGeo(double *lon, double *lat) const
+{
+    if (!m_cursorValid || !m_hasBounds) return false;
+    if (lon) *lon = m_cursorLon;
+    if (lat) *lat = m_cursorLat;
+    return true;
+}
+
+bool MapCanvasWidget::rightClickGeo(double *lon, double *lat) const
+{
+    if (!m_rightClickValid) return false;
+    if (lon) *lon = m_rightClickLon;
+    if (lat) *lat = m_rightClickLat;
+    return true;
+}
+
 void MapCanvasWidget::pickElement(const QPointF &pixel)
 {
     clearSelection();
@@ -1038,10 +1054,27 @@ void MapCanvasWidget::keyPressEvent(QKeyEvent *event)
     QWidget::keyPressEvent(event);
 }
 
+void MapCanvasWidget::contextMenuEvent(QContextMenuEvent *event)
+{
+    // 右键刚刚用来结束绘制的那一次点击不再弹菜单：两个动作挤在同一次按键上，
+    // 弹出来的菜单必然挡住用户正要看的草稿结果。
+    if (m_suppressContextMenu) { m_suppressContextMenu = false; event->accept(); return; }
+    if (!m_hasBounds) return; // 空画布上只有缩放类命令，弹出菜单只是干扰
+    // 记下右键点击处的经纬度：菜单里的「粘贴」要落在鼠标指的地方
+    m_rightClickValid = toGeo(event->pos(), &m_rightClickLon, &m_rightClickLat);
+    // 选择工具下先选中鼠标下的要素：右键菜单里的复制/删除作用于「我点的那一个」，
+    // 而不是上一次选择的某一个。点空白处即清空选择，菜单项随之禁用。
+    if (m_editingEnabled && m_tool == Tool::Select)
+        pickElement(event->pos());
+    emit contextMenuRequested(event->globalPos());
+    event->accept();
+}
+
 void MapCanvasWidget::mousePressEvent(QMouseEvent *event)
 {
     setFocus();
     if (m_editingEnabled && event->button()==Qt::RightButton && (m_tool==Tool::Road||m_tool==Tool::Area)) {
+        m_suppressContextMenu = true; // 这次右键属于「完成草稿」，不弹菜单
         finishDrawing();event->accept();return;
     }
     if (!m_hasBounds) { QWidget::mousePressEvent(event); return; }

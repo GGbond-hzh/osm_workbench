@@ -69,6 +69,9 @@ private slots:
     void autoCleanWritesWorkspaceAndExportsCleanedData();
     void autoCleanSurvivesLayerSwitchAndMultiLayerExport();
     void autoCleanRealPbfAcceptance();
+    // 撤销/重做、复制粘贴与按类型删除走的是同一套后台任务，这里端到端验证
+    // 历史深度与数据是否真的回到了上一步
+    void undoRedoPasteAndDelete();
 };
 
 static QString writeSquare(const QString &path, double lon, bool water = false)
@@ -128,7 +131,7 @@ void TstLayers::deleteNodeReferencesAndAtomicity()
     source.addWay({10,{1,2,3,4,1},{{"building","yes"}}});
     source.addWay({11,{2,1,3},{{"highway","residential"}}});
     source.finalizeBounds();
-    app::EditRequest request;request.id=1;request.deleteNode=true;
+    app::EditRequest request;request.id=1;request.remove=true;
     auto result=app::applyEdit(source,request);
     QVERIFY2(result.data,qPrintable(result.error));
     QVERIFY(!result.data->nodes.contains(1));
@@ -146,7 +149,12 @@ void TstLayers::deleteNodeReferencesAndAtomicity()
     QVERIFY(!referenced.data);QVERIFY(referenced.error.contains("20"));
     request.id=999;QVERIFY(!app::applyEdit(source,request).data);
     request.id=0;QVERIFY(!app::applyEdit(source,request).data);
-    request.type=1;request.id=10;QVERIFY(!app::applyEdit(source,request).data);
+    request.type=1;request.id=10;auto wayRemoved=app::applyEdit(source,request);
+    QVERIFY2(wayRemoved.data,qPrintable(wayRemoved.error));
+    QVERIFY(!wayRemoved.data->ways.contains(10));
+    QVERIFY(wayRemoved.data->ways.contains(11));
+    QVERIFY(!wayRemoved.data->nodes.contains(4)); // 仅被路径 10 引用的节点一并清理
+    QVERIFY(wayRemoved.data->nodes.contains(2));  // 路径 11 也在用，保留
     osm::OsmData single;single.addNode({-1,30,110,{}});single.finalizeBounds();
     request.type=0;request.id=-1;result=app::applyEdit(single,request);
     QVERIFY(result.data);QVERIFY(result.data->nodes.isEmpty());QVERIFY(!result.data->bounds.valid);
@@ -161,7 +169,7 @@ void TstLayers::deletedNodeExport()
     AppController controller;QVERIFY(controller.addFiles({path}));QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);
     QVERIFY(controller.beginEditing());QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);
     QSignalSpy applied(&controller,&AppController::editApplied),errors(&controller,&AppController::editFailed);
-    app::EditRequest request;request.id=1;request.deleteNode=true;
+    app::EditRequest request;request.id=1;request.remove=true;
     controller.submitEdit(request);QTRY_COMPARE_WITH_TIMEOUT(applied.size(),1,10000);
     QVERIFY(errors.isEmpty());QVERIFY(!controller.editableData()->nodes.contains(1));QVERIFY(controller.hasUnsavedEdits());
     const auto snapshot=controller.editableData();request.id=2;controller.submitEdit(request);
@@ -884,6 +892,80 @@ void TstLayers::autoCleanRealPbfAcceptance()
     QVERIFY(qint64(written.nodes.size()) != sourceNodes);
     // 工作区数据来源必须是这份被清洗的图层
     QCOMPARE(exported.first().at(5).toInt(), 1);
+}
+
+void TstLayers::undoRedoPasteAndDelete()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = writeSquare(dir.filePath("edit_history.osm"), 110);
+    AppController controller;
+    QVERIFY(controller.addFiles({path}));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    QVERIFY(controller.beginEditing());
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    QVERIFY(!controller.canUndo()); // 刚进入编辑时没有历史
+
+    QSignalSpy applied(&controller, &AppController::editApplied);
+    QSignalSpy reverted(&controller, &AppController::editReverted);
+    app::EditRequest request;
+    request.type = 0;
+    request.lon = 115.0;
+    request.lat = 33.0;
+    request.tags = {{QStringLiteral("amenity"), QStringLiteral("bench")}};
+    controller.submitEdit(request);
+    QTRY_COMPARE_WITH_TIMEOUT(applied.size(), 1, 10000);
+    const qint64 newId = applied.at(0).at(1).toLongLong();
+    QVERIFY(newId < 0);
+    QVERIFY(controller.editableData()->nodes.contains(newId));
+    QVERIFY(controller.canUndo());
+
+    // 撤销：节点消失，栈顶移到重做栈
+    controller.undoEdit();
+    QTRY_COMPARE_WITH_TIMEOUT(reverted.size(), 1, 10000);
+    QVERIFY(!controller.editableData()->nodes.contains(newId));
+    QVERIFY(reverted.at(0).at(1).toBool());
+    QVERIFY(controller.canRedo());
+    QVERIFY(!controller.canUndo());
+
+    // 重做：节点回到工作区
+    controller.redoEdit();
+    QTRY_COMPARE_WITH_TIMEOUT(reverted.size(), 2, 10000);
+    QVERIFY(controller.editableData()->nodes.contains(newId));
+    QVERIFY(!reverted.at(1).at(1).toBool());
+    QVERIFY(controller.canUndo());
+
+    // 复制 + 粘贴到锚点：新要素落在锚点，被复制的节点不受影响
+    QVERIFY(controller.copyFeature(0, newId));
+    QVERIFY(controller.hasEditClipboard());
+    QVERIFY(controller.pasteFeature(true, 118.0, 34.0));
+    QTRY_COMPARE_WITH_TIMEOUT(applied.size(), 2, 10000);
+    const qint64 pastedId = applied.at(1).at(1).toLongLong();
+    QVERIFY(pastedId != newId);
+    auto data = controller.editableData();
+    QCOMPARE(data->nodes[pastedId].lon, 118.0);
+    QCOMPARE(data->nodes[pastedId].lat, 34.0);
+    QCOMPARE(data->nodes[pastedId].tags.size(), 1);
+    QCOMPARE(data->nodes[newId].lon, 115.0);
+
+    // 删除路径 10：它的节点只被自己引用且无标签，应一并清理
+    controller.removeFeature(1, 10);
+    QTRY_COMPARE_WITH_TIMEOUT(applied.size(), 3, 10000);
+    QVERIFY(!controller.editableData()->ways.contains(10));
+    QVERIFY(!controller.editableData()->nodes.contains(1));
+
+    // 撤销删除：路径和它的节点一起回来（4 个原始节点 + 新增 + 粘贴）
+    controller.undoEdit();
+    QTRY_COMPARE_WITH_TIMEOUT(reverted.size(), 3, 10000);
+    data = controller.editableData();
+    QVERIFY(data->ways.contains(10));
+    QVERIFY(data->nodes.contains(1));
+    QCOMPARE(data->nodes.size(), 6);
+
+    // 停止编辑后历史清空：避免下次进入编辑时误撤销到上个会话的动作
+    controller.stopEditing();
+    QVERIFY(!controller.canUndo());
+    QVERIFY(!controller.canRedo());
 }
 
 QTEST_MAIN(TstLayers)

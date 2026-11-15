@@ -8,6 +8,8 @@
 #include "ui/thememanager.h"
 #include "ui/docks/featureinfodock.h"
 #include <QDir>
+#include <QApplication>
+#include <QContextMenuEvent>
 #include <QDropEvent>
 #include <QFileInfo>
 #include <QImage>
@@ -55,6 +57,7 @@ private slots:
     void overviewAcrossGreenwichAndLayerMasks();
     void largeScenePublishesOverviewBeforeDetail();
     void browserFileDropSignalsPath();
+    void contextMenuPicksUnderCursor();
 };
 
 void TstMapCanvas::geographicScaleAndSmallNodes()
@@ -595,6 +598,50 @@ void TstMapCanvas::browserFileDropSignalsPath()
     const QStringList droppedPaths = filesDropped.first().at(0).toStringList();
     QCOMPARE(droppedPaths.size(), 1);
     QCOMPARE(QDir::cleanPath(droppedPaths.first()), expected);
+}
+
+void TstMapCanvas::contextMenuPicksUnderCursor()
+{
+    // 右键菜单契约：编辑会话内先把鼠标下的要素选中，再发请求；落点坐标要能
+    // 反算回经纬度（右键「粘贴到此处」用它）。非编辑状态下只弹菜单、不改选择。
+    osm::OsmData data;
+    data.addNode({1, 0, -.6, {}});
+    data.addNode({2, 0, .6, {}});
+    data.addNode({3, 0, 0, {}});
+    data.addWay({10, {1, 2}, {{"highway", "primary"}}});
+    const auto scene = app::buildMapScene(data);
+    app::MapCanvasWidget canvas;
+    canvas.resize(800, 600);
+    canvas.setMapLayers({{"test.osm", scene, 7}});
+    canvas.setBounds({true, -1, -1, 1, 1});
+    canvas.setEditingEnabled(true);
+    QSignalSpy requested(&canvas, &app::MapCanvasWidget::contextMenuRequested);
+
+    double lon = 0, lat = 0;
+    QVERIFY(!canvas.rightClickGeo(&lon, &lat));
+    const QPoint center(400, 300);
+    QContextMenuEvent event(QContextMenuEvent::Mouse, center, canvas.mapToGlobal(center));
+    QApplication::sendEvent(&canvas, &event);
+    QCOMPARE(requested.size(), 1);
+    QCOMPARE(canvas.selectedElement().layer, 0);
+    QCOMPARE(canvas.selectedElement().id(), qint64(3));
+    QVERIFY(canvas.rightClickGeo(&lon, &lat));
+    QVERIFY(qAbs(lon) < .05);
+    QVERIFY(qAbs(lat) < .05);
+
+    // 点空白处：选择清空，菜单照样请求（缩放类动作仍可用）
+    QContextMenuEvent blank(QContextMenuEvent::Mouse, QPoint(100, 100),
+                            canvas.mapToGlobal(QPoint(100, 100)));
+    QApplication::sendEvent(&canvas, &blank);
+    QCOMPARE(requested.size(), 2);
+    QVERIFY(!canvas.selectedElement().valid());
+
+    // 非编辑状态：不动选择
+    canvas.setEditingEnabled(false);
+    QContextMenuEvent browse(QContextMenuEvent::Mouse, center, canvas.mapToGlobal(center));
+    QApplication::sendEvent(&canvas, &browse);
+    QCOMPARE(requested.size(), 3);
+    QVERIFY(!canvas.selectedElement().valid());
 }
 
 QTEST_MAIN(TstMapCanvas)

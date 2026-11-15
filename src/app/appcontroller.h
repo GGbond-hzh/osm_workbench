@@ -111,6 +111,26 @@ public:
     void stopEditing();
     void submitEdit(const app::EditRequest &request);
 
+    // ---- 编辑剪贴板与撤销历史 ----
+    // 剪贴板与历史都只在内存里、以「当前编辑会话」为范围：复制的是坐标与标签，
+    // 粘贴一律新建要素与节点，不会改动被复制要素本身。
+    bool hasEditClipboard() const { return m_editClipboard.valid; }
+    const app::EditClipboard &editClipboard() const { return m_editClipboard; }
+    // 复制节点/路径到内部剪贴板；关系暂不支持（成员语义无法靠坐标重建）
+    bool copyFeature(int type, qint64 id);
+    // 剪切 = 复制 + 删除。删除的确认框由界面层负责（控制器不弹窗）
+    bool cutFeature(int type, qint64 id);
+    // 粘贴为新建要素：hasAnchor 为真时几何中心落在 (lon, lat)，否则按固定步长错开
+    bool pasteFeature(bool hasAnchor, double lon, double lat);
+    // 删除 type/id 指定的要素；节点会同步从引用路径中摘掉
+    void removeFeature(int type, qint64 id);
+    bool canUndo() const { return m_editing && !m_undoSteps.isEmpty(); }
+    bool canRedo() const { return m_editing && !m_redoSteps.isEmpty(); }
+    int undoDepth() const { return m_undoSteps.size(); }
+    int redoDepth() const { return m_redoSteps.size(); }
+    void undoEdit();
+    void redoEdit();
+
     QString statsText() const { return m_statsText; }
     QAbstractItemModel *tagModel() const;
     qint64 fileSizeBytes() const { return m_fileSizeBytes; }
@@ -185,6 +205,11 @@ signals:
     void qualityOptionsChanged();
     void editingChanged();
     void editApplied(int type, qint64 id);
+    // 撤销/重做完成：label 是那一步的动作描述，undone 区分方向
+    void editReverted(const QString &label, bool undone);
+    // 撤销/重做栈或剪贴板发生变化（菜单与快捷键据此刷新可用状态）
+    void editHistoryChanged();
+    void editClipboardChanged();
     void editedFeatureReady(const app::MapSelection &selection);
     void editFailed(const QString &message);
     void progressChanged();
@@ -262,8 +287,22 @@ private:
     // 否则界面会拿上一个文件的问题点去标新文件
     void resetTopology();
 
-    void startEditTask(bool prepare, const app::EditRequest &request = {});
+    // 编辑任务只有四种：准备完整数据、应用一次编辑、撤销、重做。
+    // 撤销/重做走同一个后台线程，因为三者都要重建地图几何。
+    enum class EditTask { Prepare, Apply, Undo, Redo };
+    struct EditStep {
+        std::shared_ptr<const app::EditPatch> patch;
+        QString label;
+    };
+    void startEditTask(EditTask task, const app::EditRequest &request = {});
     void finishEditThread();
+    void pushEditStep(const std::shared_ptr<const app::EditPatch> &patch, const QString &label);
+    void clearEditHistory();
+    static constexpr int kMaxEditHistory = 64;
+    QVector<EditStep> m_undoSteps;
+    QVector<EditStep> m_redoSteps;
+    app::EditClipboard m_editClipboard;
+    int m_pasteCount = 0;
     QThread *m_editThread = nullptr;
     std::shared_ptr<std::atomic_bool> m_editCancel;
     bool m_editing = false;

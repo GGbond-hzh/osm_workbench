@@ -169,6 +169,15 @@ private:
     void actParse();
     void actCancel();
     void actExport(const QString &format); // "osmx" | "json" | "auto"
+    // ---- 地图编辑（菜单 / 快捷键 / 画布右键菜单共用的处理器）----
+    void actCopyFeature();
+    void actCutFeature();
+    void actPasteFeature();
+    void actDeleteFeature();
+    // 删除前确认：文案按要素类型说明实际影响；返回 false 表示用户取消
+    bool confirmDeleteFeature(int type, qint64 id);
+    // 画布右键菜单：编辑动作 + 缩放动作，QAction 直接取自菜单栏那一批
+    void showMapContextMenu(const QPoint &globalPos);
     void actToggleTheme();
     void actZoomIn();
     void actZoomOut();
@@ -242,6 +251,11 @@ private:
     QMenu *m_recentMenu = nullptr;
     QStringList m_recentFiles;
     static constexpr int kMaxRecentFiles = 8;
+    // 右键菜单打开期间的粘贴落点：菜单里的「粘贴」落在右键处，而不是菜单
+    // 弹出后鼠标所在的面板位置；菜单关闭即失效。
+    bool m_contextPasteAnchor = false;
+    double m_contextPasteLon = 0.0;
+    double m_contextPasteLat = 0.0;
 
     // ---- 工程文件状态 ----
     // m_projectPath 为空 = 还没把当前工作区存成工程（此时不提示「工程未保存」，

@@ -57,6 +57,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QLabel>
+#include <QMenu>
 #include <QMenuBar>
 #include <QScreen>
 #include <QMessageBox>
@@ -377,6 +378,14 @@ void MainWindow::buildActions()
         mapTools->addAction(action);
     }
     m_actions.value(QStringLiteral("tool.select"))->setChecked(true);
+    // 功能目录一条记录只能存一个快捷键；重做再补一个更通用的 Ctrl+Shift+Z
+    // （Windows 的 QKeySequence::Redo 是 Ctrl+Y），两处用的是同一个 QAction。
+    if (auto *redo = m_actions.value(QStringLiteral("edit.redo"))) {
+        QList<QKeySequence> keys{redo->shortcut()};
+        const QKeySequence alternate(Qt::CTRL | Qt::SHIFT | Qt::Key_Z);
+        if (!keys.contains(alternate)) keys.append(alternate);
+        redo->setShortcuts(keys);
+    }
 }
 
 void MainWindow::buildMenus()
@@ -411,6 +420,9 @@ void MainWindow::buildMenus()
     editMenu->addAction(m_actions.value(QStringLiteral("edit.undo")));
     editMenu->addAction(m_actions.value(QStringLiteral("edit.redo")));
     editMenu->addSeparator();
+    editMenu->addAction(m_actions.value(QStringLiteral("edit.cut")));
+    editMenu->addAction(m_actions.value(QStringLiteral("edit.copy")));
+    editMenu->addAction(m_actions.value(QStringLiteral("edit.paste")));
     editMenu->addAction(m_actions.value(QStringLiteral("edit.delete")));
     editMenu->addAction(m_actions.value(QStringLiteral("edit.selectall")));
     editMenu->addSeparator();
@@ -696,6 +708,22 @@ void MainWindow::buildDocks()
     });
     connect(m_ctrl, &AppController::editingChanged, this, [this] { updateActionStates(); updateWindowTitle(); });
     connect(m_ctrl, &AppController::editedFeatureReady, m_canvas, &MapCanvasWidget::selectFeature);
+    // 画布选择决定复制/剪切/删除能不能点，历史深度决定撤销/重做能不能点
+    connect(m_canvas, &MapCanvasWidget::selectionChanged, this, &MainWindow::updateActionStates);
+    connect(m_ctrl, &AppController::editHistoryChanged, this, &MainWindow::updateActionStates);
+    connect(m_ctrl, &AppController::editClipboardChanged, this, &MainWindow::updateActionStates);
+    connect(m_canvas, &MapCanvasWidget::contextMenuRequested, this, &MainWindow::showMapContextMenu);
+    connect(m_ctrl, &AppController::editReverted, this, [this](const QString &label, bool undone) {
+        // 与普通编辑一样：撤销/重做换掉的是整份数据，旧检测结果不再成立，
+        // 画布上的选择也指向了已经不存在的几何，一并清掉。
+        m_topologyDock->clear(); m_attributeDock->setReport({}, {}); m_allChecksDock->refresh();
+        m_canvas->clearIssueMarkers(); m_canvas->clearSelection();
+        addEvent(undone ? tr("已撤销：%1。旧检测结果已失效，请重新检测。").arg(label)
+                        : tr("已重做：%1。旧检测结果已失效，请重新检测。").arg(label),
+                 EventKind::Success);
+        setStatusText(undone ? tr("已撤销一步编辑，可重做或继续编辑") : tr("已重做一步编辑"),
+                      QStringLiteral("green"));
+    });
     connect(m_ctrl, &AppController::editApplied, this, [this](int, qint64 id) {
         m_topologyDock->clear(); m_attributeDock->setReport({}, {}); m_allChecksDock->refresh();
         m_canvas->clearIssueMarkers();
@@ -707,6 +735,7 @@ void MainWindow::buildDocks()
         m_canvas->setTool(type==0 ? MapCanvasWidget::Tool::Node : area ? MapCanvasWidget::Tool::Area : MapCanvasWidget::Tool::Road);
         m_actions.value(id)->setChecked(true); m_canvas->setFocus();
     });
+    connect(m_editorDock, &EditorDock::featureLoaded, this, &MainWindow::updateActionStates);
     connect(m_canvas, &MapCanvasWidget::drawingFinished, m_editorDock, &EditorDock::setDraftGeometry);
     connect(m_layersDock, &LayersDock::removeLayerRequested, this, [this](const QString &id) {
         if (confirmDiscardEdits(id)) m_ctrl->removeFileLayer(id, true);
@@ -844,7 +873,12 @@ void MainWindow::registerHandlers()
     // 约定：功能目录中标为 Implemented 的条目必须在此登记处理器，
     //       triggerFeature() 找不到处理器时会打印 qWarning 以便及早发现漏登记。
     m_handlers = {
-        { QStringLiteral("edit.delete"), [this] { m_editorDock->deleteCurrentNode(); } },
+        { QStringLiteral("edit.undo"), [this] { if (!m_editorDock->canLeave()) return; m_ctrl->undoEdit(); } },
+        { QStringLiteral("edit.redo"), [this] { if (!m_editorDock->canLeave()) return; m_ctrl->redoEdit(); } },
+        { QStringLiteral("edit.cut"), [this] { actCutFeature(); } },
+        { QStringLiteral("edit.copy"), [this] { actCopyFeature(); } },
+        { QStringLiteral("edit.paste"), [this] { if (!m_editorDock->canLeave()) return; actPasteFeature(); } },
+        { QStringLiteral("edit.delete"), [this] { actDeleteFeature(); } },
         { QStringLiteral("job2.allchecks"), [this] { actAllChecks(); } },
         { QStringLiteral("job2.clean.auto"), [this] { actAutoClean(); } },
         { QStringLiteral("job2.quality.score"), [this] {
@@ -953,6 +987,126 @@ bool MainWindow::confirmDiscardEdits(const QString &id)
         tr("存在尚未导出的修改。关闭或移除会丢失这些修改。请返回后导出左侧勾选文件保存。\n仍然放弃修改吗？"),
         tr("放弃修改"), tr("返回"));
 }
+bool MainWindow::confirmDeleteFeature(int type, qint64 id)
+{
+    const QString what = type == 0 ? tr("节点") : type == 1 ? tr("路径") : tr("关系");
+    const QString detail =
+        type == 0 ? tr("该节点会从所有引用路径中移除，前后节点直接连接，闭合区域保持闭合。"
+                       "若路径会失效，或节点仍是关系成员，将拒绝删除。")
+      : type == 1 ? tr("路径会从工作区删除；只被它引用且没有标签的节点会一并清理，"
+                       "其他路径也在用的节点保留。若路径仍是关系成员，将拒绝删除。")
+                  : tr("关系会从工作区删除，其成员要素保持不变。若关系仍被上层关系引用，将拒绝删除。");
+    // 删除按钮不设为默认按钮：回车/误触不该把要素删掉，只有明确点「删除」才执行。
+    QMessageBox box(QMessageBox::Warning, tr("删除%1").arg(what),
+                    tr("确定删除当前文件中的%1 %2？\n\n%3\n\n删除只应用到工作区，"
+                       "导出左侧勾选文件后保存，源文件不会被覆盖。\n这一步可以在"
+                       "“编辑 → 撤销”（Ctrl+Z）里撤回。")
+                        .arg(what, QString::number(id), detail),
+                    QMessageBox::NoButton, this);
+    QPushButton *confirm = box.addButton(tr("删除%1").arg(what), QMessageBox::DestructiveRole);
+    QPushButton *cancel = box.addButton(tr("取消"), QMessageBox::RejectRole);
+    box.setDefaultButton(cancel);
+    box.setEscapeButton(cancel);
+    box.exec();
+    return box.clickedButton() == confirm;
+}
+
+void MainWindow::actCopyFeature()
+{
+    int type = -1;
+    qint64 id = 0;
+    const auto selected = m_canvas->selectedElement();
+    if (selected.valid() && selected.fileId == m_ctrl->activeLayerId() && selected.layer <= 1) {
+        type = selected.layer;
+        id = selected.id();
+    } else if (!m_editorDock->currentFeature(&type, &id)) {
+        setStatusText(tr("请先用箭头工具选中要素，或在右侧编辑面板读取一个节点/路径，再复制。"), QString());
+        return;
+    }
+    if (!m_ctrl->copyFeature(type, id)) return;
+    const QString what = type == 0 ? tr("节点") : tr("路径");
+    addEvent(tr("已复制%1 %2：可在地图上右键粘贴到鼠标处，或按 Ctrl+V 错位粘贴。")
+                 .arg(what).arg(id), EventKind::Info);
+    setStatusText(tr("已复制%1 %2").arg(what).arg(id), QString());
+}
+
+void MainWindow::actCutFeature()
+{
+    int type = -1;
+    qint64 id = 0;
+    const auto selected = m_canvas->selectedElement();
+    if (selected.valid() && selected.fileId == m_ctrl->activeLayerId() && selected.layer <= 1) {
+        type = selected.layer;
+        id = selected.id();
+    } else if (!m_editorDock->currentFeature(&type, &id)) {
+        setStatusText(tr("请先用箭头工具选中要素，或在右侧编辑面板读取一个节点/路径，再剪切。"), QString());
+        return;
+    }
+    if (!confirmDeleteFeature(type, id)) return;
+    if (!m_ctrl->cutFeature(type, id)) return;
+    addEvent(tr("已剪切%1 %2：粘贴（Ctrl+V 或右键菜单）会在新的位置创建副本。")
+                 .arg(type == 0 ? tr("节点") : tr("路径")).arg(id), EventKind::Info);
+}
+
+void MainWindow::actPasteFeature()
+{
+    // 优先级：右键菜单里的「粘贴」落在右键处 → 鼠标停在画布上时落在鼠标处 →
+    // 都没有（纯键盘操作）就按粘贴次数错位，避免正好盖住被复制的要素。
+    double lon = 0, lat = 0;
+    bool anchor = m_contextPasteAnchor;
+    if (anchor) { lon = m_contextPasteLon; lat = m_contextPasteLat; }
+    else anchor = m_canvas->underMouse() && m_canvas->cursorGeo(&lon, &lat);
+    if (!m_ctrl->pasteFeature(anchor, lon, lat)) return;
+    setStatusText(tr("正在把剪贴板中的要素粘贴到工作区…"), QString());
+}
+
+void MainWindow::actDeleteFeature()
+{
+    // 焦点在编辑面板的表格里时，Delete 多半是想删一行标签或成员，而不是删要素。
+    // 表格本身不处理这个键，落到这里就直接忽略，别弹一个「删除要素」的确认框
+    // 让人以为点错了地方。
+    if (QWidget *focus = QApplication::focusWidget()) {
+        if (focus->inherits("QTableWidget") && m_editorDock->isAncestorOf(focus)) return;
+    }
+    const auto selected = m_canvas->selectedElement();
+    if (selected.valid() && selected.fileId == m_ctrl->activeLayerId()) {
+        if (!confirmDeleteFeature(selected.layer, selected.id())) return;
+        m_ctrl->removeFeature(selected.layer, selected.id());
+        return;
+    }
+    // 画布上没有选中项时，退回编辑面板：「读取」过但没点选的节点也能删
+    m_editorDock->deleteCurrentNode();
+}
+
+void MainWindow::showMapContextMenu(const QPoint &globalPos)
+{
+    // 记下右键落点：菜单打开时鼠标已经移到菜单上，只能靠画布记的坐标决定粘贴位置
+    m_contextPasteAnchor = m_canvas->rightClickGeo(&m_contextPasteLon, &m_contextPasteLat);
+    // 菜单项直接复用菜单栏的 QAction：快捷键提示、启用状态、文案都不必写第二遍。
+    QMenu menu(this);
+    if (m_ctrl->editing()) {
+        menu.addAction(m_actions.value(QStringLiteral("edit.undo")));
+        menu.addAction(m_actions.value(QStringLiteral("edit.redo")));
+        menu.addSeparator();
+        menu.addAction(m_actions.value(QStringLiteral("edit.cut")));
+        menu.addAction(m_actions.value(QStringLiteral("edit.copy")));
+        menu.addAction(m_actions.value(QStringLiteral("edit.paste")));
+        menu.addAction(m_actions.value(QStringLiteral("edit.delete")));
+        menu.addSeparator();
+    }
+    menu.addAction(m_actions.value(QStringLiteral("view.zoomin")));
+    menu.addAction(m_actions.value(QStringLiteral("view.zoomout")));
+    menu.addAction(m_actions.value(QStringLiteral("view.zoomfit")));
+    if (m_canvas->tool() == MapCanvasWidget::Tool::Road
+        || m_canvas->tool() == MapCanvasWidget::Tool::Area) {
+        menu.addSeparator();
+        QAction *cancel = menu.addAction(tr("取消当前绘制（Esc）"));
+        connect(cancel, &QAction::triggered, this, [this] { m_canvas->cancelDrawing(); });
+    }
+    menu.exec(globalPos);
+    m_contextPasteAnchor = false;
+}
+
 void MainWindow::actNewWorkspace()
 {
     if (!maybeSaveProject()) return;
@@ -2614,7 +2768,21 @@ void MainWindow::updateActionStates()
     setEnabled("file.parse", !busy && hasFile && !m_ctrl->editing());
     setEnabled("file.cancel", busy);
     setEnabled("edit.session", !busy && hasStats);
-    setEnabled("edit.delete", !busy && m_ctrl->editing());
+    // 编辑动作的可用性：撤销/重做看历史深度，剪贴板类看「有没有选中当前图层的
+    // 要素」与「剪贴板里有没有东西」；删除始终可用（没有选中时退回编辑面板）。
+    const bool editReady = m_ctrl->editing() && !busy;
+    const auto selected = m_canvas->selectedElement();
+    const bool ownSelection = selected.valid() && selected.fileId == m_ctrl->activeLayerId();
+    // 没有画布选择时，剪贴板类动作回退到编辑面板里读取过的要素
+    int dockType = 0;
+    const bool dockFeature = m_editorDock && m_editorDock->currentFeature(&dockType, nullptr) && dockType <= 1;
+    const bool clipboardSource = (ownSelection && selected.layer <= 1) || dockFeature;
+    setEnabled("edit.undo", editReady && m_ctrl->canUndo());
+    setEnabled("edit.redo", editReady && m_ctrl->canRedo());
+    setEnabled("edit.copy", editReady && clipboardSource);
+    setEnabled("edit.cut", editReady && clipboardSource);
+    setEnabled("edit.paste", editReady && m_ctrl->hasEditClipboard());
+    setEnabled("edit.delete", editReady);
     if (auto *action=m_actions.value(QStringLiteral("edit.session"))) {
         action->setText(m_ctrl->editing()?tr("停止编辑"):tr("开始编辑")); action->setIconText(action->text());
     }

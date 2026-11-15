@@ -59,6 +59,16 @@ target_link_libraries(tst_exportworker PRIVATE osm_core Qt6::Test)
 target_compile_definitions(tst_exportworker PRIVATE
     SAMPLE_OSM_PATH="${CMAKE_SOURCE_DIR}/data/sample/sample.osm")
 
+# 编辑模型：撤销补丁、粘贴请求与三类删除都是纯函数，直接编译 app 侧实现，
+# 不需要控制器或界面（右键菜单背后就是这几个函数）。
+qt_add_executable(tst_editmodel
+    tst_editmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/editmodel.cpp
+)
+target_include_directories(tst_editmodel PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_editmodel PRIVATE osm_core Qt6::Test)
+add_test(NAME tst_editmodel COMMAND tst_editmodel)
+
 # 标注引擎：直接编译 app 侧实现。字体度量需要 QGuiApplication，测试 main 里
 # 设 QT_QPA_PLATFORM=offscreen，因此不需要真实显示环境。
 qt_add_executable(tst_labelengine

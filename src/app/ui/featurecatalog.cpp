@@ -148,39 +148,65 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
           tr("退出程序；若正在解析或导出，会先请求取消并等待线程回收")));
 
     // ------------------------------------------------------------------
-    // 编辑（编辑会话已实现，撤销/重做和删除等能力仍保留规划入口）
+    // 编辑：会话、撤销/重做、剪贴板与删除。
+    // 这一组都有快捷键，也都会出现在地图右键菜单里（编辑会话期间），
+    // 菜单与右键菜单共用同一批 QAction，启用状态由画布选择与历史深度决定。
     // ------------------------------------------------------------------
     add(D(F(QStringLiteral("edit.session"), tr("开始编辑"), kEdit, Impl, Editor,
              QStringLiteral("select"), QStringLiteral("file"), 48, {}, tr("开始编辑")),
           tr("编辑当前文件的节点、路径与区域；修改会用于地图、重新检测及勾选图层导出，源文件不会被覆盖。")));
-    add(D(F(QStringLiteral("edit.undo"), tr("撤销"), kEdit, Plan, Editor, {}, {}, 10,
+    // 撤销栈存的是「被改动要素的前后状态」而不是整份数据快照：省级文件一份就是
+    // 几百 MB，逐步留快照会把内存吃光；栈深上限 64 步（AppController）。
+    add(D(F(QStringLiteral("edit.undo"), tr("撤销"), kEdit, Impl, Editor, {}, {}, 10,
              QKeySequence::Undo),
-          tr("撤销上一步编辑操作"),
-          tr("基于命令模式（QUndoStack）实现：每个编辑动作封装为 QUndoCommand，"
-             "记录反向操作所需的最小数据，支持撤销/重做与连续同类操作的合并。"),
-          tr("可撤销/重做的编辑历史"), { QStringLiteral("src/core/edit") }));
-    add(D(F(QStringLiteral("edit.redo"), tr("重做"), kEdit, Plan, Editor, {}, {}, 20,
+          tr("撤销上一步编辑（应用属性、粘贴、删除各算一步）；也可在地图上右键选择"),
+          tr("applyEdit 在改数据的同时记录每个被改动要素的前后状态，撤销即把"
+             "「改动前」写回、重做写回「改动后」，随后与普通编辑一样重建地图几何"
+             "并让旧检测结果失效。历史以编辑会话为范围，停止编辑即清空。"),
+          tr("工作区数据回到上一步，可继续重做"), { QStringLiteral("src/app/editmodel.cpp"),
+                                                    QStringLiteral("src/app/editing.cpp") }));
+    add(D(F(QStringLiteral("edit.redo"), tr("重做"), kEdit, Impl, Editor, {}, {}, 20,
              QKeySequence::Redo),
-          tr("重做被撤销的编辑操作"),
-          tr("与撤销共用 QUndoStack，无需额外算法。"),
-          tr("可撤销/重做的编辑历史"), { QStringLiteral("src/core/edit") }));
-    add(D(F(QStringLiteral("edit.delete"), tr("删除当前节点…"), kEdit, Impl, Editor, {}, {}, 30),
-          tr("删除编辑属性面板中已读取的节点"),
-          tr("确认后删除节点并更新引用路线，闭合路径保持闭合；拒绝使路径失效或仍被关系引用的删除。"),
-          tr("工作区节点及引用路线更新，导出左侧勾选文件保存"), { QStringLiteral("src/app/editmodel.cpp") }));
-    add(D(F(QStringLiteral("edit.selectall"), tr("全选"), kEdit, Plan, Editor, {}, {}, 40,
+          tr("重做被撤销的编辑操作（Ctrl+Shift+Z 亦可）"),
+          tr("与撤销共用同一份补丁栈，不需要额外算法。"),
+          tr("工作区数据前进到被撤销的那一步"), { QStringLiteral("src/app/editing.cpp") }));
+    add(D(F(QStringLiteral("edit.cut"), tr("剪切要素"), kEdit, Impl, Editor, {}, {}, 30,
+             QKeySequence::Cut),
+          tr("把选中要素复制到剪贴板并从工作区删除；删除前需要确认"),
+          tr("复制只取标签与经纬度，删除复用节点/路径/关系的删除规则：仍在被关系"
+             "引用、或会让引用路径失效的删除会被拒绝。"),
+          tr("剪贴板中的要素 + 工作区中的删除结果"), { QStringLiteral("src/app/editmodel.cpp") }));
+    add(D(F(QStringLiteral("edit.copy"), tr("复制要素"), kEdit, Impl, Editor, {}, {}, 40,
+             QKeySequence::Copy),
+          tr("复制选中的节点或路径（标签与几何）到程序内部剪贴板"),
+          tr("路径复制为「坐标串」而不是节点 ID：粘贴时新建节点，避免两个要素共用"
+             "同一批节点后，改动一个就把另一个也改了。关系暂不支持。"),
+          tr("内部剪贴板中的要素快照"), { QStringLiteral("src/app/editing.cpp") }));
+    add(D(F(QStringLiteral("edit.paste"), tr("粘贴要素"), kEdit, Impl, Editor, {}, {}, 50,
+             QKeySequence::Paste),
+          tr("把剪贴板中的要素粘贴为新建要素；右键粘贴落在鼠标位置"),
+          tr("右键菜单粘贴把几何中心平移到点击处；Ctrl+V 按粘贴次数错开固定步长，"
+             "连续粘贴不会叠在一起。面状要素保持 area=yes 与闭合环，新 ID 自动分配。"),
+          tr("工作区中的新节点/路径"), { QStringLiteral("src/app/editmodel.cpp") }));
+    add(D(F(QStringLiteral("edit.delete"), tr("删除选中要素…"), kEdit, Impl, Editor, {}, {}, 60,
+             QKeySequence::Delete),
+          tr("删除地图上选中的节点、路径或关系；没有选中时删除编辑面板中已读取的节点"),
+          tr("确认后执行：节点会从引用路径中摘掉（闭合路径保持闭合、拒绝使路径失效）；"
+             "路径会连带清掉只属于它且无标签的节点；仍被关系引用的要素拒绝删除。"),
+          tr("工作区要素删除，导出左侧勾选文件保存"), { QStringLiteral("src/app/editmodel.cpp") }));
+    add(D(F(QStringLiteral("edit.selectall"), tr("全选"), kEdit, Plan, Editor, {}, {}, 70,
              QKeySequence::SelectAll),
           tr("选中当前图层内的全部要素"),
           tr("按当前图层过滤与查询条件生成选择集，选择集以要素 ID 集合表示，"
              "与画布高亮联动。"),
           tr("当前选择集"), { QStringLiteral("src/core/edit") }));
-    add(D(F(QStringLiteral("edit.find"), tr("查找要素…"), kEdit, Plan, Editor, {}, {}, 50,
+    add(D(F(QStringLiteral("edit.find"), tr("查找要素…"), kEdit, Plan, Editor, {}, {}, 80,
              QKeySequence::Find),
           tr("按 ID 或标签键值查找要素"),
           tr("支持两类查询：精确 ID 查询走 QHash 直取 O(1)；标签查询走倒排索引"
              "（标签键 → 要素 ID 集合）再做交集运算。结果列表与画布联动居中高亮。"),
           tr("查询结果列表 + 画布高亮"), { QStringLiteral("src/core/query") }));
-    add(D(F(QStringLiteral("edit.preferences"), tr("首选项…"), kEdit, Plan, J4, {}, {}, 60,
+    add(D(F(QStringLiteral("edit.preferences"), tr("首选项…"), kEdit, Plan, J4, {}, {}, 90,
              QKeySequence(Qt::CTRL | Qt::Key_Comma)),
           tr("配置默认坐标系、主题、语言、自动化等全局偏好"),
           tr("用 QSettings 分组持久化；界面用 QTabWidget 分页（通用 / 解析 / 导出 / "
