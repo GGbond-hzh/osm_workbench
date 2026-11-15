@@ -55,6 +55,7 @@ public:
         RoadClassSuggestion, // 道路等级建议（青）
         OnewayIssue,         // 单行标识待核实（黄）
     };
+    static constexpr int IssueKindCount = 7;
 
     // 一个待标注的问题点
     struct IssueMarker {
@@ -76,7 +77,13 @@ public:
     // ---- 问题点标注（拓扑检查结果）----
     // 超出 kMaxMarkers 的部分被丢弃：标注是给人看的视觉提示，几十万个点既画
     // 不动也看不清；调用方按 id 升序手工数出前若干个，截断因此是确定性的。
-    void setIssueMarkers(const QVector<IssueMarker> &markers);
+    //
+    // totals 是图例用的权威计数，按 IssueKind 下标给出（空表示不提供）。画布上
+    // 只画得下前若干个点，但图例必须说「一共有多少个」：否则面板写着确认断链
+    // 24618、图例却按实际画出的点写 387，两边对不上，用户会以为结果不可信。
+    // 有 totals 时图例按它显示，并注明画布实际画了多少。
+    void setIssueMarkers(const QVector<IssueMarker> &markers,
+                         const QVector<int> &totals = QVector<int>());
     void clearIssueMarkers();
     bool hasIssueMarkers() const { return !m_markers.isEmpty(); }
     int issueMarkerCount() const { return m_markers.size(); }
@@ -196,6 +203,7 @@ private:
     // fitToBounds() 会把平移量归零。
     QPointF m_pan;
     QVector<IssueMarker> m_markers;
+    QVector<int> m_markerTotals;   // 图例用的权威计数，见 setIssueMarkers()
     bool m_focusValid = false;
     double m_focusLon = 0.0;
     double m_focusLat = 0.0;

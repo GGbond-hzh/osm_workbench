@@ -78,6 +78,7 @@
 
 #include <utility>
 #include <algorithm>
+#include <limits>
 
 namespace app {
 
@@ -2500,42 +2501,73 @@ void MainWindow::refreshTopologyView()
     if (!m_ctrl->activeLayerVisible())
         return;
 
+    using Kind = MapCanvasWidget::IssueKind;
+    constexpr int kindCount = MapCanvasWidget::IssueKindCount;
     QVector<MapCanvasWidget::IssueMarker> markers;
+    // 图例用的权威计数。画布只画前若干个点，图例必须报全量，否则面板上的
+    // 24618 和图例上的 387 会同时存在，用户没法判断该信哪个。
+    QVector<int> totals(kindCount, 0);
+    const auto toInt = [](qint64 value) {
+        return int(qMin<qint64>(value, std::numeric_limits<int>::max()));
+    };
+    bool hasTotals = false;
+
     if (topology) {
+        // 悬挂边的确认/待确认共用 topology->dangling 这一份明细，所以预算要按
+        // 「图例颜色」而不是按报告里的 type 切分。否则前 1000 条恰好都是确认
+        // 断链时，待确认那一行会一直是 0。
+        int drawn[2] = { 0, 0 };
+        for (const auto &issue : topology->dangling) {
+            const int slot = issue.confirmed ? 0 : 1;
+            if (drawn[0] >= kMarkerBudgetPerType && drawn[1] >= kMarkerBudgetPerType)
+                break;
+            if (drawn[slot] >= kMarkerBudgetPerType)
+                continue;
+            ++drawn[slot];
+            markers.append({ issue.lon, issue.lat,
+                             issue.confirmed ? Kind::DanglingConfirmed
+                                             : Kind::DanglingUnconfirmed });
+        }
         const auto append = [&markers](const QVector<osm::qa::TopologyIssue> &issues,
-                                       MapCanvasWidget::IssueKind fixedKind) {
+                                       Kind kind) {
             const int count = qMin(int(issues.size()), kMarkerBudgetPerType);
-            for (int i = 0; i < count; ++i) {
-                const auto &issue = issues.at(i);
-                markers.append({ issue.lon, issue.lat,
-                                 issue.type == osm::qa::IssueType::DanglingEdge
-                                     ? (issue.confirmed ? MapCanvasWidget::IssueKind::DanglingConfirmed
-                                                        : MapCanvasWidget::IssueKind::DanglingUnconfirmed)
-                                     : fixedKind });
-            }
+            for (int i = 0; i < count; ++i)
+                markers.append({ issues.at(i).lon, issues.at(i).lat, kind });
         };
-        append(topology->dangling, MapCanvasWidget::IssueKind::DanglingConfirmed);
-        append(topology->isolated, MapCanvasWidget::IssueKind::IsolatedNode);
-        append(topology->duplicates, MapCanvasWidget::IssueKind::DuplicateNode);
+        append(topology->isolated, Kind::IsolatedNode);
+        append(topology->duplicates, Kind::DuplicateNode);
+
+        totals[int(Kind::DanglingConfirmed)] = toInt(topology->danglingConfirmedCount);
+        totals[int(Kind::DanglingUnconfirmed)] =
+            toInt(topology->danglingCount - topology->danglingConfirmedCount);
+        totals[int(Kind::IsolatedNode)] = toInt(topology->isolatedCount);
+        totals[int(Kind::DuplicateNode)] = toInt(topology->duplicateGroupCount);
+        hasTotals = true;
+
         if (!m_canvas->hasBounds() && topology->issuesBounds.valid)
             m_canvas->setBounds(topology->issuesBounds);
     }
 
     if (const auto attributes = m_ctrl->attributeReport()) {
         const auto appendAttributes = [&markers](const QVector<osm::qa::AttributeIssue> &issues,
-                                                 MapCanvasWidget::IssueKind kind) {
+                                                 Kind kind) {
             int added = 0;
             for (const auto &issue : issues) {
-                if (!issue.locationValid || added++ >= kMarkerBudgetPerType)
+                if (!issue.locationValid || added >= kMarkerBudgetPerType)
                     continue;
+                ++added;
                 markers.append({issue.lon, issue.lat, kind});
             }
         };
-        appendAttributes(attributes->details[0], MapCanvasWidget::IssueKind::MissingRoadName);
-        appendAttributes(attributes->details[1], MapCanvasWidget::IssueKind::RoadClassSuggestion);
-        appendAttributes(attributes->details[2], MapCanvasWidget::IssueKind::OnewayIssue);
+        appendAttributes(attributes->details[0], Kind::MissingRoadName);
+        appendAttributes(attributes->details[1], Kind::RoadClassSuggestion);
+        appendAttributes(attributes->details[2], Kind::OnewayIssue);
+
+        for (int i = 0; i < 3; ++i)
+            totals[int(Kind::MissingRoadName) + i] = toInt(attributes->counts[i]);
+        hasTotals = true;
     }
-    m_canvas->setIssueMarkers(markers);
+    m_canvas->setIssueMarkers(markers, hasTotals ? totals : QVector<int>());
 }
 
 void MainWindow::onTopologyFailed(const QString &message)
