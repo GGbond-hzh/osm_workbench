@@ -16,6 +16,8 @@
 #include "appcontroller.h"
 
 #include "exportworker.h"
+#include "coordconvertworker.h"
+#include "data/geometry/CoordinateTransform.h"
 #include "data/osm/osmdata.h"
 #include "parseworker.h"
 #include "algo/stats/osmstats.h"
@@ -30,11 +32,17 @@
 #include <QThread>
 #include <QTimer>
 
+#include <algorithm>
+#include <cmath>
+
 AppController::AppController(QObject *parent)
     : QObject(parent)
     , m_statsText(tr("尚未解析数据"))
     , m_tagModel(new TagCountModel(this))
 {
+    // 转换 worker 在工作线程里发 overlayReady：跨线程队列信号要求类型先注册，
+    // 否则运行期只会打印「Cannot queue arguments of type 'app::CoordOverlay'」
+    qRegisterMetaType<app::CoordOverlay>("app::CoordOverlay");
 }
 
 AppController::~AppController()
@@ -50,6 +58,8 @@ AppController::~AppController()
     finishAttributesThread();
     finishThread();
     finishExportThread();
+    if (m_convertWorker) m_convertWorker->cancel();
+    finishConvertThread();
     finishTopologyThread();
 }
 
@@ -167,6 +177,8 @@ void AppController::cancel()
         m_worker->cancel();
     if (m_exportWorker)
         m_exportWorker->cancel();
+    if (m_convertWorker)
+        m_convertWorker->cancel();
     if (m_topologyWorker)
         m_topologyWorker->cancel();
     if (m_cleanWorker)
@@ -565,6 +577,167 @@ void AppController::onExportFailed(const QString &message)
     m_busy = false;
     emit busyChanged();
     emit exportFailed(message);
+}
+
+void AppController::convertLayerTo(const QString &layerId, int mode, int fromDatum,
+                                   int toDatum, const QUrl &saveUrl)
+{
+    if (busy()) {
+        emit layerConvertFailed(tr("有任务正在运行（解析/检查/清洗/导出/转换），请等它结束后再转换。"));
+        return;
+    }
+    const int index = layerIndex(layerId);
+    if (index < 0) {
+        emit layerConvertFailed(tr("找不到该图层，请刷新图层列表后重试。"));
+        return;
+    }
+    const app::FileLayer &layer = m_fileLayers.at(index);
+    if (!layer.error.isEmpty()) {
+        emit layerConvertFailed(tr("该图层解析失败过，无法转换：%1").arg(layer.path));
+        return;
+    }
+    const QString outputPath = saveUrl.isLocalFile() ? saveUrl.toLocalFile() : saveUrl.toString();
+    if (outputPath.isEmpty()) {
+        emit layerConvertFailed(tr("未选择输出文件"));
+        return;
+    }
+
+    m_convertWorker = new CoordConvertWorker;
+    m_convertWorker->setSourceFile(layer.path);
+    // 与导出口径一致：有工作区快照就转画布上看到的那份数据，不回源文件重读
+    if (layer.editedData)
+        m_convertWorker->setSnapshot(layer.editedData);
+    m_convertWorker->setMode(mode == 1 ? CoordConvertWorker::Mode::Mercator
+                                       : CoordConvertWorker::Mode::Datum);
+    m_convertWorker->setDatums(fromDatum, toDatum);
+    m_convertWorker->setOutputFile(outputPath);
+    m_convertMode = mode;
+    m_convertLayerId = layer.id;
+    m_convertOverlay = {};
+
+    setTaskPhase(tr("整层坐标转换"));
+    m_busy = true;
+    emit busyChanged();
+    m_progress = 0;
+    emit progressChanged();
+
+    m_convertThread = new QThread(this);
+    m_convertWorker->moveToThread(m_convertThread);
+    connect(m_convertThread, &QThread::started, m_convertWorker, &CoordConvertWorker::run);
+    connect(m_convertWorker, &CoordConvertWorker::progressChanged,
+            this, &AppController::onLayerConvertProgress);
+    connect(m_convertWorker, &CoordConvertWorker::overlayReady,
+            this, &AppController::onLayerConvertOverlay);
+    connect(m_convertWorker, &CoordConvertWorker::finished,
+            this, &AppController::onLayerConvertFinished);
+    connect(m_convertWorker, &CoordConvertWorker::failed,
+            this, &AppController::onLayerConvertFailed);
+    // 与导出/解析相同的生命周期：worker 在自己的线程里释放
+    connect(m_convertWorker, &CoordConvertWorker::finished, m_convertWorker, &QObject::deleteLater);
+    connect(m_convertWorker, &CoordConvertWorker::failed, m_convertWorker, &QObject::deleteLater);
+    connect(m_convertWorker, &CoordConvertWorker::finished, m_convertThread, &QThread::quit);
+    connect(m_convertWorker, &CoordConvertWorker::failed, m_convertThread, &QThread::quit);
+    m_convertThread->start();
+}
+
+int AppController::detectLayerDatum(const QString &layerId, QString *reason) const
+{
+    const int index = layerIndex(layerId);
+    if (index < 0) {
+        if (reason)
+            *reason = tr("图层已不在工作区");
+        return -1;
+    }
+    const app::FileLayer &layer = m_fileLayers.at(index);
+    if (!layer.error.isEmpty()) {
+        if (reason)
+            *reason = layer.error;
+        return -1;
+    }
+    if (layer.scene && layer.scene->bounds.valid) {
+        const osm::Bounds &bounds = layer.scene->bounds;
+        if ((std::max)(std::abs(bounds.minLon), std::abs(bounds.maxLon)) > 180.0
+            || (std::max)(std::abs(bounds.minLat), std::abs(bounds.maxLat)) > 90.0) {
+            if (reason)
+                *reason = tr("范围超出经纬度（|经度| > 180° 或 |纬度| > 90°），"
+                             "疑似 EPSG:3857 等投影坐标的米制值，不能按基准面转换");
+            return -1;
+        }
+    }
+    if (reason)
+        *reason = tr("按 OSM 规范（lat/lon 恒为 WGS84）自动识别");
+    return int(core::GeoDatum::Wgs84);
+}
+
+void AppController::onLayerConvertProgress(int percent)
+{
+    m_progress = percent;
+    emit progressChanged();
+    emit layerConvertProgress(percent);
+}
+
+void AppController::onLayerConvertOverlay(const app::CoordOverlay &overlay)
+{
+    m_convertOverlay = overlay;
+}
+
+void AppController::onLayerConvertFinished(const QString &path, qint64 nodes, double elapsedMs,
+                                           double minOffsetMeters, double maxOffsetMeters,
+                                           qint64 clamped, qint64 peakMemoryBytes)
+{
+    finishConvertThread();
+    m_busy = false;
+    emit busyChanged();
+    m_progress = 100;
+    emit progressChanged();
+    emit layerConvertFinished(path, nodes, elapsedMs, minOffsetMeters, maxOffsetMeters,
+                              clamped, peakMemoryBytes, m_convertMode);
+
+    // 转换结果同步叠加到画布：CSV 是给下游/Excel 的，画布上这张图层是给人
+    // 立刻核对「转出来的东西长什么样」的。只读派生图层，不写源文件、不参与
+    // 导出与检查；同一源图层 + 同一目标坐标系重复转换时原位替换。
+    if (m_convertOverlay.scene) {
+        app::VectorLayer layer;
+        layer.id = QStringLiteral("converted:%1:%2").arg(m_convertLayerId, m_convertOverlay.crsText);
+        layer.name = m_convertOverlay.name;
+        layer.source = m_convertOverlay.details;
+        layer.crsAuthId = m_convertOverlay.crsText;
+        layer.geometryType = m_convertOverlay.shownWays > 0 ? QStringLiteral("LineString")
+                                                            : QStringLiteral("Point");
+        layer.featureCount = m_convertOverlay.shownPoints + m_convertOverlay.shownWays;
+        layer.visible = true;
+        layer.scene = m_convertOverlay.scene;
+        layer.derived = true;
+        const QString overlayName = layer.name;
+        const qint64 shownPoints = m_convertOverlay.shownPoints;
+        const qint64 shownWays = m_convertOverlay.shownWays;
+        const bool sampled = m_convertOverlay.sampled;
+        m_convertOverlay = {};
+        if (addVectorLayer(layer))
+            emit convertedOverlayAdded(layer.id, overlayName, shownPoints, shownWays, sampled);
+    }
+}
+
+void AppController::onLayerConvertFailed(const QString &message)
+{
+    m_convertOverlay = {};
+    finishConvertThread();
+    m_busy = false;
+    emit busyChanged();
+    emit layerConvertFailed(message);
+}
+
+void AppController::finishConvertThread()
+{
+    if (m_convertThread && m_convertThread->isRunning()) {
+        m_convertThread->quit();
+        m_convertThread->wait();
+    }
+    m_convertWorker = nullptr;
+    if (m_convertThread) {
+        m_convertThread->deleteLater();
+        m_convertThread = nullptr;
+    }
 }
 
 void AppController::finishExportThread()

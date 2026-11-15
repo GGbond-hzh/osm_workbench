@@ -45,6 +45,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     appcontroller.h
     exportworker.cpp
     exportworker.h
+    coordconvertworker.cpp
+    coordconvertworker.h
     tagcountmodel.cpp
     tagcountmodel.h
     parseworker.cpp
@@ -132,6 +134,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/docks/topologyissuemodel.h
     ui/docks/topologydock.cpp
     ui/docks/topologydock.h
+    ui/docks/coordinatedock.cpp
+    ui/docks/coordinatedock.h
     ui/docks/qualitydashboarddock.cpp
     ui/docks/qualitydashboarddock.h
 )

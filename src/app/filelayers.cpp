@@ -305,6 +305,11 @@ bool AppController::removeFileLayer(const QString &id, bool discardChanges)
     if (active) stopEditing();
     osm::io::discardParsedData(m_fileLayers[index].path);
     m_fileLayers.removeAt(index);
+    // 该图层派生的转换结果一并移除：源没了，叠在上面的坐标快照只剩误导
+    const QString prefix = QStringLiteral("converted:%1:").arg(id);
+    for (int i = m_vectorLayers.size(); i-- > 0;)
+        if (m_vectorLayers.at(i).derived && m_vectorLayers.at(i).id.startsWith(prefix))
+            m_vectorLayers.removeAt(i);
     if (active) {
         m_activeLayerId = m_fileLayers.isEmpty() ? QString() : m_fileLayers.last().id;
         restoreActiveLayer();

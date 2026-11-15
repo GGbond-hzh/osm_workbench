@@ -5,7 +5,8 @@
 //       统一管理、解释几何坐标。本类刻意不依赖 PROJ：纯存储/解析/比较，
 //       保持值语义廉价——QGIS 的 QgsCoordinateReferenceSystem 的 authId 级
 //       操作同样不触 PROJ。WKT 导入导出、isGeographic 等需要 PROJ 的能力
-//       由 CoordinateTransform（设计顺序 6）承接。
+//       仍未实现；CoordinateTransform（设计顺序 6）v1 只承接基准面与
+//       Web 墨卡托转换，同样不依赖 PROJ。
 // 解析规则：按第一个 ':' 切分，auth 部分不区分大小写（规范化为大写），
 //       code 部分保留原样（含 ':' 也允许，供特殊 auth 使用）。
 // 线程安全：不可变值类型，天然线程安全。

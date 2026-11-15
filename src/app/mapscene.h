@@ -28,6 +28,10 @@ struct MapFeature {
     bool area = false;
 };
 
+// 标签 → 绘制样式。地图构建与「转换结果叠加层」共用同一套判据，避免转换
+// 出来的图层与原始图层配色不一致。
+MapFeature::Style styleForTags(const QVector<osm::Tag> &tags);
+
 struct MapScene {
     QVector<MapFeature> features;
     QHash<QString, qint64> tagKeyCounts;
