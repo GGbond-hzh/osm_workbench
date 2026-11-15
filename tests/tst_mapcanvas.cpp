@@ -8,6 +8,8 @@
 #include "ui/thememanager.h"
 #include "ui/docks/featureinfodock.h"
 #include <QDir>
+#include <QApplication>
+#include <QContextMenuEvent>
 #include <QDropEvent>
 #include <QFileInfo>
 #include <QImage>
@@ -51,10 +53,12 @@ private slots:
     void parsedFileProducesMapAndSummary();
     void spatialIndexAndDetailLevels();
     void rendererCancelsObsoleteFrames();
+    void layerStyleAppliesToRender();
     void rapidInteractionKeepsLatestView();
     void overviewAcrossGreenwichAndLayerMasks();
     void largeScenePublishesOverviewBeforeDetail();
     void browserFileDropSignalsPath();
+    void contextMenuPicksUnderCursor();
 };
 
 void TstMapCanvas::geographicScaleAndSmallNodes()
@@ -274,6 +278,75 @@ void TstMapCanvas::rendererCancelsObsoleteFrames()
     const auto highDpi = app::renderMapFrame(request);
     QCOMPARE(highDpi.image.size(), QSize(600, 600));
     QCOMPARE(highDpi.image.devicePixelRatio(), 2.0);
+}
+
+void TstMapCanvas::layerStyleAppliesToRender()
+{
+    // 符号系统最终要落在像素上：填写一个建筑面，逐项验证「改颜色、关类别、
+    // 单一符号、整层透明、缩放范围」是否真的改变了绘制结果。
+    auto scene = std::make_shared<app::MapScene>();
+    scene->bounds = {true, 0, 0, 1, 1};
+    app::MapFeature building;
+    building.style = app::MapFeature::Building;
+    building.area = true;
+    building.path.addRect(QRectF(0.2, 0.2, 0.6, 0.6));
+    building.bounds = building.path.boundingRect();
+    scene->features.append(building);
+    QVERIFY(app::prepareMapScene(*scene));
+
+    app::MapSceneLayer layer;
+    layer.id = QStringLiteral("styled");
+    layer.scene = scene;
+    layer.elements = 7;
+
+    app::MapRenderRequest request;
+    request.fileLayers = { layer };
+    request.size = QSize(200, 200);
+    request.transform = QTransform(200, 0, 0, -200, 0, 200);
+    const QPoint probe(100, 100);
+
+    // 没有样式：沿用改版前的建筑填充色
+    QCOMPARE(app::renderMapFrame(request).image.pixelColor(probe), QColor("#d9c5b6"));
+
+    app::LayerStyle style = app::defaultLayerStyle(false);
+    style.customized = true;
+    const int buildingIndex = int(app::MapFeature::Building);
+    style.categories[size_t(buildingIndex)].fill = QColor("#ff0000");
+    layer.style = app::makeStylePtr(style);
+    request.fileLayers = { layer };
+    QCOMPARE(app::renderMapFrame(request).image.pixelColor(probe), QColor("#ff0000"));
+
+    // 关掉该类别 → 这块几何不再出现
+    style.categories[size_t(buildingIndex)].visible = false;
+    layer.style = app::makeStylePtr(style);
+    request.fileLayers = { layer };
+    QCOMPARE(app::renderMapFrame(request).image.pixelColor(probe).alpha(), 0);
+
+    // 单一符号：所有类别统一用 single（此处绿色填充）
+    style.categories[size_t(buildingIndex)].visible = true;
+    style.mode = app::SymbolMode::Single;
+    style.single.filled = true;
+    style.single.fill = QColor("#00ff00");
+    style.single.stroke = QColor("#00ff00");
+    layer.style = app::makeStylePtr(style);
+    request.fileLayers = { layer };
+    QCOMPARE(app::renderMapFrame(request).image.pixelColor(probe), QColor("#00ff00"));
+
+    // 整层透明 → 什么都不画
+    style.opacity = 0.0;
+    layer.style = app::makeStylePtr(style);
+    request.fileLayers = { layer };
+    QCOMPARE(app::renderMapFrame(request).image.pixelColor(probe).alpha(), 0);
+
+    // 缩放范围之外 → 隐藏；范围内 → 恢复
+    style.opacity = 1.0;
+    style.minZoom = 5.0;
+    layer.style = app::makeStylePtr(style);
+    request.fileLayers = { layer };
+    request.zoom = 1.0;
+    QCOMPARE(app::renderMapFrame(request).image.pixelColor(probe).alpha(), 0);
+    request.zoom = 8.0;
+    QCOMPARE(app::renderMapFrame(request).image.pixelColor(probe), QColor("#00ff00"));
 }
 
 void TstMapCanvas::overviewAcrossGreenwichAndLayerMasks()
@@ -595,6 +668,50 @@ void TstMapCanvas::browserFileDropSignalsPath()
     const QStringList droppedPaths = filesDropped.first().at(0).toStringList();
     QCOMPARE(droppedPaths.size(), 1);
     QCOMPARE(QDir::cleanPath(droppedPaths.first()), expected);
+}
+
+void TstMapCanvas::contextMenuPicksUnderCursor()
+{
+    // 右键菜单契约：编辑会话内先把鼠标下的要素选中，再发请求；落点坐标要能
+    // 反算回经纬度（右键「粘贴到此处」用它）。非编辑状态下只弹菜单、不改选择。
+    osm::OsmData data;
+    data.addNode({1, 0, -.6, {}});
+    data.addNode({2, 0, .6, {}});
+    data.addNode({3, 0, 0, {}});
+    data.addWay({10, {1, 2}, {{"highway", "primary"}}});
+    const auto scene = app::buildMapScene(data);
+    app::MapCanvasWidget canvas;
+    canvas.resize(800, 600);
+    canvas.setMapLayers({{"test.osm", scene, 7}});
+    canvas.setBounds({true, -1, -1, 1, 1});
+    canvas.setEditingEnabled(true);
+    QSignalSpy requested(&canvas, &app::MapCanvasWidget::contextMenuRequested);
+
+    double lon = 0, lat = 0;
+    QVERIFY(!canvas.rightClickGeo(&lon, &lat));
+    const QPoint center(400, 300);
+    QContextMenuEvent event(QContextMenuEvent::Mouse, center, canvas.mapToGlobal(center));
+    QApplication::sendEvent(&canvas, &event);
+    QCOMPARE(requested.size(), 1);
+    QCOMPARE(canvas.selectedElement().layer, 0);
+    QCOMPARE(canvas.selectedElement().id(), qint64(3));
+    QVERIFY(canvas.rightClickGeo(&lon, &lat));
+    QVERIFY(qAbs(lon) < .05);
+    QVERIFY(qAbs(lat) < .05);
+
+    // 点空白处：选择清空，菜单照样请求（缩放类动作仍可用）
+    QContextMenuEvent blank(QContextMenuEvent::Mouse, QPoint(100, 100),
+                            canvas.mapToGlobal(QPoint(100, 100)));
+    QApplication::sendEvent(&canvas, &blank);
+    QCOMPARE(requested.size(), 2);
+    QVERIFY(!canvas.selectedElement().valid());
+
+    // 非编辑状态：不动选择
+    canvas.setEditingEnabled(false);
+    QContextMenuEvent browse(QContextMenuEvent::Mouse, center, canvas.mapToGlobal(center));
+    QApplication::sendEvent(&canvas, &browse);
+    QCOMPARE(requested.size(), 3);
+    QVERIFY(!canvas.selectedElement().valid());
 }
 
 QTEST_MAIN(TstMapCanvas)

@@ -22,9 +22,11 @@
 
 #pragma once
 
+#include <QJsonObject>
 #include <QString>
 #include <QStringList>
 #include <QVector>
+
 #include "algo/qa/qualityscore.h"
 
 namespace osm::project {
@@ -97,6 +99,12 @@ struct Layer
     DatabaseSource database;
     /** File-layer scoring configuration only; scores and evaluation times are not persisted. */
     qa::QualityOptions qualityOptions;
+    /**
+     * 图层的符号系统（app::LayerStyle::toJson() 的原样副本）。
+     * core 层不认识样式的语义，只负责把这棵 JSON 搬进搬出；空对象表示「用内置
+     * 默认样式」，旧版本程序读到未知字段会忽略，不影响其它图层。
+     */
+    QJsonObject style;
 
     bool isDatabase() const { return kind == QLatin1String(kLayerKindDatabase); }
     /** 工程内唯一键：数据库图层用 id，文件图层用 path。 */

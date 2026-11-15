@@ -112,11 +112,29 @@ EditorDock::EditorDock(AppController *ctrl, MapCanvasWidget *canvas, QWidget *pa
     connect(ctrl,&AppController::editApplied,this,[this](int type,qint64 id) {
         m_dirty=false;
         const auto data=m_ctrl->editableData();
-        if (type==0 && data && !data->nodes.contains(id)) {
+        const bool exists = data && (type==0?data->nodes.contains(id):type==1?data->ways.contains(id):data->relations.contains(id));
+        if (!exists) {
             m_hasFeature=false;m_id=0;m_lookup->clear();setTags({});
             m_canvas->clearSelection();refreshState();
-            m_hint->setText(tr("节点 %1 已从工作区删除；引用路线已更新。请导出左侧勾选文件保存修改。").arg(id));
-        } else load(type,id);
+            m_hint->setText(tr("要素 %1 已从工作区删除；引用它的路径已更新。请导出左侧勾选文件保存修改。").arg(id));
+            emit featureLoaded();
+            show();raise();return;
+        }
+        load(type,id);
+        show();raise();
+    });
+    connect(ctrl,&AppController::editReverted,this,[this](const QString &label,bool undone) {
+        // 撤销/重做换掉的是整份数据，表单里缓存的旧值已经不可信：能重新读到就
+        // 重新加载，读不到（这一步把它删了）就清空表单，让用户重新选。
+        m_dirty=false;
+        const auto data=m_ctrl->editableData();
+        const bool exists = m_hasFeature && m_id && data &&
+            (m_kind==0?data->nodes.contains(m_id):m_kind==1?data->ways.contains(m_id):data->relations.contains(m_id));
+        if (exists) load(m_kind,m_id);
+        else if (m_hasFeature && m_id) {m_hasFeature=false;m_id=0;m_lookup->clear();setTags({});m_canvas->clearSelection();emit featureLoaded();}
+        refreshState();
+        m_hint->setText(undone?tr("已撤销：%1。表单已按当前工作区数据刷新。").arg(label)
+                               :tr("已重做：%1。表单已按当前工作区数据刷新。").arg(label));
         show();raise();
     });
     connect(canvas,&MapCanvasWidget::selectionChanged,this,[this] {
@@ -128,6 +146,14 @@ EditorDock::EditorDock(AppController *ctrl, MapCanvasWidget *canvas, QWidget *pa
     });
     m_geometryMode->setCurrentIndex(0);m_coordinates->hide();refreshState();
 }
+bool EditorDock::currentFeature(int *type, qint64 *id) const
+{
+    if (!m_ctrl->editing() || !m_hasFeature || m_id <= 0) return false;
+    if (m_formLayer != m_ctrl->activeLayerId()) return false;
+    if (type) *type = m_kind;
+    if (id) *id = m_id;
+    return true;
+}
 bool EditorDock::canLeave()
 {
     if (!m_dirty) return true;
@@ -137,7 +163,7 @@ bool EditorDock::canLeave()
     if (box.clickedButton()!=discard) return false;
     m_dirty=false;return true;
 }
-void EditorDock::finishSession() {m_hasFeature=false;m_dirty=false;refreshState();}
+void EditorDock::finishSession() {m_hasFeature=false;m_dirty=false;refreshState();emit featureLoaded();}
 void EditorDock::refreshState()
 {
     const bool enabled=m_ctrl->editing()&&!m_ctrl->busy();m_form->setEnabled(enabled);m_apply->setEnabled(enabled&&m_hasFeature);
@@ -145,7 +171,9 @@ void EditorDock::refreshState()
     findChild<QPushButton*>(QStringLiteral("DrawNewFeature"))->setEnabled(enabled&&m_hasFeature&&!m_id);
     if (!m_ctrl->editing()) m_hint->setText(tr("点击工具栏“开始编辑”，编辑左侧当前选中的文件图层。"));
     else if (m_ctrl->busy()) m_hint->setText(tr("正在准备或应用编辑，可使用“取消任务”。"));
-    else m_hint->setText(tr("编辑文件：%1\n箭头选择要素，或输入 ID 读取；新增要素可输入数据或在地图绘制。%2")
+    else m_hint->setText(tr("编辑文件：%1\n箭头选择要素，或输入 ID 读取；新增要素可输入数据或在地图绘制。\n"
+                            "快捷键：Ctrl+Z 撤销、Ctrl+Y 重做、Ctrl+C / Ctrl+V 复制粘贴、Delete 删除；"
+                            "在地图上右键也能调出这些操作。%2")
         .arg(m_ctrl->sourceFileName(),m_ctrl->hasUnsavedEdits(m_ctrl->activeLayerId())?tr("已有修改尚未导出。"):QString()));
 }
 void EditorDock::setTags(const QVector<osm::Tag> &tags)
@@ -185,7 +213,7 @@ void EditorDock::load(int type,qint64 id)
         setTags(relation.tags);
     }
     m_geometryMode->setCurrentIndex(0);m_geometryMode->setEnabled(false);m_refs->setVisible(true);m_coordinates->hide();
-    m_loading=false;m_dirty=false;refreshState();
+    m_loading=false;m_dirty=false;refreshState();emit featureLoaded();
 }
 void EditorDock::newFeature(int type,bool area,const QVector<QPointF> &coordinates)
 {
@@ -196,7 +224,7 @@ void EditorDock::newFeature(int type,bool area,const QVector<QPointF> &coordinat
     m_geometryMode->setEnabled(true);m_geometryMode->setCurrentIndex(1);m_refs->hide();m_coordinates->show();
     if(type==0) {m_lon->setValue(coordinates.isEmpty()?0:coordinates.first().x());m_lat->setValue(coordinates.isEmpty()?0:coordinates.first().y());}
     else {QStringList rows;for(const auto &c:coordinates)rows.append(QStringLiteral("%1,%2").arg(c.x(),0,'f',7).arg(c.y(),0,'f',7));m_coordinates->setPlainText(rows.join('\n'));}
-    m_loading=false;m_dirty=!coordinates.isEmpty();refreshState();show();raise();
+    m_loading=false;m_dirty=!coordinates.isEmpty();refreshState();emit featureLoaded();show();raise();
 }
 void EditorDock::setDraftGeometry(int type,bool area,const QVector<QPointF> &coordinates)
 {
@@ -272,7 +300,7 @@ void EditorDock::deleteCurrentNode()
     auto *confirm=box.addButton(tr("删除节点"),QMessageBox::DestructiveRole);
     auto *cancel=box.addButton(tr("取消"),QMessageBox::RejectRole);box.setDefaultButton(cancel);box.exec();
     if (box.clickedButton()!=confirm) return;
-    EditRequest request;request.id=m_id;request.deleteNode=true;
+    EditRequest request;request.type=0;request.id=m_id;request.remove=true;
     m_ctrl->submitEdit(request);
 }
 }

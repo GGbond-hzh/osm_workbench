@@ -1,6 +1,9 @@
 #pragma once
 
 #include "data/osm/osmdata.h"
+#include "labelmodel.h"
+#include "layerstyle.h"
+
 #include <QPainterPath>
 #include <QVector>
 #include <atomic>
@@ -42,16 +45,39 @@ struct MapScene {
     QVector<int> overviewFeatures;
     std::array<double, 2> overviewTolerances{};
 
+    // 标注候选：prepareMapScene 阶段一次性抽好（见 labelmodel.h）。
+    // 候选按 source 下标引用上面的 features / points，不复制几何。
+    QVector<LabelCandidate> labels;
+    QVector<QVector<int>> labelCells;
+    QVector<int> labelLarge;
+
     QVector<int> queryFeatures(const QRectF &viewport) const;
     QVector<int> queryPoints(const QRectF &viewport) const;
+    QVector<int> queryLabels(const QRectF &viewport) const;
+
+    // 世界坐标矩形落在哪些网格单元里。featureCells / labelCells 共用同一口径，
+    // 抽成静态函数避免两处各写一份索引规则后逐渐不一致。
+    static QRect cellsFor(const osm::Bounds &bounds, const QRectF &rect);
 };
 
 struct MapSceneLayer {
     QString id;
     std::shared_ptr<const MapScene> scene;
     int elements = 7;
+    /**
+     * 该图层的符号系统。为空表示「内置默认样式」——由渲染线程按当前主题解析，
+     * 因此主题切换不需要重建图层列表。指向不可变对象，可跨线程共享。
+     */
+    LayerStylePtr style;
+    bool sameStyle(const MapSceneLayer &other) const
+    {
+        if (!style || !other.style)
+            return style == other.style;
+        return *style == *other.style;
+    }
     bool operator==(const MapSceneLayer &other) const
-    { return id == other.id && scene == other.scene && elements == other.elements; }
+    { return id == other.id && scene == other.scene && elements == other.elements
+          && sameStyle(other); }
 };
 
 // A selection shares immutable geometry, without retaining a second full OSM model.

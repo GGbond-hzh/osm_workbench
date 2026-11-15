@@ -32,6 +32,8 @@ protected:
 
 signals:
     void removeLayerRequested(const QString &id);
+    /** 右键「属性…」：由主窗口打开图层属性对话框（符号系统在这里改）。 */
+    void layerPropertiesRequested(const QString &id);
     // layer 取值同 app::MapCanvasWidget::Layer（0=节点 1=路径 2=关系）
     void addFilesRequested();
     void fitLayerRequested(const QString &id);

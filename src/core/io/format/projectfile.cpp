@@ -238,6 +238,7 @@ LoadResult read(const QString &filePath)
                     normalized(entry.value(QStringLiteral("absolutePath")).toString());
                 layer.visible = optionalBool(entry, QStringLiteral("visible"), true);
                 layer.database = readDatabaseSource(entry.value(QStringLiteral("database")).toObject());
+                layer.style = entry.value(QStringLiteral("style")).toObject();
 
                 // 半截条目（手改坏了、或别的程序写的）宁可跳过并说明，也不要
                 // 留下一个「打开就报错」的图层
@@ -294,6 +295,14 @@ LoadResult read(const QString &filePath)
             layer.nodes = optionalBool(elements, QStringLiteral("nodes"), true);
             layer.ways = optionalBool(elements, QStringLiteral("ways"), true);
             layer.relations = optionalBool(elements, QStringLiteral("relations"), true);
+            // 样式是「可选的显示配置」：解析失败不该拦住工程打开，交给 app 层
+            // 按内置默认样式兜底，因此这里只做类型检查
+            const QJsonValue styleValue = entry.value(QStringLiteral("style"));
+            if (styleValue.isObject())
+                layer.style = styleValue.toObject();
+            else if (!styleValue.isUndefined() && !styleValue.isNull())
+                result.warnings.append(QStringLiteral("第 %1 个图层的样式字段格式无效，已使用默认样式。")
+                                           .arg(i + 1));
             if (!readQualityOptions(entry.value(QStringLiteral("qualityScoring")), &layer.qualityOptions, filePath))
                 result.warnings.append(QStringLiteral("第 %1 个图层的评分参数无效或版本不支持，已恢复通用默认方案。")
                     .arg(i + 1));
@@ -348,6 +357,8 @@ bool write(const QString &filePath, const Project &project, QString *error)
             if (!layer.absolutePath.isEmpty())
                 entry.insert(QStringLiteral("absolutePath"), layer.absolutePath);
             entry.insert(QStringLiteral("visible"), layer.visible);
+            if (!layer.style.isEmpty())
+                entry.insert(QStringLiteral("style"), layer.style);
 
             QJsonObject source;
             source.insert(QStringLiteral("provider"), db.provider);
@@ -381,6 +392,8 @@ bool write(const QString &filePath, const Project &project, QString *error)
             entry.insert(QStringLiteral("absolutePath"), layer.absolutePath);
         entry.insert(QStringLiteral("visible"), layer.visible);
         entry.insert(QStringLiteral("elements"), elements);
+        if (!layer.style.isEmpty())
+            entry.insert(QStringLiteral("style"), layer.style);
         // Validate before opening QSaveFile so invalid options preserve an existing project.
         const auto qualityError = qa::validateQualityOptions(layer.qualityOptions);
         if (!qualityError.isEmpty()) return fail(QStringLiteral("图层 %1 的评分参数无效：%2")

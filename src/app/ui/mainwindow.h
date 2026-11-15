@@ -128,6 +128,9 @@ private:
     bool actSaveProjectAs();
     void actRegisterProjectAssociation();
     bool saveProjectTo(const QString &projectPath);
+    // ---- 图层属性（符号系统）----
+    // 组装对话框需要的信息 → 显示属性对话框 → 用户确认后把样式交给控制器。
+    void openLayerProperties(const QString &id);
     // 工程有未保存改动时问「保存/不保存/取消」；返回 false 表示用户取消了当前操作
     bool maybeSaveProject();
     void markProjectDirty();
@@ -144,6 +147,7 @@ private:
         QString id;            ///< VectorLayer 的 id（DatabaseTable::layerId）
         QString name;          ///< schema.table，仅用于状态提示
         bool visible = true;
+        QJsonObject styleJson; ///< 工程里保存的样式（可能为空 = 默认样式）
     };
 
     /**
@@ -169,6 +173,15 @@ private:
     void actParse();
     void actCancel();
     void actExport(const QString &format); // "osmx" | "json" | "auto"
+    // ---- 地图编辑（菜单 / 快捷键 / 画布右键菜单共用的处理器）----
+    void actCopyFeature();
+    void actCutFeature();
+    void actPasteFeature();
+    void actDeleteFeature();
+    // 删除前确认：文案按要素类型说明实际影响；返回 false 表示用户取消
+    bool confirmDeleteFeature(int type, qint64 id);
+    // 画布右键菜单：编辑动作 + 缩放动作，QAction 直接取自菜单栏那一批
+    void showMapContextMenu(const QPoint &globalPos);
     void actToggleTheme();
     void actZoomIn();
     void actZoomOut();
@@ -242,6 +255,11 @@ private:
     QMenu *m_recentMenu = nullptr;
     QStringList m_recentFiles;
     static constexpr int kMaxRecentFiles = 8;
+    // 右键菜单打开期间的粘贴落点：菜单里的「粘贴」落在右键处，而不是菜单
+    // 弹出后鼠标所在的面板位置；菜单关闭即失效。
+    bool m_contextPasteAnchor = false;
+    double m_contextPasteLon = 0.0;
+    double m_contextPasteLat = 0.0;
 
     // ---- 工程文件状态 ----
     // m_projectPath 为空 = 还没把当前工作区存成工程（此时不提示「工程未保存」，

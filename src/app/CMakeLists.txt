@@ -21,10 +21,18 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     mapoverview.cpp
     mapscene.h
 
+    # ---- 标注引擎（候选抽取 + 屏幕空间放置） ----
+    labelmodel.cpp
+    labelmodel.h
+    labelplacer.cpp
+    labelplacer.h
+
     # ---- 非界面部分 ----
     editing.cpp
     editmodel.cpp
     editmodel.h
+    layerstyle.cpp
+    layerstyle.h
     appcontroller.cpp
     databasetable.cpp
     databasetable.h
@@ -82,6 +90,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/dialogs/sqlconsoledialog.h
     ui/dialogs/newtabledialog.cpp
     ui/dialogs/newtabledialog.h
+    ui/dialogs/layerpropertiesdialog.cpp
+    ui/dialogs/layerpropertiesdialog.h
 
     # ---- 自绘控件 ----
     ui/widgets/mapcanvaswidget.cpp

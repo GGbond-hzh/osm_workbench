@@ -22,6 +22,9 @@ struct FileLayer {
     std::shared_ptr<const osm::OsmData> editedData;
     bool modified = false; // working data differs from original source
     bool unsaved = false; // changes since the last successful export
+    // 图层的符号系统（见 layerstyle.h）。空表示内置默认样式；不可变对象，
+    // 渲染线程与界面线程共享同一份。
+    LayerStylePtr style;
     std::shared_ptr<osm::qa::TopologyReport> topology;
     QString topologyText;
     std::shared_ptr<osm::qa::AttributeReport> attributes;

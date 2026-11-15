@@ -12,6 +12,10 @@
 # 调用：顶层启用 enable_testing() 后引入；运行 `ctest --test-dir build`。
 # ============================================================================
 
+# 样式模型（app::LayerStyle）：mapscene/maprenderer 都引用它，凡是直接编译
+# 这两个文件的测试目标都得带上同一份实现，否则链接期才会报缺符号。
+set(OSM_APP_LAYERSTYLE ${CMAKE_SOURCE_DIR}/src/app/layerstyle.cpp)
+
 foreach(test_name tst_qualityscore tst_pbfparser tst_model tst_xmlparser tst_io tst_stats tst_topology tst_cleaner tst_attributeclean tst_featureid tst_fields tst_feature tst_crs tst_datasourceuri tst_memoryprovider tst_providerregistry tst_postgresprovider tst_projectfile)
     qt_add_executable(${test_name} ${test_name}.cpp)
     target_link_libraries(${test_name} PRIVATE osm_core Qt6::Test)
@@ -58,6 +62,30 @@ target_include_directories(tst_exportworker PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
 target_link_libraries(tst_exportworker PRIVATE osm_core Qt6::Test)
 target_compile_definitions(tst_exportworker PRIVATE
     SAMPLE_OSM_PATH="${CMAKE_SOURCE_DIR}/data/sample/sample.osm")
+
+# 编辑模型：撤销补丁、粘贴请求与三类删除都是纯函数，直接编译 app 侧实现，
+# 不需要控制器或界面（右键菜单背后就是这几个函数）。
+qt_add_executable(tst_editmodel
+    tst_editmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/editmodel.cpp
+)
+target_include_directories(tst_editmodel PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_editmodel PRIVATE osm_core Qt6::Test)
+add_test(NAME tst_editmodel COMMAND tst_editmodel)
+
+# 标注引擎：直接编译 app 侧实现。字体度量需要 QGuiApplication，测试 main 里
+# 设 QT_QPA_PLATFORM=offscreen，因此不需要真实显示环境。
+qt_add_executable(tst_labelengine
+    tst_labelengine.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelplacer.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${OSM_APP_LAYERSTYLE}
+    ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
+)
+target_include_directories(tst_labelengine PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_labelengine PRIVATE osm_core Qt6::Test Qt6::Gui)
+add_test(NAME tst_labelengine COMMAND tst_labelengine)
 add_test(NAME tst_exportworker COMMAND tst_exportworker)
 
 qt_add_executable(tst_mapcanvas
@@ -65,9 +93,12 @@ qt_add_executable(tst_mapcanvas
     tst_mapcanvas.cpp
     ${CMAKE_SOURCE_DIR}/src/app/parseworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${OSM_APP_LAYERSTYLE}
     ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
     ${CMAKE_SOURCE_DIR}/src/app/maprenderer.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapoverview.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelplacer.cpp
     ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/widgets/mapcanvaswidget.cpp
     ${CMAKE_SOURCE_DIR}/src/app/browser/browserdrag.cpp
@@ -101,9 +132,12 @@ qt_add_executable(tst_layers
     ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
     ${CMAKE_SOURCE_DIR}/src/app/vectorlayers.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${OSM_APP_LAYERSTYLE}
     ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
     ${CMAKE_SOURCE_DIR}/src/app/maprenderer.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapoverview.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelplacer.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/widgets/mapcanvaswidget.cpp
     ${CMAKE_SOURCE_DIR}/src/app/browser/browserdrag.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/docks/layersdock.cpp
@@ -117,6 +151,23 @@ if(WIN32)
     target_link_libraries(tst_layers PRIVATE psapi dwmapi)
 endif()
 add_test(NAME tst_layers COMMAND tst_layers -platform offscreen)
+
+# 图层样式：核心是样式模型与工程持久化（不需要界面），最后一条用例离屏构建
+# 属性对话框并截图，因此一并编译主题与对话框实现。
+qt_add_executable(tst_layerstyle
+    tst_layerstyle.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/layerstyle.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/dialogs/layerpropertiesdialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/theme.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/thememanager.cpp
+)
+target_include_directories(tst_layerstyle PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_layerstyle PRIVATE osm_core Qt6::Test Qt6::Widgets)
+if(WIN32)
+    # thememanager 会用 DwmSetWindowAttribute 给标题栏着深色，测试同样要链接
+    target_link_libraries(tst_layerstyle PRIVATE dwmapi)
+endif()
+add_test(NAME tst_layerstyle COMMAND tst_layerstyle -platform offscreen)
 
 # Exercise project restoration and real window actions with the same GUI sources.
 # Omit main.cpp and generated resource/translation sources; tests own QApplication.
@@ -170,7 +221,9 @@ qt_add_executable(tst_browser
     ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
     ${CMAKE_SOURCE_DIR}/src/app/vectorlayers.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${OSM_APP_LAYERSTYLE}
     ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/docks/browserdock.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/dialogs/postgresconnectiondialog.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/dialogs/sqlconsoledialog.cpp
@@ -217,7 +270,9 @@ if(OSM_WB_WITH_SQLITE)
         ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
         ${CMAKE_SOURCE_DIR}/src/app/vectorlayers.cpp
         ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
-        ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp)
+        ${OSM_APP_LAYERSTYLE}
+        ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
+        ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp)
     target_include_directories(tst_browserworker PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
     target_link_libraries(tst_browserworker PRIVATE osm_core Qt6::Test Qt6::Gui SQLite3::SQLite3)
     add_test(NAME tst_browserworker COMMAND tst_browserworker)
@@ -233,7 +288,9 @@ if(OSM_WB_WITH_SQLITE)
         ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
         ${CMAKE_SOURCE_DIR}/src/app/vectorlayers.cpp
         ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
-        ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp)
+        ${OSM_APP_LAYERSTYLE}
+        ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
+        ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp)
     target_include_directories(tst_vectorlayers PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
     target_link_libraries(tst_vectorlayers PRIVATE osm_core Qt6::Test Qt6::Gui SQLite3::SQLite3)
     add_test(NAME tst_vectorlayers COMMAND tst_vectorlayers)
@@ -276,3 +333,17 @@ if(WIN32)
     set_tests_properties(${_osm_all_tests} PROPERTIES
         ENVIRONMENT "PATH=${_osm_path_escaped}")
 endif()
+
+# 临时开发工具：把地图渲染成 PNG，目视检查标注效果。
+qt_add_executable(label_preview
+    labelpreview.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelplacer.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${OSM_APP_LAYERSTYLE}
+    ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/maprenderer.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapoverview.cpp
+)
+target_include_directories(label_preview PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(label_preview PRIVATE osm_core Qt6::Gui)

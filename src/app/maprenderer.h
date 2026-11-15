@@ -1,5 +1,6 @@
 #pragma once
 
+#include "labelplacer.h"
 #include "mapscene.h"
 #include <QImage>
 #include <QObject>
@@ -19,6 +20,7 @@ struct MapRenderRequest {
     double zoom = 1;
     int layers = 7;
     bool dark = false;
+    LabelPlacementOptions labelOptions;
 };
 
 struct MapRenderFrame {
@@ -27,6 +29,11 @@ struct MapRenderFrame {
     quint64 revision = 0;
     qsizetype featureCandidates = 0;
     qsizetype pointCandidates = 0;
+    qsizetype labelCandidates = 0;
+    // 本帧标注实际采用的字号倍率（随缩放级别与要素密度自适应）。
+    double labelScale = 1.0;
+    // 本帧落位的标注（屏幕坐标）。主线程用它做点击拾取，避免重算一遍布局。
+    QVector<PlacedLabel> placed;
     qint64 elapsedNanoseconds = 0;
     bool complete = true;
 };

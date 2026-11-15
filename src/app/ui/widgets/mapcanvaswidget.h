@@ -97,6 +97,12 @@ public:
     bool isLayerVisible(int layer) const;
 
     double zoom() const { return m_zoom; }
+    // 鼠标所在经纬度（已换算到地理坐标）。鼠标不在画布上或没有范围时返回
+    // false——右键「粘贴到此处」靠它决定落点。
+    bool cursorGeo(double *lon, double *lat) const;
+    // 最近一次右键菜单点击处的经纬度；菜单里「粘贴」用它当落点。菜单关闭后
+    // 该值失效，不会影响之后用 Ctrl+V 的粘贴位置。
+    bool rightClickGeo(double *lon, double *lat) const;
     const QVector<MapSelection> &selectionCandidates() const { return m_candidates; }
     MapSelection selectedElement() const { return m_selected; }
     void selectCandidate(int index);
@@ -120,6 +126,9 @@ signals:
     void mapFrameReady();
     void selectionChanged();
     void drawingFinished(int type, bool area, const QVector<QPointF> &coordinates);
+    // 右键菜单：画布只负责「在哪儿、点到了什么」，菜单内容与动作归主窗口，
+    // 这样菜单项与菜单栏共用同一批 QAction（快捷键与启用状态天然一致）。
+    void contextMenuRequested(const QPoint &globalPos);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -129,6 +138,7 @@ protected:
     void leaveEvent(QEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
+    void contextMenuEvent(QContextMenuEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;
 
@@ -192,6 +202,10 @@ private:
     QString m_focusLabel;
     Tool m_tool = Tool::Select;
     bool m_editingEnabled = false;
+    bool m_suppressContextMenu = false;
+    bool m_rightClickValid = false;
+    double m_rightClickLon = 0.0;
+    double m_rightClickLat = 0.0;
     QVector<QPointF> m_draft;
     void finishDrawing();
     void paintDraft(QPainter &p);

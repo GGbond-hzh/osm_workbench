@@ -333,6 +333,8 @@ void AppController::onCleanFinished(std::shared_ptr<osm::OsmData> data,
     // 「勾选文件」拿的正是 editedData，所以用户导出即得到清洗后的数据
     layer.editedData = data;
     layer.modified = layer.unsaved = true;
+    // 清洗整份替换了可编辑数据，旧编辑补丁对不上新快照
+    clearEditHistory();
 
     m_cleanReport = std::move(report);
     m_cleanElapsedMs = elapsedMs;
@@ -622,6 +624,8 @@ void AppController::onParseFinished(std::shared_ptr<osm::OsmData> data,
         layer.issueBaseline = {};
         layer.qualityBaseline = {};
     }
+    // 重新解析后 editedData 被清空，撤销历史也随之失效
+    clearEditHistory();
     m_busy = false;
     m_progress = 100;
     emit busyChanged();
