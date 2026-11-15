@@ -115,6 +115,8 @@ struct VectorLayer
      * 写进工程文件——宁可少存，也不要存一条打不开的条目。
      */
     DatabaseTable sourceTable;
+    /** 图层的符号系统；空表示内置默认样式（数据库图层默认按几何类型取默认观感）。 */
+    LayerStylePtr style;
 };
 
 /** 读取整张表并构造场景；不做任何界面交互（失败原因写在 result.error）。 */

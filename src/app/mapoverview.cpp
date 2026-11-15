@@ -29,22 +29,40 @@ MapRenderFrame renderMapOverview(const MapRenderRequest &request)
     QPainter painter(&frame.image);
     const QRectF screen(QPointF(), request.size);
     const auto viewport = request.transform.inverted().mapRect(screen.adjusted(-4, -4, 4, 4));
-    QVector<QLineF> roads, water, other;
-    const auto color = [&](const char *light, const char *dark) { return QColor(request.dark ? dark : light); };
+    // 概览与细节帧用同一套样式，只是丢弃线型/宽度：这一遍的职责是「尽快给出
+    // 形状」，颜色必须与最终画面一致，否则放大时会觉得换了一张地图。
+    std::array<QVector<QLineF>, kStyleCategoryCount> batches;
+    std::array<QColor, kStyleCategoryCount> penColors{};
     auto flush = [&] {
-        painter.setPen(QPen(color("#c4a269", "#d1b273"), 1));
-        painter.drawLines(roads.constData(), int(roads.size()));
-        painter.setPen(QPen(color("#78b8d5", "#4e9bc2"), 1));
-        painter.drawLines(water.constData(), int(water.size()));
-        painter.setPen(QPen(color("#9ba69c", "#7d9184"), 1));
-        painter.drawLines(other.constData(), int(other.size()));
-        roads.clear(); water.clear(); other.clear();
+        for (int i = 0; i < kStyleCategoryCount; ++i) {
+            if (batches[size_t(i)].isEmpty())
+                continue;
+            painter.setPen(QPen(penColors[size_t(i)], 1));
+            painter.drawLines(batches[size_t(i)].constData(), int(batches[size_t(i)].size()));
+            batches[size_t(i)].clear();
+        }
     };
     for (const auto &file : files) {
         if (!file.scene || obsolete())
             continue;
         const auto &scene = *file.scene;
         const int mask = file.elements & request.layers;
+        const LayerStyle style = resolveLayerStyle(file.style ? *file.style : LayerStyle{},
+                                                  request.dark);
+        if (style.opacity <= 0.001)
+            continue;
+        if (style.minZoom > 0.0 && request.zoom < style.minZoom)
+            continue;
+        if (style.maxZoom > 0.0 && request.zoom > style.maxZoom)
+            continue;
+        std::array<bool, kStyleCategoryCount> hidden{};
+        for (int i = 0; i < kStyleCategoryCount; ++i) {
+            const auto &symbol = style.symbol(i);
+            QColor color = symbol.stroke;
+            color.setAlphaF(std::clamp(color.alphaF() * symbol.opacity * style.opacity, 0.0, 1.0));
+            penColors[size_t(i)] = color;
+            hidden[size_t(i)] = !symbol.visible;
+        }
         const auto &indices = scene.overviewFeatures;
         const int count = indices.isEmpty() ? int(scene.features.size()) : int(indices.size());
         // This is a bounded visual preview, never the source for QA or export.
@@ -56,6 +74,9 @@ MapRenderFrame renderMapOverview(const MapRenderRequest &request)
             const auto &feature = scene.features[indices.isEmpty() ? i : indices[i]];
             if (!(mask & (1 << feature.layer)))
                 continue;
+            const int category = std::clamp(int(feature.style), 0, kStyleCategoryCount - 1);
+            if (hidden[size_t(category)])
+                continue;
             const auto &b = feature.bounds;
             if (b.right() < viewport.left() || b.left() > viewport.right()
                 || b.bottom() < viewport.top() || b.top() > viewport.bottom())
@@ -65,8 +86,7 @@ MapRenderFrame renderMapOverview(const MapRenderRequest &request)
             // detail pass; never draw their bounding boxes as invented geometry.
             if (path.elementCount() > 20000)
                 continue;
-            auto &lines = feature.style == MapFeature::Water || feature.style == MapFeature::Waterway
-                ? water : (feature.style == MapFeature::Road || feature.style == MapFeature::MajorRoad ? roads : other);
+            auto &lines = batches[size_t(category)];
             QPointF previous;
             bool connected = false;
             for (int j = 0; j < path.elementCount(); ++j) {
@@ -88,12 +108,19 @@ MapRenderFrame renderMapOverview(const MapRenderRequest &request)
                     lines.append(QLineF(previous, pixel));
                 previous = pixel;
             }
-            if (roads.size() + water.size() + other.size() > 4096)
+            qsizetype total = 0;
+            for (const auto &batch : batches)
+                total += batch.size();
+            if (total > 4096)
                 flush();
         }
         flush();
-        if ((mask & 1) && (scene.points.size() < 2000 || request.zoom >= 8)) {
-            painter.setPen(QPen(color("#487c95", "#78b6cf"), 1));
+        if ((mask & 1) && style.point.visible
+            && (scene.points.size() < 2000 || request.zoom >= 8)) {
+            QColor pointColor = style.point.filled ? style.point.fill : style.point.stroke;
+            pointColor.setAlphaF(std::clamp(pointColor.alphaF() * style.point.opacity * style.opacity,
+                                            0.0, 1.0));
+            painter.setPen(QPen(pointColor, 1));
             const int step = std::max(1, int((scene.points.size() + 7999) / 8000));
             for (int i = 0; i < scene.points.size(); i += step) {
                 if (obsolete())

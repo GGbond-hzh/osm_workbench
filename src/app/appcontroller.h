@@ -84,6 +84,18 @@ public:
     void moveVectorLayer(const QString &id, int offset);
     bool hasVectorLayer(const QString &id) const;
 
+    // ---- 图层样式（符号系统）----
+    // 文件图层与数据库图层共用同一套样式对象：右键「属性…」读它、改它。
+    // 返回的是当前生效值（没有设置过就是内置默认样式）。
+    app::LayerStyle layerStyle(const QString &id) const;
+    /** 应用新样式；样式未变化时返回 false（不触发重绘）。 */
+    bool setLayerStyle(const QString &id, const app::LayerStyle &style);
+    bool hasLayer(const QString &id) const;
+    /** 图层显示名：文件图层用文件名，数据库图层用 schema.table。 */
+    QString layerDisplayName(const QString &id) const;
+    /** 图层要素数（未解析返回 -1）。 */
+    qint64 layerFeatureCount(const QString &id) const;
+
     QString activeLayerId() const { return m_activeLayerId; }
     bool filesLoading() const { return m_batchLoading; }
     bool addFiles(const QStringList &paths);

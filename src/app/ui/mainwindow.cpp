@@ -25,6 +25,7 @@
 #include "io/provider/SqlSession.h"
 #include "vectorlayers.h"
 #include "ui/dialogs/databaseconnectdialog.h"
+#include "ui/dialogs/layerpropertiesdialog.h"
 #include "ui/docks/eventlogdock.h"
 #include "ui/docks/featureinfodock.h"
 #include "ui/docks/editordock.h"
@@ -743,6 +744,8 @@ void MainWindow::buildDocks()
     connect(m_attributeDock, &AttributeDock::editFeatureRequested, m_editorDock, [this](int type,qint64 id) {m_editorDock->openFeature(type,id);});
     connect(m_topologyDock, &TopologyDock::editFeatureRequested, m_editorDock, [this](int type,qint64 id) {m_editorDock->openFeature(type,id);});
     connect(m_layersDock, &LayersDock::addFilesRequested, this, &MainWindow::actOpenFile);
+    connect(m_layersDock, &LayersDock::layerPropertiesRequested, this,
+            &MainWindow::openLayerProperties);
     connect(m_layersDock, &LayersDock::fitLayerRequested, this, [this](const QString &id) {
         for (const auto &file : m_ctrl->fileLayers()) {
             if (file.id == id && file.scene && file.scene->bounds.valid) {
@@ -1300,6 +1303,9 @@ bool MainWindow::openProject(const QString &path)
         m_ctrl->setFileLayerElementVisible(id, 0, item.entry->nodes);
         m_ctrl->setFileLayerElementVisible(id, 1, item.entry->ways);
         m_ctrl->setFileLayerElementVisible(id, 2, item.entry->relations);
+        // 样式与数据无关，解析完成前就能落位；空对象表示「没改过」，保持为空
+        if (!item.entry->style.isEmpty())
+            m_ctrl->setLayerStyle(id, app::LayerStyle::fromJson(item.entry->style));
     }
 
     // 数据库图层排队。先把"注定导入不了"的情况判掉：BrowserDock 遇到这类表会
@@ -1325,6 +1331,7 @@ bool MainWindow::openProject(const QString &path)
                            ? entry->database.table
                            : entry->database.schema + QLatin1Char('.') + entry->database.table;
         pending.visible = entry->visible;
+        pending.styleJson = entry->style;
         if (queuedIds.contains(pending.id))
             continue;
         queuedIds.insert(pending.id);
@@ -1643,6 +1650,85 @@ bool MainWindow::actSaveProjectAs()
     return saveProjectTo(path);
 }
 
+// 图层属性：把「这个图层是什么、怎么画」摊开给用户。对话框只负责编辑样式，
+// 落库（AppController::setLayerStyle）与工程标记未保存都在这里完成。
+void MainWindow::openLayerProperties(const QString &id)
+{
+    if (!m_ctrl->hasLayer(id))
+        return;
+    app::LayerPropertiesInput input;
+    input.id = id;
+    input.name = m_ctrl->layerDisplayName(id);
+    input.featureCount = m_ctrl->layerFeatureCount(id);
+    input.style = m_ctrl->layerStyle(id);
+    input.crsAuthId = QStringLiteral("EPSG:4326");
+
+    for (const auto &layer : m_ctrl->fileLayers()) {
+        if (layer.id != id)
+            continue;
+        input.kindText = tr("OSM 文件");
+        input.sourceText = layer.path;
+        input.elements = layer.elements;
+        input.scene = layer.scene;
+        input.geometryType = tr("点 / 线 / 面（按 OSM 标签分类绘制）");
+        if (layer.scene) {
+            input.bounds = layer.scene->bounds;
+            // 字段页：OSM 的「字段」就是标签键，按出现次数排序比按字母排更有用
+            QList<QPair<qint64, QString>> keys;
+            keys.reserve(layer.scene->tagKeyCounts.size());
+            for (auto it = layer.scene->tagKeyCounts.cbegin();
+                 it != layer.scene->tagKeyCounts.cend(); ++it)
+                keys.append({ it.value(), it.key() });
+            std::sort(keys.begin(), keys.end(), [](const auto &a, const auto &b) {
+                return a.first != b.first ? a.first > b.first : a.second < b.second;
+            });
+            const int shown = qMin<int>(80, int(keys.size()));
+            for (int i = 0; i < shown; ++i) {
+                input.fieldNames << keys.at(i).second;
+                input.fieldDetails << tr("标签键，出现 %1 次")
+                                          .arg(QLocale().toString(keys.at(i).first));
+            }
+        }
+        break;
+    }
+    if (input.kindText.isEmpty()) {
+        for (const auto &layer : m_ctrl->vectorLayers()) {
+            if (layer.id != id)
+                continue;
+            input.kindText = tr("数据库表");
+            input.sourceText = layer.source;
+            input.databaseText = layer.source;
+            input.geometryType = layer.geometryType;
+            if (!layer.crsAuthId.isEmpty())
+                input.crsAuthId = layer.crsAuthId;
+            input.scene = layer.scene;
+            if (layer.scene)
+                input.bounds = layer.scene->bounds;
+            const QString geometry = layer.sourceTable.geometryColumn.isEmpty()
+                                         ? QStringLiteral("geom") : layer.sourceTable.geometryColumn;
+            input.fieldNames << geometry;
+            input.fieldDetails << tr("几何列（只读快照；重新导入即可刷新）");
+            if (!layer.sourceTable.keyColumn.isEmpty()) {
+                input.fieldNames << layer.sourceTable.keyColumn;
+                input.fieldDetails << tr("主键列");
+            }
+            break;
+        }
+    }
+
+    app::LayerPropertiesDialog dialog(input, ThemeManager::instance().mode() == ThemeMode::Dark,
+                                      this);
+    connect(&dialog, &app::LayerPropertiesDialog::styleApplied, this,
+            [this, id](const app::LayerStyle &style) {
+                if (!m_ctrl->setLayerStyle(id, style))
+                    return;
+                addEvent(tr("图层「%1」的符号系统已更新").arg(m_ctrl->layerDisplayName(id)),
+                         EventKind::Success);
+                setStatusText(tr("图层样式已应用"), QStringLiteral("green"));
+            });
+    dialog.exec();
+}
+
 bool MainWindow::saveProjectTo(const QString &projectPath)
 {
     if (m_ctrl->busy()) {
@@ -1657,6 +1743,9 @@ bool MainWindow::saveProjectTo(const QString &projectPath)
             projectPath, layer.path, layer.visible,
             (layer.elements & 1) != 0, (layer.elements & 2) != 0, (layer.elements & 4) != 0);
         entry.qualityOptions = layer.qualityOptions;
+        // 样式是显示配置，工程文件里只存这一份；没改过的图层不写，保持工程可读
+        if (layer.style)
+            entry.style = layer.style->toJson();
         // activeLayer 存的是写入后的 path 文本（可能是相对路径），读回时按同一
         // 字段比对，工程文件被整体搬走也不会错位
         if (layer.id == m_ctrl->activeLayerId())
@@ -1684,8 +1773,11 @@ bool MainWindow::saveProjectTo(const QString &projectPath)
         source.keyColumn = layer.sourceTable.keyColumn;
         source.crsAuthId = layer.sourceTable.crsAuthId.isEmpty() ? layer.crsAuthId
                                                                  : layer.sourceTable.crsAuthId;
-        project.layers.append(osm::project::makeDatabaseLayer(
-            projectPath, source, layer.id, layer.sourceTable.path, layer.visible));
+        osm::project::Layer entry = osm::project::makeDatabaseLayer(
+            projectPath, source, layer.id, layer.sourceTable.path, layer.visible);
+        if (layer.style)
+            entry.style = layer.style->toJson();
+        project.layers.append(entry);
         ++dbWritten;
     }
 
@@ -2654,6 +2746,8 @@ void MainWindow::onVectorLayerReady(const VectorLayerResult &result)
             layer.visible = pending.visible;
             layer.scene = result.scene;
             layer.sourceTable = result.table;
+            if (!pending.styleJson.isEmpty())
+                layer.style = app::makeStylePtr(app::LayerStyle::fromJson(pending.styleJson));
             if (m_ctrl->addVectorLayer(layer)) {
                 m_ctrl->setVectorLayerVisible(layer.id, pending.visible);
                 addEvent(tr("已恢复数据库图层：%1（%2 个要素）")

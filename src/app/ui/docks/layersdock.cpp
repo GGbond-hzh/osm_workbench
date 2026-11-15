@@ -123,6 +123,8 @@ LayersDock::LayersDock(AppController *ctrl, QWidget *parent)
         const auto id = itemId(item);
         m_tree->setCurrentItem(item);
         QMenu menu(this);
+        auto *properties = menu.addAction(tr("属性…"));
+        menu.addSeparator();
         auto *fit = menu.addAction(tr("缩放到此图层"));
         auto *up = menu.addAction(tr("上移图层"));
         auto *down = menu.addAction(tr("下移图层"));
@@ -133,6 +135,7 @@ LayersDock::LayersDock(AppController *ctrl, QWidget *parent)
         down->setEnabled(!m_ctrl->busy());
         remove->setEnabled(!m_ctrl->busy());
         const auto *selected = menu.exec(m_tree->viewport()->mapToGlobal(position));
+        if (selected == properties) emit layerPropertiesRequested(id);
         if (selected == fit) emit fitLayerRequested(id);
         if (selected == up) {
             if (vector) m_ctrl->moveVectorLayer(id, 1);

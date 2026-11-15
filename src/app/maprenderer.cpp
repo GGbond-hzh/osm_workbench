@@ -53,30 +53,6 @@ MapRenderFrame renderMapFrame(const MapRenderRequest &request, MapProgress progr
     const double sx = std::abs(request.transform.m11());
     const double sy = std::abs(request.transform.m22());
     const bool dark = request.dark;
-    // Reuse style objects for all features instead of parsing hex colors and
-    // allocating pens for every path in every frame.
-    const QColor strokes[] = {
-        dark ? QColor("#294339").darker(110) : QColor("#d8e8cb").darker(110),
-        dark ? QColor("#244d68").darker(110) : QColor("#aad3e5").darker(110),
-        dark ? QColor("#8b7867") : QColor("#b6a393"),
-        dark ? QColor("#7d8995") : QColor("#a4a6a7"),
-        dark ? QColor("#4e9bc2") : QColor("#78b8d5"),
-        dark ? QColor("#b5a9b8") : QColor("#777777"),
-        dark ? QColor("#bdc4cb") : QColor("#ffffff"),
-        dark ? QColor("#e6b965") : QColor("#f4bd6b")
-    };
-    const QColor fills[] = {
-        dark ? QColor("#294339") : QColor("#d8e8cb"),
-        dark ? QColor("#244d68") : QColor("#aad3e5"),
-        dark ? QColor("#625449") : QColor("#d9c5b6"),
-        dark ? QColor("#303c38") : QColor("#e8e9df")
-    };
-    const double widths[] = {.8, .8, .8, .8, 1.3, .8, 1.6, 2.5};
-    std::array<QPen, 8> pens;
-    for (int i = 0; i < 8; ++i) {
-        pens[i] = QPen(strokes[i], widths[i], Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-        pens[i].setCosmetic(true);
-    }
     QPainter painter(&frame.image);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setClipRect(QRectF(QPointF(), request.size));
@@ -85,6 +61,16 @@ MapRenderFrame renderMapFrame(const MapRenderRequest &request, MapProgress progr
         if (obsolete(request))
             return {};
         if (!file.scene || !(file.elements & request.layers))
+            continue;
+        // 样式按图层解析一次，不随要素重复构造画笔/画刷：这是逐帧路径上最值得
+        // 省的地方。resolveLayerStyle 让未自定义的预设跟随深/浅色主题。
+        const LayerStyle style = resolveLayerStyle(file.style ? *file.style : LayerStyle{},
+                                                   dark);
+        if (style.opacity <= 0.001)
+            continue;
+        if (style.minZoom > 0.0 && request.zoom < style.minZoom)
+            continue;
+        if (style.maxZoom > 0.0 && request.zoom > style.maxZoom)
             continue;
         const auto &scene = *file.scene;
         const int layers = file.elements & request.layers;
@@ -95,14 +81,29 @@ MapRenderFrame renderMapFrame(const MapRenderRequest &request, MapProgress progr
                 break;
             }
         painter.setWorldTransform(request.transform);
+        std::array<QPen, kStyleCategoryCount> pens;
+        std::array<QBrush, kStyleCategoryCount> brushes;
+        std::array<bool, kStyleCategoryCount> hidden{};
+        for (int i = 0; i < kStyleCategoryCount; ++i) {
+            const auto &symbol = style.symbol(i);
+            QColor stroke = symbol.stroke;
+            stroke.setAlphaF(std::clamp(stroke.alphaF() * symbol.opacity * style.opacity, 0.0, 1.0));
+            pens[size_t(i)] = QPen(stroke, symbol.width, symbol.lineStyle, Qt::RoundCap,
+                                   Qt::RoundJoin);
+            pens[size_t(i)].setCosmetic(true);
+            QColor fill = symbol.fill;
+            fill.setAlphaF(std::clamp(fill.alphaF() * symbol.opacity * style.opacity, 0.0, 1.0));
+            brushes[size_t(i)] = symbol.filled ? QBrush(fill) : QBrush(Qt::NoBrush);
+            hidden[size_t(i)] = !symbol.visible;
+        }
         const auto candidates = scene.queryFeatures(visible);
         frame.featureCandidates += candidates.size();
         QPainterPath lineBatch;
         int batchStyle = -1;
         auto flushLines = [&] {
-            if (lineBatch.isEmpty())
+            if (lineBatch.isEmpty() || batchStyle < 0)
                 return;
-            painter.setPen(pens[batchStyle]);
+            painter.setPen(pens[size_t(batchStyle)]);
             painter.setBrush(Qt::NoBrush);
             painter.drawPath(lineBatch);
             lineBatch = QPainterPath();
@@ -130,12 +131,14 @@ MapRenderFrame renderMapFrame(const MapRenderRequest &request, MapProgress progr
                 && pixelWidth < .7 && pixelHeight < .7)
                 continue;
             const int style = int(feature.style);
+            if (hidden[size_t(style)])
+                continue;
             const auto &path = level >= 0 && !feature.overviewPaths[level].isEmpty()
                 ? feature.overviewPaths[level] : feature.path;
             if (feature.area) {
                 flushLines();
-                painter.setPen(pens[style]);
-                painter.setBrush(QBrush(fills[std::min(style, 3)]));
+                painter.setPen(pens[size_t(style)]);
+                painter.setBrush(brushes[size_t(style)]);
                 painter.drawPath(path);
             } else {
                 // Separate subpaths preserve gaps/missing references. Limit each
@@ -150,12 +153,17 @@ MapRenderFrame renderMapFrame(const MapRenderRequest &request, MapProgress progr
             return {};
         flushLines();
         painter.resetTransform();
-        if ((layers & 1) && (scene.densePoints || scene.points.size() < 2000 || request.zoom >= 8)) {
+        if ((layers & 1) && style.point.visible
+            && (scene.densePoints || scene.points.size() < 2000 || request.zoom >= 8)) {
             const auto candidates = scene.queryPoints(visible);
             frame.pointCandidates += candidates.size();
             QSet<quint64> occupied;
+            QColor pointColor = style.point.filled ? style.point.fill : style.point.stroke;
+            pointColor.setAlphaF(std::clamp(pointColor.alphaF() * style.point.opacity * style.opacity,
+                                            0.0, 1.0));
+            const double pointRadius = std::max(0.5, style.point.pointSize * 0.5);
             painter.setPen(Qt::NoPen);
-            painter.setBrush(dark ? QColor("#78b6cf") : QColor("#487c95"));
+            painter.setBrush(pointColor);
             for (int index : candidates) {
             if ((++visited & 255) == 0)
                 publish();
@@ -173,7 +181,7 @@ MapRenderFrame renderMapFrame(const MapRenderRequest &request, MapProgress progr
                 if (occupied.contains(cell))
                     continue;
                 occupied.insert(cell);
-                painter.drawEllipse(pixel, 1.0, 1.0);
+                painter.drawEllipse(pixel, pointRadius, pointRadius);
             }
         }
     } // file layers, bottom to top

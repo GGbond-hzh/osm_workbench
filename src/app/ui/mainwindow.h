@@ -128,6 +128,9 @@ private:
     bool actSaveProjectAs();
     void actRegisterProjectAssociation();
     bool saveProjectTo(const QString &projectPath);
+    // ---- 图层属性（符号系统）----
+    // 组装对话框需要的信息 → 显示属性对话框 → 用户确认后把样式交给控制器。
+    void openLayerProperties(const QString &id);
     // 工程有未保存改动时问「保存/不保存/取消」；返回 false 表示用户取消了当前操作
     bool maybeSaveProject();
     void markProjectDirty();
@@ -144,6 +147,7 @@ private:
         QString id;            ///< VectorLayer 的 id（DatabaseTable::layerId）
         QString name;          ///< schema.table，仅用于状态提示
         bool visible = true;
+        QJsonObject styleJson; ///< 工程里保存的样式（可能为空 = 默认样式）
     };
 
     /**

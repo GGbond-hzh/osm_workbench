@@ -369,11 +369,11 @@ QVector<app::MapSceneLayer> AppController::visibleMapLayers() const
     QVector<app::MapSceneLayer> layers;
     for (const auto &file : m_fileLayers)
         if (file.visible && file.scene && file.elements != 0)
-            layers.append({file.id, file.scene, file.elements});
+            layers.append({file.id, file.scene, file.elements, file.style});
     // 数据库图层画在文件图层之上：它们是用户刚刚显式导入的对象。
     for (const auto &vector : m_vectorLayers)
         if (vector.visible && vector.scene)
-            layers.append({vector.id, vector.scene, 7});
+            layers.append({vector.id, vector.scene, 7, vector.style});
     return layers;
 }
 
@@ -452,6 +452,77 @@ bool AppController::hasVectorLayer(const QString &id) const
         if (layer.id == id)
             return true;
     return false;
+}
+
+// ---- 图层样式 ----
+
+app::LayerStyle AppController::layerStyle(const QString &id) const
+{
+    const int index = layerIndex(id);
+    if (index >= 0 && m_fileLayers[index].style)
+        return *m_fileLayers[index].style;
+    for (const auto &layer : m_vectorLayers)
+        if (layer.id == id && layer.style)
+            return *layer.style;
+    return app::defaultLayerStyle();
+}
+
+bool AppController::setLayerStyle(const QString &id, const app::LayerStyle &style)
+{
+    const auto assign = [&style](app::LayerStylePtr &target) {
+        if (target && *target == style)
+            return false;
+        target = app::makeStylePtr(style);
+        return true;
+    };
+    bool changed = false;
+    const int index = layerIndex(id);
+    if (index >= 0) {
+        changed = assign(m_fileLayers[index].style);
+    } else {
+        for (auto &layer : m_vectorLayers)
+            if (layer.id == id) {
+                changed = assign(layer.style);
+                break;
+            }
+    }
+    // 图层样式属于工程配置：layersChanged 既让画布重绘，也让工程标记为未保存
+    if (changed)
+        emit layersChanged();
+    return changed;
+}
+
+bool AppController::hasLayer(const QString &id) const
+{
+    return layerIndex(id) >= 0 || hasVectorLayer(id);
+}
+
+QString AppController::layerDisplayName(const QString &id) const
+{
+    const int index = layerIndex(id);
+    if (index >= 0)
+        return QFileInfo(m_fileLayers[index].path).fileName();
+    for (const auto &layer : m_vectorLayers)
+        if (layer.id == id)
+            return layer.name;
+    return {};
+}
+
+qint64 AppController::layerFeatureCount(const QString &id) const
+{
+    const int index = layerIndex(id);
+    if (index >= 0) {
+        const auto &layer = m_fileLayers[index];
+        if (layer.data)
+            return layer.data->summaryNodeCount + layer.data->summaryWayCount
+                 + layer.data->summaryRelationCount;
+        return layer.scene ? qint64(layer.scene->features.size()) + layer.scene->points.size()
+                           : -1;
+    }
+    for (const auto &layer : m_vectorLayers)
+        if (layer.id == id)
+            return layer.featureCount;
+    return -1;
 }
 
 bool AppController::activeLayerVisible() const

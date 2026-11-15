@@ -2,6 +2,7 @@
 
 #include "data/osm/osmdata.h"
 #include "labelmodel.h"
+#include "layerstyle.h"
 
 #include <QPainterPath>
 #include <QVector>
@@ -63,8 +64,20 @@ struct MapSceneLayer {
     QString id;
     std::shared_ptr<const MapScene> scene;
     int elements = 7;
+    /**
+     * 该图层的符号系统。为空表示「内置默认样式」——由渲染线程按当前主题解析，
+     * 因此主题切换不需要重建图层列表。指向不可变对象，可跨线程共享。
+     */
+    LayerStylePtr style;
+    bool sameStyle(const MapSceneLayer &other) const
+    {
+        if (!style || !other.style)
+            return style == other.style;
+        return *style == *other.style;
+    }
     bool operator==(const MapSceneLayer &other) const
-    { return id == other.id && scene == other.scene && elements == other.elements; }
+    { return id == other.id && scene == other.scene && elements == other.elements
+          && sameStyle(other); }
 };
 
 // A selection shares immutable geometry, without retaining a second full OSM model.

@@ -12,6 +12,10 @@
 # 调用：顶层启用 enable_testing() 后引入；运行 `ctest --test-dir build`。
 # ============================================================================
 
+# 样式模型（app::LayerStyle）：mapscene/maprenderer 都引用它，凡是直接编译
+# 这两个文件的测试目标都得带上同一份实现，否则链接期才会报缺符号。
+set(OSM_APP_LAYERSTYLE ${CMAKE_SOURCE_DIR}/src/app/layerstyle.cpp)
+
 foreach(test_name tst_qualityscore tst_pbfparser tst_model tst_xmlparser tst_io tst_stats tst_topology tst_cleaner tst_attributeclean tst_featureid tst_fields tst_feature tst_crs tst_datasourceuri tst_memoryprovider tst_providerregistry tst_postgresprovider tst_projectfile)
     qt_add_executable(${test_name} ${test_name}.cpp)
     target_link_libraries(${test_name} PRIVATE osm_core Qt6::Test)
@@ -76,6 +80,7 @@ qt_add_executable(tst_labelengine
     ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp
     ${CMAKE_SOURCE_DIR}/src/app/labelplacer.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${OSM_APP_LAYERSTYLE}
     ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
 )
 target_include_directories(tst_labelengine PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
@@ -88,6 +93,7 @@ qt_add_executable(tst_mapcanvas
     tst_mapcanvas.cpp
     ${CMAKE_SOURCE_DIR}/src/app/parseworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${OSM_APP_LAYERSTYLE}
     ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
     ${CMAKE_SOURCE_DIR}/src/app/maprenderer.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapoverview.cpp
@@ -126,6 +132,7 @@ qt_add_executable(tst_layers
     ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
     ${CMAKE_SOURCE_DIR}/src/app/vectorlayers.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${OSM_APP_LAYERSTYLE}
     ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
     ${CMAKE_SOURCE_DIR}/src/app/maprenderer.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapoverview.cpp
@@ -144,6 +151,23 @@ if(WIN32)
     target_link_libraries(tst_layers PRIVATE psapi dwmapi)
 endif()
 add_test(NAME tst_layers COMMAND tst_layers -platform offscreen)
+
+# 图层样式：核心是样式模型与工程持久化（不需要界面），最后一条用例离屏构建
+# 属性对话框并截图，因此一并编译主题与对话框实现。
+qt_add_executable(tst_layerstyle
+    tst_layerstyle.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/layerstyle.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/dialogs/layerpropertiesdialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/theme.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/thememanager.cpp
+)
+target_include_directories(tst_layerstyle PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_layerstyle PRIVATE osm_core Qt6::Test Qt6::Widgets)
+if(WIN32)
+    # thememanager 会用 DwmSetWindowAttribute 给标题栏着深色，测试同样要链接
+    target_link_libraries(tst_layerstyle PRIVATE dwmapi)
+endif()
+add_test(NAME tst_layerstyle COMMAND tst_layerstyle -platform offscreen)
 
 # Exercise project restoration and real window actions with the same GUI sources.
 # Omit main.cpp and generated resource/translation sources; tests own QApplication.
@@ -197,6 +221,7 @@ qt_add_executable(tst_browser
     ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
     ${CMAKE_SOURCE_DIR}/src/app/vectorlayers.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${OSM_APP_LAYERSTYLE}
     ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
     ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/docks/browserdock.cpp
@@ -245,6 +270,7 @@ if(OSM_WB_WITH_SQLITE)
         ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
         ${CMAKE_SOURCE_DIR}/src/app/vectorlayers.cpp
         ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+        ${OSM_APP_LAYERSTYLE}
         ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
         ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp)
     target_include_directories(tst_browserworker PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
@@ -262,6 +288,7 @@ if(OSM_WB_WITH_SQLITE)
         ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
         ${CMAKE_SOURCE_DIR}/src/app/vectorlayers.cpp
         ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+        ${OSM_APP_LAYERSTYLE}
         ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
         ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp)
     target_include_directories(tst_vectorlayers PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
@@ -313,6 +340,7 @@ qt_add_executable(label_preview
     ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp
     ${CMAKE_SOURCE_DIR}/src/app/labelplacer.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${OSM_APP_LAYERSTYLE}
     ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
     ${CMAKE_SOURCE_DIR}/src/app/maprenderer.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapoverview.cpp
