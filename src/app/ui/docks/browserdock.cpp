@@ -86,10 +86,12 @@ private:
 };
 
 BrowserDock::BrowserDock(QWidget *parent, const QString &settingsFile)
-    : QDockWidget(tr("浏览器"), parent)
+    : QDockWidget(tr("数据源"), parent)
     , mSettings(settingsFile)
 {
     setObjectName(QStringLiteral("BrowserDock"));
+    setAccessibleName(tr("数据源"));
+    toggleViewAction()->setToolTip(tr("查看本机文件与数据库连接"));
     setAllowedAreas(Qt::AllDockWidgetAreas);
     setMinimumWidth(200);
 

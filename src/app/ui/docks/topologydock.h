@@ -27,6 +27,8 @@ class QLabel;
 class QStackedWidget;
 class QTableView;
 class QTabWidget;
+class QPushButton;
+class QToolButton;
 QT_END_NAMESPACE
 
 class AppController;
@@ -45,12 +47,14 @@ public:
     void refresh();
     // 丢弃结果、回到空态（换文件、清空、重新解析时调用）
     void clear();
+    void markStale();
 
     // 切到某一类问题的标签页（三条菜单命令的落点）
     void showIssueType(osm::qa::IssueType type);
 
 signals:
     void editFeatureRequested(int type, qint64 id);
+    void recheckRequested();
     // 双击明细行：请求把画布定位到该问题点
     void issueActivated(double lon, double lat, const QString &label);
     // 点击「导出清单…」：文件对话框与写盘由 MainWindow 处理
@@ -63,6 +67,11 @@ private:
     void activateRow(TopologyIssueModel *model, const QModelIndex &index);
     // 刷新标签标题上的计数（「悬挂边（2）」这类）
     void updateTabTitles();
+    void updateSelectionActions();
+    QPushButton *m_edit = nullptr;
+    QPushButton *m_export = nullptr;
+    QToolButton *m_locate = nullptr;
+    QToolButton *m_recheck = nullptr;
 
     AppController *m_ctrl = nullptr;
 

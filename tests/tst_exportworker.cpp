@@ -314,7 +314,11 @@ void TstExportWorker::atomicFailureAndCancel()
     QTemporaryDir dir;
     const auto output = dir.filePath("existing.json");
     { QFile file(output); QVERIFY(file.open(QIODevice::WriteOnly)); file.write("original"); }
-    const auto checkOriginal = [&] { QFile file(output); file.open(QIODevice::ReadOnly); return file.readAll(); };
+    const auto checkOriginal = [&] {
+        QFile file(output);
+        if (!file.open(QIODevice::ReadOnly)) return QByteArray();
+        return file.readAll();
+    };
     ExportWorker worker;
     QSignalSpy failed(&worker, &ExportWorker::exportFailed);
     worker.setSourceFiles({QStringLiteral(SAMPLE_OSM_PATH), dir.filePath("missing.osm")});

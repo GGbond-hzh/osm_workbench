@@ -26,6 +26,8 @@ AllChecksDock::AllChecksDock(AppController *ctrl, QWidget *parent)
     m_table->setColumnWidth(1, 68); m_table->setColumnWidth(2, 72); m_table->setColumnWidth(3, 64);
     layout->addWidget(m_table, 1);
     auto *hint = new QLabel(tr("针对当前选中的文件图层，不合并其他文件。结果只作核实和补全建议，不修改源文件。点击“查看”进入右侧明细，双击明细可定位。应用编辑后重新运行检测；外部源文件更新后需重新加载。"), body);
+    hint->setToolTip(hint->text());
+    hint->setText(tr("点击“查看”定位或编辑问题；应用修改后可复检。"));
     hint->setWordWrap(true); layout->addWidget(hint);
     connect(m_table, &QTableWidget::cellDoubleClicked, this, [this](int row) {
         if (row >= 0 && row < 6 && m_table->item(row, 0)->data(Qt::UserRole).toBool()) emit detailsRequested(row);

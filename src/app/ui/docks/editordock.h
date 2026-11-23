@@ -22,6 +22,7 @@ public:
     void finishSession();
     void deleteCurrentNode();
 signals:
+    void recheckRequested();
     void drawRequested(int type, bool area);
     // 面板换了一个要素（读取、新建、结束会话）：主窗口据此刷新复制/剪切等
     // 依赖「当前要素」的动作是否可用
@@ -30,6 +31,7 @@ private:
     void load(int type, qint64 id);
     void setTags(const QVector<osm::Tag> &tags);
     void refreshState();
+    void updateValidationAction();
     void apply();
     AppController *m_ctrl; MapCanvasWidget *m_canvas;
     QLabel *m_hint; QComboBox *m_type; QLineEdit *m_lookup;
@@ -43,5 +45,7 @@ private:
     bool m_loading = false, m_dirty = false, m_hasFeature = false;
     int m_pendingType = -1; qint64 m_pendingId = 0;
     QString m_formLayer;
+    QLabel *m_validationHint = nullptr;
+    QPushButton *m_recheck = nullptr;
 };
 }

@@ -57,6 +57,8 @@ class QualityDashboardDock;
 class RoadmapDock;
 class TagDistributionDock;
 class TopologyDock;
+class ToolboxDock;
+class TaskProgressWidget;
 
 class MainWindow : public QMainWindow
 {
@@ -113,6 +115,7 @@ private:
     void buildMenus();
     void buildToolBars();
     void buildDocks();
+    void arrangeComponentDocks();
     void buildStatusBar();
     void connectController();
     void refreshIcons();
@@ -245,11 +248,12 @@ private:
     LayersDock *m_layersDock = nullptr;
     RoadmapDock *m_roadmapDock = nullptr;
     TopologyDock *m_topologyDock = nullptr;
+    ToolboxDock *m_toolboxDock = nullptr;
+    TaskProgressWidget *m_taskProgress = nullptr;
 
     // 状态栏
     QWidget *m_statusDot = nullptr; // StatusDot，具体类型定义在 .cpp 内
     QLabel *m_statusLabel = nullptr;
-    QProgressBar *m_progressBar = nullptr;
     QLabel *m_fileLabel = nullptr;
 
     QMenu *m_recentMenu = nullptr;

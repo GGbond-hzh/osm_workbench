@@ -27,6 +27,8 @@
 #include <QTabWidget>
 #include <QTableView>
 #include <QVBoxLayout>
+#include <QToolButton>
+#include <QItemSelectionModel>
 
 namespace app {
 
@@ -88,6 +90,7 @@ TopologyDock::TopologyDock(AppController *ctrl, QWidget *parent)
     m_summaryLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
     m_tabs = new QTabWidget(this);
+    m_tabs->setObjectName(QStringLiteral("TopologyTabs"));
     m_danglingView = createPage(osm::qa::IssueType::DanglingEdge, &m_danglingModel);
     m_isolatedView = createPage(osm::qa::IssueType::IsolatedNode, &m_isolatedModel);
     m_duplicateView = createPage(osm::qa::IssueType::DuplicateNode, &m_duplicateModel);
@@ -96,12 +99,22 @@ TopologyDock::TopologyDock(AppController *ctrl, QWidget *parent)
     m_tabs->addTab(m_duplicateView, tr("重复节点"));
 
     auto *exportButton = new QPushButton(tr("导出清单…"), this);
+    m_export = exportButton;
     exportButton->setToolTip(tr("把当前问题清单导出为 CSV（UTF-8，Excel 可直接打开）"));
     connect(exportButton, &QPushButton::clicked, this, &TopologyDock::exportRequested);
 
     auto *buttonRow = new QHBoxLayout;
     buttonRow->addWidget(exportButton);
+    m_locate = new QToolButton(this); m_locate->setText(tr("定位"));
+    m_locate->setObjectName(QStringLiteral("LocateTopologyIssue")); buttonRow->addWidget(m_locate);
+    connect(m_locate, &QToolButton::clicked, this, [this] {
+        const int type = m_tabs->currentIndex();
+        auto *view = type == 0 ? m_danglingView : type == 1 ? m_isolatedView : m_duplicateView;
+        auto *model = type == 0 ? m_danglingModel : type == 1 ? m_isolatedModel : m_duplicateModel;
+        activateRow(model, view->currentIndex());
+    });
     auto *edit = new QPushButton(tr("编辑选中问题"),this);edit->setObjectName("EditTopologyIssue");buttonRow->addWidget(edit);
+    m_edit = edit;
     connect(edit,&QPushButton::clicked,this,[this] {
         const int type=m_tabs->currentIndex();
         const auto *view=type==0?m_danglingView:type==1?m_isolatedView:m_duplicateView;
@@ -110,6 +123,9 @@ TopologyDock::TopologyDock(AppController *ctrl, QWidget *parent)
         if(const auto *issue=model->issueAt(index.row())) emit editFeatureRequested(type==0?1:0,issue->id);
     });
     buttonRow->addStretch(1);
+    m_recheck = new QToolButton(this); m_recheck->setText(tr("重新检查"));
+    m_recheck->setObjectName(QStringLiteral("RecheckTopologyIssues")); buttonRow->addWidget(m_recheck);
+    connect(m_recheck, &QToolButton::clicked, this, &TopologyDock::recheckRequested);
 
     m_content = new QWidget(this);
     auto *contentLayout = new QVBoxLayout(m_content);
@@ -117,18 +133,24 @@ TopologyDock::TopologyDock(AppController *ctrl, QWidget *parent)
     contentLayout->setSpacing(6);
     contentLayout->addWidget(m_summaryLabel);
     contentLayout->addWidget(m_tabs, 1);
-    contentLayout->addLayout(buttonRow);
 
     m_stack = new QStackedWidget(this);
     m_stack->addWidget(m_emptyLabel);
     m_stack->addWidget(m_content);
-    setWidget(m_stack);
+    auto *shell = new QWidget(this); auto *shellLayout = new QVBoxLayout(shell);
+    shellLayout->setContentsMargins(4, 4, 4, 4);
+    shellLayout->addWidget(m_stack, 1); shellLayout->addLayout(buttonRow);
+    setWidget(shell);
 
     // 表格文字（含待确认行的弱化色）随主题变化，重绘视口即可重新取色
     for (QTableView *view : { m_danglingView, m_isolatedView, m_duplicateView }) {
+        connect(view->selectionModel(), &QItemSelectionModel::currentRowChanged, this, &TopologyDock::updateSelectionActions);
         connect(&ThemeManager::instance(), &ThemeManager::themeChanged, view->viewport(),
                 qOverload<>(&QWidget::repaint));
     }
+    connect(m_tabs, &QTabWidget::currentChanged, this, &TopologyDock::updateSelectionActions);
+    connect(m_ctrl, &AppController::busyChanged, this, &TopologyDock::updateSelectionActions);
+    connect(m_ctrl, &AppController::statsChanged, this, &TopologyDock::updateSelectionActions);
 
     refresh();
 }
@@ -139,6 +161,7 @@ QTableView *TopologyDock::createPage(osm::qa::IssueType type, TopologyIssueModel
     *modelOut = model;
 
     auto *view = new QTableView(this);
+    view->setObjectName(QStringLiteral("TopologyResults%1").arg(static_cast<int>(type)));
     view->setModel(model);
     view->setSelectionBehavior(QAbstractItemView::SelectRows);
     view->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -148,7 +171,7 @@ QTableView *TopologyDock::createPage(osm::qa::IssueType type, TopologyIssueModel
     view->setFrameShape(QFrame::NoFrame);
     view->setWordWrap(false);
     view->verticalHeader()->setVisible(false);
-    view->verticalHeader()->setDefaultSectionSize(22);
+    view->verticalHeader()->setDefaultSectionSize(qMax(22, view->fontMetrics().height() + 10));
     view->horizontalHeader()->setHighlightSections(false);
 
     // 列宽策略见文件头常量处的说明：三类问题都是「定宽的 id/坐标列 + 末列
@@ -156,7 +179,8 @@ QTableView *TopologyDock::createPage(osm::qa::IssueType type, TopologyIssueModel
     QHeaderView *header = view->horizontalHeader();
     header->setSectionResizeMode(QHeaderView::Fixed);
     header->setStretchLastSection(false);
-    const auto fixWidth = [header](int column, int width) {
+    const auto fixWidth = [header, view](int column, int width) {
+        width = qMax(width, view->fontMetrics().horizontalAdvance(width == kCoordinateWidth ? QStringLiteral("114.320000") : QStringLiteral("-1234567")) + 16);
         header->resizeSection(column, width);
     };
 
@@ -203,16 +227,35 @@ void TopologyDock::refresh()
     updateTabTitles();
 
     m_stack->setCurrentWidget(m_content);
+    updateSelectionActions();
 }
 
 void TopologyDock::clear()
 {
+    m_emptyLabel->setText(tr("尚无拓扑检查结果。\n选中文件后可运行检查。"));
     m_danglingModel->setReport(nullptr);
     m_isolatedModel->setReport(nullptr);
     m_duplicateModel->setReport(nullptr);
     m_summaryLabel->clear();
     updateTabTitles();
     m_stack->setCurrentWidget(m_emptyLabel);
+    updateSelectionActions();
+}
+
+void TopologyDock::markStale()
+{
+    clear();
+    m_emptyLabel->setText(tr("工作区已修改，旧检查结果已失效。\n点击“重新检查”，使用当前工作区数据复检。"));
+}
+
+void TopologyDock::updateSelectionActions()
+{
+    const int type = m_tabs->currentIndex();
+    const auto *view = type == 0 ? m_danglingView : type == 1 ? m_isolatedView : m_duplicateView;
+    const bool selected = !m_ctrl->busy() && view->currentIndex().isValid() && m_ctrl->topologyReport();
+    m_edit->setEnabled(selected); m_locate->setEnabled(selected);
+    m_export->setEnabled(!m_ctrl->busy() && m_ctrl->topologyReport());
+    m_recheck->setEnabled(!m_ctrl->busy() && m_ctrl->hasStats());
 }
 
 void TopologyDock::showIssueType(osm::qa::IssueType type)
