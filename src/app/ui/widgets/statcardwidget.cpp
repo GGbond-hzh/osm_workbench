@@ -109,14 +109,32 @@ void StatCardWidget::paintEvent(QPaintEvent *event)
     p.setRenderHint(QPainter::Antialiasing, true);
 
     const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    p.setPen(QPen(t.line, 1.0));
+    const auto color = m_valueColor.isValid() ? m_valueColor : t.text3;
+    p.setPen(QPen(underMouse() ? color : t.line, 1.0));
     p.setBrush(t.bg2);
-    p.drawRoundedRect(r, 5, 5);
+    p.drawRoundedRect(r, 9, 9);
+
+    // A quiet accent bubble echoes the metric color without changing the palette.
+    auto soft = color; soft.setAlpha(underMouse() ? 28 : 16);
+    p.setPen(Qt::NoPen); p.setBrush(soft);
+    p.drawEllipse(QRectF(r.right() - 29, r.top() + 7, 20, 20));
+    soft.setAlpha(underMouse() ? 75 : 48);
+    p.setBrush(soft); p.drawEllipse(QRectF(r.right() - 18, r.top() + 11, 4, 4));
 
     // 左侧 3px 色条：用数值色或最弱文字色，作为指标的类型标记
     p.setPen(Qt::NoPen);
     p.setBrush(m_valueColor.isValid() ? m_valueColor : t.text3);
     p.drawRoundedRect(QRectF(r.left() + 1, r.top() + 6, 3, r.height() - 12), 1.5, 1.5);
+}
+
+void StatCardWidget::enterEvent(QEnterEvent *event)
+{
+    QFrame::enterEvent(event); update();
+}
+
+void StatCardWidget::leaveEvent(QEvent *event)
+{
+    QFrame::leaveEvent(event); update();
 }
 
 } // namespace app

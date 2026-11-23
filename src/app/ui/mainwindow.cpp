@@ -39,6 +39,8 @@
 #include "ui/docks/roadmapdock.h"
 #include "ui/docks/tagdistributiondock.h"
 #include "ui/docks/topologydock.h"
+#include "ui/docks/toolboxdock.h"
+#include "ui/widgets/taskprogresswidget.h"
 #include "ui/featurecatalog.h"
 #include "ui/formatutils.h"
 #include "ui/icons.h"
@@ -57,6 +59,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QVBoxLayout>
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
@@ -74,6 +77,7 @@
 #include <QTabWidget>
 #include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
 #include <QUrl>
 
 #include <utility>
@@ -95,7 +99,7 @@ QString databaseConnectionKey(const osm::project::DatabaseSource &source)
 }
 
 // 布局状态版本号：布局结构有破坏性变更时递增，可让旧设置自动失效
-constexpr int kLayoutStateVersion = 3;
+constexpr int kLayoutStateVersion = 4;
 // 超过该体积的文件在解析前弹确认框（10 MB）
 constexpr qint64 kLargeFileConfirmBytes = 10 * 1024 * 1024;
 // Browser 拖放的「文件较大」提示阈值（200 MiB）。仅用于 confirmBrowserFileDrop，
@@ -113,100 +117,8 @@ constexpr int kMarkerBudgetPerType = 1000;
 //   左侧工具栏 ~88 + 图层面板 200 + 画布 260 + 右侧内容 340 + 导航约104 + 分隔条
 // 这个值同时要能被停靠面板的 minimumWidth 容纳——窗口最小值小于面板最小值之和
 // 时，QMainWindow 不会自动放大窗口，而是让面板溢出到窗口边框之外。
-constexpr int kMinimumWidth = 1024;
-constexpr int kMinimumHeight = 560;
-
-// Keep Qt's native dock tabs (including drag, keyboard navigation and raise()),
-// but display their names horizontally in a vertical navigation rail.
-// Only direct QMainWindow tab bars are affected; tabs inside reports stay intact.
-class DockPanelNavigation final : public QObject
-{
-public:
-    explicit DockPanelNavigation(QMainWindow *window) : QObject(window), m_window(window)
-    {
-        window->setTabPosition(Qt::RightDockWidgetArea, QTabWidget::West);
-        window->installEventFilter(this);
-        connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
-                [this] { refresh(); });
-        refresh();
-    }
-
-protected:
-    bool eventFilter(QObject *object, QEvent *event) override
-    {
-        if (object == m_window && (event->type() == QEvent::LayoutRequest ||
-                                  event->type() == QEvent::ChildAdded)) {
-            if (!m_refreshPending) {
-                m_refreshPending = true;
-                QTimer::singleShot(0, this, [this] { m_refreshPending = false; refresh(); });
-            }
-        }
-        auto *bar = qobject_cast<QTabBar *>(object);
-        if (!bar || event->type() != QEvent::Paint ||
-            (bar->shape() != QTabBar::RoundedWest && bar->shape() != QTabBar::TriangularWest))
-            return QObject::eventFilter(object, event);
-
-        const auto &theme = ThemeManager::instance().theme();
-        QPainter painter(bar);
-        painter.fillRect(bar->rect(), theme.bg2);
-        painter.setRenderHint(QPainter::Antialiasing);
-        for (int i = 0; i < bar->count(); ++i) {
-            const QRect rect = bar->tabRect(i).adjusted(3, 2, -3, -2);
-            if (!rect.intersects(bar->rect())) continue;
-            const bool selected = i == bar->currentIndex();
-            const bool hovered = rect.contains(bar->mapFromGlobal(QCursor::pos()));
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(selected ? theme.accentSoft : hovered ? theme.bg4 : theme.bg2);
-            painter.drawRoundedRect(rect, 4, 4);
-            if (selected) painter.fillRect(QRect(rect.left(), rect.top() + 6, 3, rect.height() - 12), theme.accent);
-            painter.setPen(selected ? theme.accent : theme.text1);
-            painter.drawText(rect.adjusted(12, 0, -8, 0), Qt::AlignVCenter | Qt::AlignLeft,
-                             bar->tabText(i));
-            if (bar->hasFocus() && selected) {
-                QPen pen(theme.accent); pen.setStyle(Qt::DotLine); painter.setPen(pen);
-                painter.setBrush(Qt::NoBrush); painter.drawRoundedRect(rect.adjusted(2, 2, -2, -2), 3, 3);
-            }
-        }
-        return true;
-    }
-
-private:
-    void refresh()
-    {
-        for (auto *bar : m_window->findChildren<QTabBar *>(QString(), Qt::FindDirectChildrenOnly)) {
-            if (bar->shape() != QTabBar::RoundedWest && bar->shape() != QTabBar::TriangularWest) continue;
-            int width = 0;
-            for (int i = 0; i < bar->count(); ++i) {
-                width = qMax(width, bar->fontMetrics().horizontalAdvance(bar->tabText(i)));
-                bar->setTabToolTip(i, bar->tabText(i));
-            }
-            const int height = qMax(34, bar->fontMetrics().height() + 16);
-            const QString style = QStringLiteral("QTabBar::tab { width: %1px; height: %2px; padding: 0px; margin: 0px; border: none; }")
-                                      .arg(width + 28).arg(height);
-            if (bar->styleSheet() != style) bar->setStyleSheet(style);
-            bar->setElideMode(Qt::ElideNone);
-            bar->setExpanding(false);
-            bar->setUsesScrollButtons(true);
-            bar->installEventFilter(this);
-            bar->update();
-        }
-    }
-    QMainWindow *m_window;
-    bool m_refreshPending = false;
-};
-
-// 工具栏上需要在其「之前」插入分隔线的功能 id。
-// 之所以写成显式清单而不是从 order 推导：工具栏分组是视觉决策，与功能目录的
-// 排序权重不是一回事，混在一起会让目录里改个顺序就意外多出一条分隔线。
-const QSet<QString> &toolbarSeparators()
-{
-    static const QSet<QString> kSet = {
-        QStringLiteral("file.parse"),       // 文件操作 | 解析控制
-        QStringLiteral("file.export.choose"), // 解析控制 | 导出
-        QStringLiteral("view.resetlayout"), // 视图调整 | 布局重置
-    };
-    return kSet;
-}
+constexpr int kMinimumWidth = 900;
+constexpr int kMinimumHeight = 520;
 
 // 状态栏左侧的状态圆点：空闲灰、忙碌橙、成功绿、失败红
 class StatusDot : public QWidget
@@ -313,10 +225,10 @@ MainWindow::MainWindow(AppController *ctrl, QWidget *parent)
     const QRect area = QGuiApplication::primaryScreen()
                            ? QGuiApplication::primaryScreen()->availableGeometry()
                            : QRect(0, 0, 1280, 800);
-    const int wantedWidth = qBound(kMinimumWidth, area.width() - 60, 1360);
-    const int wantedHeight = qBound(kMinimumHeight, area.height() - 60, 860);
+    const int wantedWidth = qBound(qMin(kMinimumWidth, area.width()), area.width() - 60, 1360);
+    const int wantedHeight = qBound(qMin(kMinimumHeight, area.height()), area.height() - 60, 860);
     resize(wantedWidth, wantedHeight);
-    setMinimumSize(kMinimumWidth, kMinimumHeight);
+    setMinimumSize(qMin(kMinimumWidth, area.width()), qMin(kMinimumHeight, area.height()));
     setDockNestingEnabled(true);
     setAcceptDrops(true);
     setDockOptions(QMainWindow::AnimatedDocks | QMainWindow::AllowNestedDocks
@@ -326,14 +238,14 @@ MainWindow::MainWindow(AppController *ctrl, QWidget *parent)
 
     buildActions();
     buildDocks();     // 先建面板：菜单里的「面板」子菜单要用到它们
-    buildMenus();
     buildToolBars();
+    buildMenus();
     buildStatusBar();
     registerHandlers();
     connectController();
 
     readSettings();   // 恢复几何/布局/主题/最近文件（会覆盖默认可见性）
-    new DockPanelNavigation(this);
+
     refreshIcons();
     updateActionStates();
     updateWindowTitle();
@@ -429,6 +341,9 @@ void MainWindow::buildMenus()
     editMenu->addAction(m_actions.value(QStringLiteral("edit.selectall")));
     editMenu->addSeparator();
     editMenu->addAction(m_actions.value(QStringLiteral("edit.find")));
+    auto *drawMenu = editMenu->addMenu(tr("绘制要素"));
+    for (const auto &id : {"tool.node", "tool.road", "tool.area"})
+        drawMenu->addAction(m_actions.value(QString::fromLatin1(id)));
     editMenu->addAction(m_actions.value(QStringLiteral("edit.preferences")));
 
     // ---------------- 视图 ----------------
@@ -449,7 +364,7 @@ void MainWindow::buildMenus()
         toolbarMenu->addAction(it.value()->toggleViewAction());
 
     QMenu *dockMenu = viewMenu->addMenu(tr("面板"));
-    const QStringList dockOrder = { QStringLiteral("BrowserDock"), QStringLiteral("LayersDock"), QStringLiteral("OverviewDock"),
+    const QStringList dockOrder = { QStringLiteral("ToolboxDock"), QStringLiteral("BrowserDock"), QStringLiteral("LayersDock"), QStringLiteral("OverviewDock"),
                                     QStringLiteral("FeatureInfoDock"), QStringLiteral("EditorDock"),
                                     QStringLiteral("AttributeDock"),
                                     QStringLiteral("AllChecksDock"),
@@ -482,6 +397,8 @@ void MainWindow::buildMenus()
     // 上下文，本类是 MainWindow 的，两者的译文可能不同；按「是否多级路径」
     // 判定则不依赖任何字面量。
     QMenu *toolsMenu = bar->addMenu(tr("工具"));
+    toolsMenu->addAction(m_toolboxDock->toggleViewAction());
+    toolsMenu->addSeparator();
     QVector<QString> subOrder;
     QHash<QString, QVector<const FeatureSpec *>> grouped;
 
@@ -532,57 +449,51 @@ void MainWindow::buildMenus()
 
 void MainWindow::buildToolBars()
 {
-    struct GroupDef {
-        const char *key;
-        QString title;
-        Qt::ToolButtonStyle style;
-        Qt::ToolBarArea area;
-    };
-    // 绘制工具放左侧竖排（仿 merkaartor 的左侧工具箱）。放在顶部一行会与
-    // 文件/视图工具栏争宽度，四个带文字的按钮必然被挤进溢出菜单。
-    const GroupDef groups[] = {
-        { "file", tr("文件工具栏"), Qt::ToolButtonTextBesideIcon, Qt::TopToolBarArea },
-        { "view", tr("视图工具栏"), Qt::ToolButtonIconOnly, Qt::TopToolBarArea },
-        { "draw", tr("绘制工具栏"), Qt::ToolButtonTextUnderIcon, Qt::LeftToolBarArea },
-    };
-
-    for (const GroupDef &group : groups) {
-        // 收集该分组的功能，保持功能目录中的原始顺序
-        QVector<const FeatureSpec *> specs;
-        for (const FeatureSpec &spec : FeatureCatalog::all()) {
-            if (spec.toolbarGroup == QLatin1String(group.key))
-                specs.append(&spec);
-        }
-        std::stable_sort(specs.begin(), specs.end(), [](const auto *a, const auto *b) { return a->order < b->order; });
-        if (specs.isEmpty())
-            continue;
-
-        auto *toolBar = new QToolBar(group.title, this);
-        // objectName 必须唯一且稳定：saveState()/restoreState() 依赖它
-        toolBar->setObjectName(QStringLiteral("ToolBar_%1").arg(QLatin1String(group.key)));
-        toolBar->setMovable(true);
-        toolBar->setFloatable(true);
-        toolBar->setIconSize(QSize(20, 20));
-        toolBar->setToolButtonStyle(group.style);
-        toolBar->setOrientation(group.area == Qt::LeftToolBarArea ? Qt::Vertical
-                                                                  : Qt::Horizontal);
-        addToolBar(group.area, toolBar);
-
-        for (const FeatureSpec *spec : specs) {
-            if (toolbarSeparators().contains(spec->id))
-                toolBar->addSeparator();
-            if (QAction *action = m_actions.value(spec->id))
-                toolBar->addAction(action);
-        }
-        m_toolbars.insert(QLatin1String(group.key), toolBar);
-    }
+    // Processing and drawing tools live in the searchable toolbox.
+    auto *bar = new QToolBar(tr("工作区"), this);
+    bar->setObjectName(QStringLiteral("ToolBar_workspace"));
+    bar->setMovable(true);
+    bar->setIconSize(QSize(18, 18));
+    bar->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    addToolBar(Qt::TopToolBarArea, bar);
+    for (const auto &id : {"file.new", "file.open", "file.project.save", "file.export.choose"})
+        bar->addAction(m_actions.value(QString::fromLatin1(id)));
+    bar->addSeparator();
+    for (const auto &id : {"tool.select", "tool.pan", "tool.zoomin", "tool.zoomout"})
+        bar->addAction(m_actions.value(QString::fromLatin1(id)));
+    bar->addAction(m_actions.value(QStringLiteral("view.zoomfit")));
+    bar->addSeparator();
+    auto *toolboxAction = m_toolboxDock->toggleViewAction();
+    toolboxAction->setIconText(tr("工具箱"));
+    bar->addAction(toolboxAction);
+    if (auto *button = qobject_cast<QToolButton *>(bar->widgetForAction(toolboxAction)))
+        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_toolbars.insert(QStringLiteral("workspace"), bar);
+    auto *components = new QToolBar(tr("组件"), this);
+    components->setObjectName(QStringLiteral("ToolBar_components"));
+    components->setMovable(true);
+    components->setIconSize(QSize(18, 18));
+    components->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    addToolBar(Qt::TopToolBarArea, components);
+    for (const auto &id : {"OverviewDock", "QualityDashboardDock", "EditorDock", "AllChecksDock"})
+        if (auto *action = findChild<QAction *>(QStringLiteral("OpenComponent_%1").arg(QString::fromLatin1(id))))
+            components->addAction(action);
+    m_toolbars.insert(QStringLiteral("components"), components);
 }
 
 void MainWindow::buildDocks()
 {
     // ---- 中央：地图画布 ----
     m_canvas = new MapCanvasWidget(this);
-    setCentralWidget(m_canvas);
+    auto *workspace = new QWidget(this);
+    workspace->setObjectName(QStringLiteral("MapWorkspace"));
+    auto *workspaceLayout = new QVBoxLayout(workspace);
+    workspaceLayout->setContentsMargins(0, 0, 0, 0);
+    workspaceLayout->setSpacing(0);
+    m_taskProgress = new TaskProgressWidget(m_actions.value(QStringLiteral("file.cancel")), workspace);
+    workspaceLayout->addWidget(m_taskProgress);
+    workspaceLayout->addWidget(m_canvas, 1);
+    setCentralWidget(workspace);
 
     // ---- 左侧：Browser 在上，Layers 在下 ----
     m_browserDock = new BrowserDock(this);
@@ -607,30 +518,27 @@ void MainWindow::buildDocks()
     m_allChecksDock = new AllChecksDock(m_ctrl, this);
     m_qualityDashboardDock = new QualityDashboardDock(m_ctrl, this);
 
-    // 右侧共享同一块内容区域，面板入口由纵向导航完整展示。
-    // 拓扑检查排在标签分布之后：作业2 的截图主角是它，但不该在一启动就顶掉
-    // 概览面板——tabifyDockWidget 是追加，所以顺序即下面的调用顺序。
-    m_overviewDock->setMinimumWidth(320);
-    // 拓扑检查面板是五列表格（id / 端点 / 经度 / 纬度 / 判定），按定宽列算下来
-    // 需要约 340 逻辑像素才不至于把末列挤出去；六个面板共享同一块停靠区，这块
-    // 区的最小宽度取各面板的最大值，所以抬高它等于抬高整块区的地板。
-    m_topologyDock->setMinimumWidth(340);
-    addDockWidget(Qt::RightDockWidgetArea, m_overviewDock);
-    tabifyDockWidget(m_overviewDock, m_tagsDock);
-    tabifyDockWidget(m_tagsDock, m_topologyDock);
-    tabifyDockWidget(m_topologyDock, m_propertiesDock);
-    tabifyDockWidget(m_propertiesDock, m_eventDock);
-    tabifyDockWidget(m_eventDock, m_roadmapDock);
-    tabifyDockWidget(m_overviewDock, m_featureInfoDock);
-    tabifyDockWidget(m_overviewDock, m_attributeDock);
-    tabifyDockWidget(m_overviewDock, m_allChecksDock);
-    tabifyDockWidget(m_overviewDock, m_qualityDashboardDock);
-    tabifyDockWidget(m_overviewDock, m_editorDock);
-    m_editorDock->hide();
-    m_overviewDock->raise();
-    m_roadmapDock->hide(); // 路线图按需由「帮助 → 功能路线图」唤出
+    // Independent components have their own show/hide action and docking state.
+    const QList<QPair<QDockWidget *, QString>> components = {
+        {m_overviewDock, tr("数据概览")}, {m_qualityDashboardDock, tr("质量评分")},
+        {m_editorDock, tr("要素编辑")}, {m_allChecksDock, tr("检查结果")}
+    };
+    for (const auto &component : components) {
+        auto *action = new QAction(component.second, this);
+        action->setObjectName(QStringLiteral("OpenComponent_%1").arg(component.first->objectName()));
+        action->setCheckable(true);
+        action->setToolTip(tr("打开%1组件；可拖动停靠或独立浮动").arg(component.second));
+        connect(action, &QAction::triggered, this, [dock = component.first](bool checked) {
+            dock->setVisible(checked);
+            if (checked) { dock->raise(); dock->activateWindow(); }
+        });
+        connect(component.first, &QDockWidget::visibilityChanged, action, &QAction::setChecked);
+    }
+    m_toolboxDock = new ToolboxDock(m_actions, this);
+    arrangeComponentDocks();
 
-    for (QDockWidget *dock : { static_cast<QDockWidget *>(m_browserDock),
+    for (QDockWidget *dock : { static_cast<QDockWidget *>(m_toolboxDock),
+                               static_cast<QDockWidget *>(m_browserDock),
                                static_cast<QDockWidget *>(m_layersDock),
                                static_cast<QDockWidget *>(m_overviewDock),
                                static_cast<QDockWidget *>(m_tagsDock),
@@ -658,14 +566,23 @@ void MainWindow::buildDocks()
     // 面板只负责展示与交互，动作（导出、定位）一律交给主窗口：文件对话框与
     // 事件日志都在这一层，面板重复实现一遍只会多出两份日志口径
     connect(m_allChecksDock, &AllChecksDock::runRequested, this, &MainWindow::actAllChecks);
+    const auto recheckWorkspace = [this] {
+        if (m_ctrl->busy() || !m_ctrl->hasStats()) return;
+        if (m_editorDock->hasPendingChanges()) {
+            m_editorDock->show(); m_editorDock->raise();
+            setStatusText(tr("请先应用编辑表单中的修改，再复检。"), QStringLiteral("accent"));
+            return;
+        }
+        m_topologyDock->clear(); m_attributeDock->setReport({}, {});
+        m_allChecksDock->show(); m_allChecksDock->raise();
+        m_ctrl->recheckAllChecks();
+    };
+    connect(m_topologyDock, &TopologyDock::recheckRequested, this, recheckWorkspace);
+    connect(m_attributeDock, &AttributeDock::recheckRequested, this, recheckWorkspace);
+    connect(m_editorDock, &EditorDock::recheckRequested, this, recheckWorkspace);
     connect(m_qualityDashboardDock, &QualityDashboardDock::cleanRequested,
             this, &MainWindow::actAutoClean);
-    connect(m_qualityDashboardDock, &QualityDashboardDock::runChecksRequested, this, [this] {
-        if (m_ctrl->busy() || !m_ctrl->hasStats())
-            return;
-        setStatusText(tr("正在重新检查当前工作区…"), QString());
-        m_ctrl->recheckAllChecks();
-    });
+    connect(m_qualityDashboardDock, &QualityDashboardDock::runChecksRequested, this, recheckWorkspace);
     connect(m_qualityDashboardDock, &QualityDashboardDock::focusFirstIssueRequested, this, [this] {
         if (const auto *topology = m_ctrl->topologyReport()) {
             for (const auto &issue : topology->dangling) {
@@ -718,7 +635,7 @@ void MainWindow::buildDocks()
     connect(m_ctrl, &AppController::editReverted, this, [this](const QString &label, bool undone) {
         // 与普通编辑一样：撤销/重做换掉的是整份数据，旧检测结果不再成立，
         // 画布上的选择也指向了已经不存在的几何，一并清掉。
-        m_topologyDock->clear(); m_attributeDock->setReport({}, {}); m_allChecksDock->refresh();
+        m_topologyDock->markStale(); m_attributeDock->markStale(); m_allChecksDock->refresh();
         m_canvas->clearIssueMarkers(); m_canvas->clearSelection();
         addEvent(undone ? tr("已撤销：%1。旧检测结果已失效，请重新检测。").arg(label)
                         : tr("已重做：%1。旧检测结果已失效，请重新检测。").arg(label),
@@ -727,7 +644,7 @@ void MainWindow::buildDocks()
                       QStringLiteral("green"));
     });
     connect(m_ctrl, &AppController::editApplied, this, [this](int, qint64 id) {
-        m_topologyDock->clear(); m_attributeDock->setReport({}, {}); m_allChecksDock->refresh();
+        m_topologyDock->markStale(); m_attributeDock->markStale(); m_allChecksDock->refresh();
         m_canvas->clearIssueMarkers();
         addEvent(tr("已应用要素 %1 的编辑；旧检测结果已失效，请重新检测。导出勾选图层将包含这些修改。").arg(id), EventKind::Success);
         setStatusText(tr("编辑已应用到工作区，请导出保存；需要时重新运行检测。"), QStringLiteral("green"));
@@ -790,13 +707,6 @@ void MainWindow::buildStatusBar()
 
     m_statusLabel = new QLabel(tr("就绪"), this);
 
-    m_progressBar = new QProgressBar(this);
-    m_progressBar->setRange(0, 100);
-    m_progressBar->setValue(0);
-    m_progressBar->setFixedWidth(190);
-    m_progressBar->setTextVisible(false);
-    m_progressBar->setVisible(false);
-
     m_fileLabel = new QLabel(this);
     m_fileLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     QFont mono = m_fileLabel->font();
@@ -805,7 +715,6 @@ void MainWindow::buildStatusBar()
 
     statusBar()->addWidget(m_statusDot);
     statusBar()->addWidget(m_statusLabel, 1);
-    statusBar()->addWidget(m_progressBar);
     statusBar()->addPermanentWidget(m_fileLabel);
 
     setStatusText(tr("就绪"), QString());
@@ -814,6 +723,22 @@ void MainWindow::buildStatusBar()
 void MainWindow::connectController()
 {
     connect(m_ctrl, &AppController::busyChanged, this, &MainWindow::onBusyChanged);
+    const auto succeeded = [this] { m_taskProgress->finishTask(tr("任务处理完成"), true); };
+    const auto failed = [this](const QString &) { m_taskProgress->finishTask(tr("任务已取消或未完成，请查看提示"), false); };
+    connect(m_ctrl, &AppController::parseFinished, this, succeeded);
+    connect(m_ctrl, &AppController::exportFinished, this, succeeded);
+    connect(m_ctrl, &AppController::topologyFinished, this, succeeded);
+    connect(m_ctrl, &AppController::attributesFinished, this, succeeded);
+    connect(m_ctrl, &AppController::allChecksFinished, this, succeeded);
+    connect(m_ctrl, &AppController::autoCleanFinished, this, succeeded);
+    connect(m_ctrl, &AppController::parseFailed, this, failed);
+    connect(m_ctrl, &AppController::exportFailed, this, failed);
+    connect(m_ctrl, &AppController::topologyFailed, this, failed);
+    connect(m_ctrl, &AppController::attributesFailed, this, failed);
+    connect(m_ctrl, &AppController::allChecksFailed, this, failed);
+    connect(m_ctrl, &AppController::autoCleanFailed, this, failed);
+    connect(m_ctrl, &AppController::editFailed, this, failed);
+
     connect(m_ctrl, &AppController::progressChanged, this, &MainWindow::onProgressChanged);
     connect(m_ctrl, &AppController::filePathChanged, this, &MainWindow::onFilePathChanged);
     connect(m_ctrl, &AppController::statsChanged, this, &MainWindow::onStatsChanged);
@@ -1547,7 +1472,7 @@ void MainWindow::startNextDatabaseRestore()
     const PendingDbLayer &pending = m_pendingDbRestores.at(m_dbRestoreIndex);
     if (!m_browserDock) {
         m_projectRestoreLost = true;
-        m_dbRestoreErrors.append(tr("「%1」：Browser 面板不可用").arg(pending.name));
+        m_dbRestoreErrors.append(tr("「%1」：数据源面板不可用").arg(pending.name));
         ++m_dbRestoreIndex;
         startNextDatabaseRestore();   // 队列长度就是图层数，递归深度很小
         return;
@@ -1614,7 +1539,7 @@ void MainWindow::finishProjectRestore()
             text += QStringLiteral("\n%1").arg(m_dbRestoreErrors.at(i));
         if (m_dbRestoreErrors.size() > shown)
             text += tr("\n…另有 %1 个").arg(m_dbRestoreErrors.size() - shown);
-        text += tr("\n\n可以在 Browser 面板里重新导入这些表；现在保存工程会移除失效条目。");
+        text += tr("\n\n可以在数据源面板里重新导入这些表；现在保存工程会移除失效条目。");
         for (const QString &item : std::as_const(m_dbRestoreErrors))
             addEvent(item, EventKind::Warning);
         showNotice(this, QMessageBox::Warning, tr("部分数据源未恢复"), text);
@@ -2282,6 +2207,9 @@ void MainWindow::onBusyChanged()
     updateActionStates();
     if (m_ctrl->busy())
         setStatusText(m_ctrl->taskPhase().isEmpty() ? tr("正在处理…") : m_ctrl->taskPhase(), QString());
+    onProgressChanged();
+    if (!m_ctrl->busy())
+        m_taskProgress->finishTask(tr("任务已结束"), m_ctrl->progress() == 100);
     updateWindowTitle();
 }
 
@@ -2289,8 +2217,7 @@ void MainWindow::onProgressChanged()
 {
     if (m_allChecksDock->isVisible()) m_allChecksDock->updateSummary();
     const int value = m_ctrl->progress();
-    m_progressBar->setValue(value);
-    m_progressBar->setVisible(m_ctrl->busy() && value < 100);
+    m_taskProgress->updateTask(m_ctrl->busy(), value, m_ctrl->taskPhase(), m_ctrl->sourceFileName());
 
     if (m_ctrl->busy())
         setStatusText(tr("%1… %2%").arg(m_ctrl->taskPhase().isEmpty() ? tr("正在处理") : m_ctrl->taskPhase()).arg(value), QString());
@@ -2876,6 +2803,7 @@ void MainWindow::updateActionStates()
     const bool busy = m_ctrl->busy();
     const bool hasFile = !m_ctrl->filePath().isEmpty();
     const bool hasStats = m_ctrl->hasStats();
+    m_attributeDock->setWorkflowState(busy, hasStats);
     m_actions.value(QStringLiteral("file.export.choose"))->setText(tr("导出勾选图层…"));
     m_actions.value(QStringLiteral("file.export.osmx"))->setText(tr("导出勾选图层为 OSMX…"));
     m_actions.value(QStringLiteral("file.export.json"))->setText(tr("导出勾选图层为 JSON…"));
@@ -2979,6 +2907,16 @@ void MainWindow::updateWindowTitle()
 void MainWindow::refreshIcons()
 {
     const Theme &t = ThemeManager::instance().theme();
+    m_toolboxDock->toggleViewAction()->setIcon(makeIcon(QStringLiteral("toolbox"), t.accent));
+    const QList<QPair<QString, QString>> componentIcons = {
+        {QStringLiteral("OverviewDock"), QStringLiteral("browser-table")},
+        {QStringLiteral("QualityDashboardDock"), QStringLiteral("check")},
+        {QStringLiteral("EditorDock"), QStringLiteral("node")},
+        {QStringLiteral("AllChecksDock"), QStringLiteral("roadmap")}
+    };
+    for (const auto &entry : componentIcons)
+        if (auto *action = findChild<QAction *>(QStringLiteral("OpenComponent_%1").arg(entry.first)))
+            action->setIcon(makeIcon(entry.second, t.accent));
     for (const FeatureSpec &spec : FeatureCatalog::all()) {
         if (spec.iconKey.isEmpty())
             continue;
@@ -3044,46 +2982,68 @@ void MainWindow::openRecentFile()
         loadFile(path);
 }
 
-void MainWindow::resetLayout()
+void MainWindow::arrangeComponentDocks()
 {
-    // 面板：先全部摘下来，再按默认位置重新安放
-    const QList<QDockWidget *> docks = { m_browserDock, m_layersDock, m_overviewDock, m_tagsDock,
-                                          m_topologyDock, m_propertiesDock, m_eventDock,
-                                          m_featureInfoDock, m_editorDock, m_attributeDock, m_allChecksDock,
-                                          m_qualityDashboardDock, m_roadmapDock };
-    for (QDockWidget *dock : docks) {
+    setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
+    setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
+    setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
+    const QList<QDockWidget *> docks = {m_browserDock, m_layersDock, m_overviewDock, m_tagsDock,
+        m_topologyDock, m_propertiesDock, m_eventDock, m_featureInfoDock, m_editorDock,
+        m_attributeDock, m_allChecksDock, m_qualityDashboardDock, m_roadmapDock, m_toolboxDock};
+    for (auto *dock : docks) {
+        dock->hide();
         dock->setFloating(false);
         removeDockWidget(dock);
-        dock->show();
+        dock->setAllowedAreas(Qt::AllDockWidgetAreas);
     }
-    addDockWidget(Qt::LeftDockWidgetArea, m_browserDock);
     addDockWidget(Qt::LeftDockWidgetArea, m_layersDock);
-    splitDockWidget(m_browserDock, m_layersDock, Qt::Vertical);
-    addDockWidget(Qt::RightDockWidgetArea, m_overviewDock);
+    addDockWidget(Qt::LeftDockWidgetArea, m_overviewDock);
+    splitDockWidget(m_layersDock, m_overviewDock, Qt::Vertical);
+    tabifyDockWidget(m_layersDock, m_browserDock);
     tabifyDockWidget(m_overviewDock, m_tagsDock);
-    tabifyDockWidget(m_tagsDock, m_topologyDock);
-    tabifyDockWidget(m_topologyDock, m_propertiesDock);
-    tabifyDockWidget(m_propertiesDock, m_eventDock);
-    tabifyDockWidget(m_eventDock, m_roadmapDock);
+    tabifyDockWidget(m_overviewDock, m_propertiesDock);
     tabifyDockWidget(m_overviewDock, m_featureInfoDock);
-    tabifyDockWidget(m_overviewDock, m_attributeDock);
-    tabifyDockWidget(m_overviewDock, m_allChecksDock);
-    tabifyDockWidget(m_overviewDock, m_editorDock);
-    tabifyDockWidget(m_overviewDock, m_qualityDashboardDock);
-    m_editorDock->hide();
+    m_overviewDock->setMinimumWidth(240);
+    m_layersDock->show();
+    m_browserDock->show();
+    m_layersDock->raise();
+    m_overviewDock->show();
     m_overviewDock->raise();
-    m_roadmapDock->hide();
+    addDockWidget(Qt::RightDockWidgetArea, m_toolboxDock);
+    m_toolboxDock->show();
 
-    // 工具栏：重新停靠到顶部并恢复可见
-    for (QToolBar *bar : std::as_const(m_toolbars)) {
-        addToolBar(Qt::TopToolBarArea, bar);
-        bar->setVisible(true);
+    // Only result tables share the lower tray. They appear when a check is run.
+    addDockWidget(Qt::BottomDockWidgetArea, m_allChecksDock);
+    for (QDockWidget *dock : {static_cast<QDockWidget *>(m_topologyDock),
+                             static_cast<QDockWidget *>(m_attributeDock),
+                             static_cast<QDockWidget *>(m_eventDock)})
+        tabifyDockWidget(m_allChecksDock, dock);
+
+    const QRect area = screen() ? screen()->availableGeometry() : QRect(0, 0, 1280, 800);
+    const QList<QPair<QDockWidget *, QSize>> floating = {
+        {m_qualityDashboardDock, QSize(720, 720)}, {m_editorDock, QSize(460, 680)},
+        {m_roadmapDock, QSize(760, 600)}
+    };
+    for (const auto &component : floating) {
+        auto *dock = component.first;
+        addDockWidget(Qt::RightDockWidgetArea, dock);
+        dock->setFloating(true);
+        dock->resize(component.second.boundedTo(area.size() - QSize(48, 80)));
+        dock->move(area.center() - QPoint(dock->width() / 2, dock->height() / 2));
+        dock->hide();
     }
+}
 
+void MainWindow::resetLayout()
+{
+    arrangeComponentDocks();
+    for (auto *bar : std::as_const(m_toolbars)) {
+        addToolBar(Qt::TopToolBarArea, bar);
+        bar->show();
+    }
     applyDefaultDockSizes();
-
     m_canvas->fitToBounds();
-    addEvent(tr("已重置界面布局"), EventKind::Info);
+    addEvent(tr("已恢复工具箱与独立组件布局"), EventKind::Info);
 }
 
 void MainWindow::toggleFullScreen()
@@ -3161,10 +3121,10 @@ void MainWindow::showEvent(QShowEvent *event)
 // （地板）与窗口尺寸约束，两者配合才能既给出合理默认值，又允许用户拖动。
 void MainWindow::applyDefaultDockSizes()
 {
-    resizeDocks({ m_browserDock, m_layersDock }, { 268, 268 }, Qt::Horizontal);
-    // 430 是「希望值」，但在 1280×800 逻辑分辨率上它会让右侧停靠区溢出窗口
-    // 右缘（末列被裁掉）；380 是这块屏幕上能完整显示的宽度。
-    resizeDocks({ m_overviewDock }, { 380 }, Qt::Horizontal);
+    resizeDocks({m_layersDock, m_overviewDock}, {260, 260}, Qt::Horizontal);
+    resizeDocks({m_layersDock, m_overviewDock}, {320, 240}, Qt::Vertical);
+    resizeDocks({m_toolboxDock}, {290}, Qt::Horizontal);
+    resizeDocks({m_allChecksDock}, {250}, Qt::Vertical);
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)

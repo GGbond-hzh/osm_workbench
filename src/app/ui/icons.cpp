@@ -35,7 +35,24 @@ QIcon makeIcon(const QString &key, const QColor &color, int size)
     p.setBrush(Qt::NoBrush);
 
     // ---- 文件类 ----
-    if (key == QLatin1String("check")) {
+    if (key == QLatin1String("toolbox")) {
+        p.drawRoundedRect(QRectF(3, 8, 18, 12), 3, 3);
+        p.drawRoundedRect(QRectF(8, 4, 8, 5), 2, 2);
+        p.drawLine(QPointF(3, 12), QPointF(21, 12));
+        p.setBrush(color);
+        p.drawRoundedRect(QRectF(10, 10.5, 4, 4), 1, 1);
+    } else if (key == QLatin1String("search")) {
+        p.drawEllipse(QRectF(4, 3, 12, 12));
+        p.drawLine(QPointF(14, 14), QPointF(20, 20));
+    } else if (key == QLatin1String("sparkle")) {
+        QPainterPath star;
+        star.moveTo(11, 3); star.quadTo(11, 11, 19, 11);
+        star.quadTo(11, 11, 11, 19); star.quadTo(11, 11, 3, 11);
+        star.quadTo(11, 11, 11, 3);
+        p.drawPath(star);
+        p.drawLine(QPointF(19, 3), QPointF(19, 7));
+        p.drawLine(QPointF(17, 5), QPointF(21, 5));
+    } else if (key == QLatin1String("check")) {
         p.drawRoundedRect(QRectF(3, 3, 18, 18), 3, 3);
         p.drawPolyline(QPolygonF({QPointF(6, 12), QPointF(10, 16), QPointF(18, 7)}));
     } else if (key == QLatin1String("new")) {

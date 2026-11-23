@@ -16,12 +16,14 @@
 #include "ui/formatutils.h"
 #include "ui/thememanager.h"
 #include "ui/widgets/statcardwidget.h"
+#include "ui/widgets/collapsiblesection.h"
 
 #include <QFontDatabase>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QLabel>
+#include <QScrollArea>
 #include <QVBoxLayout>
 
 namespace app {
@@ -103,11 +105,16 @@ OverviewDock::OverviewDock(AppController *ctrl, QWidget *parent)
     QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     m_resultText->setFont(mono);
     resultLayout->addWidget(m_resultText);
-    layout->addWidget(resultGroup);
+    layout->addWidget(collapsibleSection(tr("解析详情"), QStringLiteral("OverviewDetails"), resultGroup, content));
 
     layout->addStretch(1);
-    content->setMinimumWidth(260);
-    setWidget(content);
+    content->setMinimumWidth(220);
+    // The compact inspector can be resized independently of the map.
+    auto *scroll = new QScrollArea(this);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidget(content);
+    setWidget(scroll);
 
     // 主题变化时重新给标签上色（自绘卡片由 StatCardWidget 自己处理）
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [this] {

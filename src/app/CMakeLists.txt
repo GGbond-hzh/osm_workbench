@@ -100,12 +100,17 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/widgets/statcardwidget.h
     ui/widgets/qualitycharts.cpp
     ui/widgets/qualitycharts.h
+    ui/widgets/taskprogresswidget.cpp
+    ui/widgets/taskprogresswidget.h
+    ui/widgets/collapsiblesection.h
     ui/widgets/tagbardelegate.cpp
     ui/widgets/tagbardelegate.h
 
     # ---- 停靠面板 ----
     ui/docks/overviewdock.cpp
     ui/docks/overviewdock.h
+    ui/docks/toolboxdock.cpp
+    ui/docks/toolboxdock.h
     ui/docks/tagdistributiondock.cpp
     ui/docks/tagdistributiondock.h
     ui/docks/propertiesdock.cpp
