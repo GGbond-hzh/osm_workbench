@@ -16,7 +16,7 @@
 # 这两个文件的测试目标都得带上同一份实现，否则链接期才会报缺符号。
 set(OSM_APP_LAYERSTYLE ${CMAKE_SOURCE_DIR}/src/app/layerstyle.cpp)
 
-foreach(test_name tst_qualityscore tst_pbfparser tst_model tst_xmlparser tst_io tst_stats tst_topology tst_cleaner tst_attributeclean tst_featureid tst_fields tst_feature tst_crs tst_datasourceuri tst_memoryprovider tst_providerregistry tst_postgresprovider tst_projectfile)
+foreach(test_name tst_qualityscore tst_pbfparser tst_model tst_xmlparser tst_io tst_navformat tst_stats tst_topology tst_cleaner tst_attributeclean tst_featureid tst_fields tst_feature tst_crs tst_datasourceuri tst_memoryprovider tst_providerregistry tst_postgresprovider tst_projectfile)
     qt_add_executable(${test_name} ${test_name}.cpp)
     target_link_libraries(${test_name} PRIVATE osm_core Qt6::Test)
     add_test(NAME ${test_name} COMMAND ${test_name})
@@ -52,6 +52,14 @@ add_test(NAME cli_clean_smoke
 set_tests_properties(cli_clean_smoke PROPERTIES
     PASS_REGULAR_EXPRESSION
         "自动清洗: 孤立节点 -1、重复节点 -1（1 组）、悬挂端点接上 1（并入既有节点 0）、删除退化路径 0;清洗后复检: 悬挂边 1（确认断链 0）、孤立节点 0、重复节点组 0")
+
+# 导航格式冒烟：样例含 1 条 highway way 与 1 个 amenity POI，验证 CLI
+# 与核心格式读取器连接后输出的计数和 .osmnav 文件都真实存在。
+set(CLI_NAV_SMOKE_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/cli_nav_smoke.osmnav")
+add_test(NAME cli_nav_smoke
+         COMMAND osm_cli ${CMAKE_SOURCE_DIR}/data/sample/sample.osm --nav ${CLI_NAV_SMOKE_OUTPUT})
+set_tests_properties(cli_nav_smoke PROPERTIES
+    PASS_REGULAR_EXPRESSION "导航数据已写入:.*路网 1、POI 1")
 
 # tst_exportworker 直接编译 app 侧的 ExportWorker 实现
 qt_add_executable(tst_exportworker

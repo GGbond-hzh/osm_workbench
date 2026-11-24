@@ -182,11 +182,13 @@ Ninja 要求 `cl.exe` 已在 PATH 里（先跑一次 `vcvars64.bat`），否则�
 ```
 osm_cli <input.osm|input.pbf|input.osmx> [-o out.osmx] [--json out.json] [--stats]
         [--topology] [--topology-csv out.csv] [--clean]
+        [--nav out.osmnav]
 ```
 
 - `<input>`：输入文件（.osm XML、.pbf 二进制或 .osmx 中间格式）
 - `-o/--output <file>`：输出 .osmx 中间格式
 - `--json <file>`：导出 JSON 调试文件
+- `--nav <file>`：导出标准化导航数据 `.osmnav`（路网 / POI / ID 偏移索引 / 名称倒排索引）
 - `--stats`：打印统计（节点/路径/关系数、标签分布 Top20、耗时、峰值内存）
 - `--topology`：拓扑检查（悬挂边 / 孤立节点 / 重复节点），打印摘要与每类前 30 条明细
 - `--topology-csv <file>`：把完整问题清单写成 CSV（UTF-8 BOM，Excel 可直接打开）
@@ -197,6 +199,7 @@ osm_cli <input.osm|input.pbf|input.osmx> [-o out.osmx] [--json out.json] [--stat
 
 ```bash
 osm_cli data/sample/sample.osm -o out.osmx --json out.json --stats
+osm_cli data/sample/sample.osm --nav out.osmnav
 osm_cli data/sample/topology_sample.osm --topology
 osm_cli data/hubei260926/hubei-260926.osm.pbf --topology --topology-csv docs/reports/topology_hubei.csv
 osm_cli data/sample/topology_sample.osm --clean -o cleaned.osmx
@@ -239,6 +242,18 @@ osm_cli data/sample/topology_sample.osm --clean -o cleaned.osmx
 ## 中间格式 .osmx
 
 自定义二进制格式：magic "OSMX"(4B) + version(quint32, LittleEndian) + 分段存储（header → nodes → ways → relations）。详见 [docs/design/osm-parser-design.md](docs/design/osm-parser-design.md)。
+
+## 标准化导航格式 .osmnav（作业3）
+
+`.osmnav` 把路网、POI 和查询索引统一到一个面向导航消费的派生文件中：256 字节定长头记录版本、坐标系、轴序、投影、生成时间、源文件和全部段偏移；路网段保存源 way ID、等级、名称、单双向、km/h 限速、首尾拓扑节点与完整折线；POI 段保存源 node ID、分类、名称、地址与坐标；索引段提供源 OSM ID → 记录偏移和规范化名称倒排索引。路网/POI 段保持顺序布局，既可流式遍历，也可通过索引按 ID 随机读取。
+
+核心实现位于 `src/core/io/format/navformat.h`、`navdata.*`、`navwriter.*`、`navreader.*`，并已接入 CLI：
+
+```bash
+osm_cli data/sample/sample.osm --nav out.osmnav
+```
+
+CLI 会打印实际写入的路网/POI 数。完整字节布局、字段枚举、抽取规则、索引语义与版本策略见 [docs/design/navigation-data-format.md](docs/design/navigation-data-format.md)。
 
 ## 工程文件 .osmwp（只存配置，不存数据）
 

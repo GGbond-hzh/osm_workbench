@@ -20,6 +20,10 @@ add_library(osm_core STATIC
     io/format/osmbinarywriter.cpp
     io/format/osmjsonexporter.cpp
     io/format/projectfile.cpp
+    io/format/navdata.cpp
+    io/format/navwire.cpp
+    io/format/navreader.cpp
+    io/format/navwriter.cpp
     algo/stats/osmstats.cpp
     algo/qa/topologycheck.cpp
     algo/qa/attributecheck.cpp
