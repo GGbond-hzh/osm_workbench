@@ -2,9 +2,9 @@
 // main.cpp（CLI）—— 命令行程序 osm_cli 的入口
 // 所属：src/cli（osm_cli 可执行目标）
 //
-// 作用：解析命令行参数（-o 写 .osmx、--json 写 JSON、--stats 打印统计、
-//       --topology 跑拓扑检查、--topology-csv 导出问题清单、--clean 自动清洗）；
-//       读取 .osm/.pbf（经解析器）或 .osmx（经读取器）；QSaveFile 原子写产物；
+// 作用：解析命令行参数（-o 写 .osmx、--json 写 JSON、--nav 写 .osmnav、
+//       --stats 打印统计、--topology 跑拓扑检查、--topology-csv 导出问题清单、
+//       --clean 自动清洗）；读取 .osm/.pbf 或 .osmx；QSaveFile 原子写产物；
 //       打印元素计数、标签分布 Top20、拓扑问题清单、清洗统计、处理耗时与峰值内存；
 //       退出码 0/1/2。
 // 思路：Windows 下先 SetConsoleOutputCP(CP_UTF8) 防中文乱码；计时在解析/
@@ -16,6 +16,8 @@
 #include "io/format/osmbinaryreader.h"
 #include "io/format/osmbinarywriter.h"
 #include "io/format/osmjsonexporter.h"
+#include "io/format/navdata.h"
+#include "io/format/navwriter.h"
 #include "data/osm/osmdata.h"
 #include "io/parser/osmparser.h"
 #include "algo/qa/topologycheck.h"
@@ -208,6 +210,10 @@ int main(int argc, char *argv[])
                                      QStringLiteral("同时导出 JSON 调试文件"), QStringLiteral("file"));
     const QCommandLineOption statsOpt(QStringLiteral("stats"),
                                       QStringLiteral("打印统计信息（节点/路径/关系数、标签分布、耗时、峰值内存）"));
+    const QCommandLineOption navOpt(
+        QStringLiteral("nav"),
+        QStringLiteral("导出标准化导航数据 .osmnav（路网 / POI / ID 与名称索引）"),
+        QStringLiteral("file"));
     const QCommandLineOption topologyOpt(
         QStringLiteral("topology"),
         QStringLiteral("执行拓扑检查（悬挂边 / 孤立节点 / 重复节点）并打印问题清单"));
@@ -220,6 +226,7 @@ int main(int argc, char *argv[])
                        "结果用于后续 -o、--json 与 --stats 的输出"));
     parser.addOption(outputOpt);
     parser.addOption(jsonOpt);
+    parser.addOption(navOpt);
     parser.addOption(statsOpt);
     parser.addOption(topologyOpt);
     parser.addOption(topologyCsvOpt);
@@ -379,6 +386,32 @@ int main(int argc, char *argv[])
             return 1;
         }
         jsonFile.commit();
+    }
+
+    if (parser.isSet(navOpt)) {
+        osm::nav::NavDataset navData;
+        osm::nav::NavBuildReport navReport;
+        if (!osm::nav::buildNavDataset(data, navData, &navReport, &error)) {
+            QTextStream(stderr) << "导航数据构建失败: " << error << '\n';
+            return 1;
+        }
+        QSaveFile navFile(parser.value(navOpt));
+        if (!navFile.open(QIODevice::WriteOnly)) {
+            QTextStream(stderr) << "无法写入导航数据文件: " << parser.value(navOpt) << '\n';
+            return 1;
+        }
+        osm::nav::NavWriter navWriter;
+        if (!navWriter.write(navFile, navData, &error)) {
+            QTextStream(stderr) << "导航数据导出失败: " << error << '\n';
+            return 1;
+        }
+        if (!navFile.commit()) {
+            QTextStream(stderr) << "导航数据保存失败: " << navFile.errorString() << '\n';
+            return 1;
+        }
+        QTextStream(stdout) << "导航数据已写入: " << parser.value(navOpt)
+                              << "（路网 " << navReport.emittedRoads
+                              << "、POI " << navReport.emittedPois << "）\n";
     }
 
     if (parser.isSet(statsOpt)) {
