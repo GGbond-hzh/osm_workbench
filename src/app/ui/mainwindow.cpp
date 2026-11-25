@@ -824,6 +824,7 @@ void MainWindow::registerHandlers()
         { QStringLiteral("job2.attr.roadname"), [this] { actAttributes(0); } },
         { QStringLiteral("job2.attr.roadclass"), [this] { actAttributes(1); } },
         { QStringLiteral("job2.attr.oneway"), [this] { actAttributes(2); } },
+        { QStringLiteral("job3.format.spec"), [this] { actShowNavigationFormatInfo(); } },
         { QStringLiteral("edit.session"), [this] {
             if (m_ctrl->editing()) {
                 if (!m_editorDock->canLeave()) return;
@@ -858,6 +859,8 @@ void MainWindow::registerHandlers()
           [this] { actExport(QStringLiteral("osmx")); } },
         { QStringLiteral("file.export.json"),
           [this] { actExport(QStringLiteral("json")); } },
+        { QStringLiteral("file.export.normalized"),
+          [this] { actExport(QStringLiteral("osmnav")); } },
         { QStringLiteral("file.quit"), [this] { close(); } },
         { QStringLiteral("view.theme.toggle"), [this] { actToggleTheme(); } },
         { QStringLiteral("view.zoomin"), [this] { actZoomIn(); } },
@@ -1889,24 +1892,33 @@ void MainWindow::actExport(const QString &format)
     }
 
     // format 为空 = 「由用户在对话框里选」：工具栏的「导出…」走这条，过滤列表里
-    // 同时给出两种格式，第一项是对话框默认选中的那个。非空 = 菜单里那两条
-    // 「导出为 OSMX…」「导出为 JSON…」已经指定了格式。
+    // 同时给出三种格式，第一项是对话框默认选中的那个。非空 = 菜单里
+    // 指定的 OSMX、JSON 或标准化导航数据格式。
     const bool chooseInDialog = format.isEmpty();
 
     QString filter;
     QString defaultSuffix;
     QString caption;
     if (chooseInDialog) {
-        // 两个过滤器之间用 ';;' 分隔，第一项为默认项，默认后缀须与之保持一致
-        filter = tr("OSMX 二进制中间格式 (*.osmx);;JSON 调试文件 (*.json)");
+        // 过滤器之间用 ';;' 分隔，第一项为默认项，默认后缀须与之保持一致
+        filter = tr("OSMX 二进制中间格式 (*.osmx);;JSON 调试文件 (*.json);;");
+        filter += tr("标准化导航数据 (*.osmnav)");
         defaultSuffix = QStringLiteral("osmx");
         caption = tr("导出解析结果");
     } else {
-        const bool asJson = (format != QLatin1String("osmx"));
-        filter = asJson ? tr("JSON 调试文件 (*.json)")
-                        : tr("OSMX 二进制中间格式 (*.osmx)");
-        defaultSuffix = asJson ? QStringLiteral("json") : QStringLiteral("osmx");
-        caption = tr("导出为 %1").arg(asJson ? tr("JSON") : tr("OSMX"));
+        if (format == QLatin1String("osmnav")) {
+            filter = tr("标准化导航数据 (*.osmnav)");
+            defaultSuffix = QStringLiteral("osmnav");
+            caption = tr("导出为标准化导航数据");
+        } else if (format == QLatin1String("json")) {
+            filter = tr("JSON 调试文件 (*.json)");
+            defaultSuffix = QStringLiteral("json");
+            caption = tr("导出为 JSON");
+        } else {
+            filter = tr("OSMX 二进制中间格式 (*.osmx)");
+            defaultSuffix = QStringLiteral("osmx");
+            caption = tr("导出为 OSMX");
+        }
     }
 
     caption = tr("导出左侧勾选的 %1 个文件图层（合并为一个文件）").arg(sources.size());
@@ -1925,15 +1937,21 @@ void MainWindow::actExport(const QString &format)
     // 后缀）时，退回他在对话框里选中的过滤器，再退不回就用默认格式。口径必须与
     // ExportWorker 一致——那边也是纯按输出文件后缀分派（exportworker.cpp:108）。
     QString suffix = QFileInfo(path).suffix().toLower();
-    const bool known = (suffix == QLatin1String("osmx") || suffix == QLatin1String("json"));
+    const bool known = (suffix == QLatin1String("osmx") || suffix == QLatin1String("json")
+                        || suffix == QLatin1String("osmnav"));
     if (!known) {
-        suffix = selectedFilter.contains(QLatin1String("json"), Qt::CaseInsensitive)
-                     ? QStringLiteral("json") : defaultSuffix;
+        if (selectedFilter.contains(QLatin1String("osmnav"), Qt::CaseInsensitive))
+            suffix = QStringLiteral("osmnav");
+        else if (selectedFilter.contains(QLatin1String("json"), Qt::CaseInsensitive))
+            suffix = QStringLiteral("json");
+        else
+            suffix = defaultSuffix;
     }
     if (!path.endsWith(QLatin1Char('.') + suffix, Qt::CaseInsensitive))
         path += QLatin1Char('.') + suffix;
 
-    const QString formatName = (suffix == QLatin1String("json")) ? tr("JSON") : tr("OSMX");
+    const QString formatName = suffix == QLatin1String("osmnav") ? tr("标准化导航数据 .osmnav")
+                           : suffix == QLatin1String("json") ? tr("JSON") : tr("OSMX");
     addEvent(tr("导出左侧勾选的 %1 个完整文件图层，合并为 %2 → %3")
                  .arg(sources.size()).arg(formatName, QFileInfo(path).fileName()),
              EventKind::Info);
@@ -2119,6 +2137,21 @@ void MainWindow::actShowRoadmap()
     addEvent(tr("已打开功能路线图面板"), EventKind::Info);
 }
 
+void MainWindow::actShowNavigationFormatInfo()
+{
+    const QString text = tr(
+        "<p><b>标准化导航数据格式 .osmnav v1 已实现。</b></p>"
+        "<p>文件由 256 字节定长头、元数据、路网记录、POI 记录、"
+        "ID 偏移索引和名称倒排索引组成，坐标固定为 EPSG:4326、经度在前。</p>"
+        "<p><b>桌面界面</b>：使用「文件 → 标准化导航数据导出…」，"
+        "或工具栏「导出…」选择 .osmnav。导出针对左侧勾选的文件图层，"
+        "后台执行并支持取消。</p>"
+        "<p><b>命令行</b>：<code>osm_cli input.osm --nav output.osmnav</code></p>"
+        "<p><b>规范文档</b>：<code>docs/design/navigation-data-format.md</code><br>"
+        "<b>核心实现</b>：<code>src/core/io/format/nav*.h/.cpp</code></p>");
+    showNotice(this, QMessageBox::Information, tr("标准化导航数据格式"), text, true);
+}
+
 void MainWindow::actShowManual()
 {
     const QString text = tr(
@@ -2135,7 +2168,7 @@ void MainWindow::actShowManual()
         "「标签分布」显示出现次数最多的标签键，「解析信息」汇总文件与范围信息，"
         "「事件日志」记录每一步操作。</li>"
         "<li><b>导出结果</b>：点工具栏的「导出…」，在保存对话框里选择格式"
-        "（OSMX 二进制中间格式 / JSON）；菜单「文件 → 导出为 OSMX…/导出为 JSON…」"
+        "（OSMX / JSON / 标准化导航数据 .osmnav）；菜单「文件 → 标准化导航数据导出…」"
         "可直接指定格式。导出左侧勾选的完整文件图层，多个文件合并为一个；节点、路径、关系子项仅控制显示。"
         "中央画布按实际经纬度叠加多个文件的道路、建筑、水域等要素，"
         "图层面板还可分别控制每个文件的节点、路径和关系。</li>"
@@ -2314,9 +2347,13 @@ void MainWindow::onExportFinished(const QString &path, double elapsedMs, qint64 
 {
     // 把「实际写出去的是什么」讲清楚：节点/路径/关系数与数据来源都写进日志，
     // 用户拿它和清洗前的统计一对，就知道导出的是不是清洗后的数据
-    addEvent(tr("导出完成：%1（节点 %2 / 路径 %3 / 关系 %4，其中 %5 个图层取自"
-                "工作区数据；耗时 %6）")
-                 .arg(QFileInfo(path).fileName(), formatCount(nodes), formatCount(ways),
+    const bool navigationExport = QFileInfo(path).suffix().compare(
+        QLatin1String("osmnav"), Qt::CaseInsensitive) == 0;
+    const QString kind = navigationExport ? tr("标准化导航数据 .osmnav，已生成路网、POI 与索引")
+                                         : tr("完整数据");
+    addEvent(tr("导出完成：%1（%2；源数据节点 %3 / 路径 %4 / 关系 %5，其中 %6 个图层取自"
+                "工作区数据；耗时 %7）")
+                 .arg(QFileInfo(path).fileName(), kind, formatCount(nodes), formatCount(ways),
                       formatCount(relations), QString::number(workspaceLayers),
                       formatElapsed(static_cast<qint64>(elapsedMs))),
              EventKind::Success);
@@ -2807,6 +2844,7 @@ void MainWindow::updateActionStates()
     m_actions.value(QStringLiteral("file.export.choose"))->setText(tr("导出勾选图层…"));
     m_actions.value(QStringLiteral("file.export.osmx"))->setText(tr("导出勾选图层为 OSMX…"));
     m_actions.value(QStringLiteral("file.export.json"))->setText(tr("导出勾选图层为 JSON…"));
+    m_actions.value(QStringLiteral("file.export.normalized"))->setText(tr("导出勾选图层为标准化导航数据…"));
 
     auto setEnabled = [this](const char *id, bool enabled) {
         if (QAction *action = m_actions.value(QString::fromLatin1(id)))
@@ -2863,6 +2901,13 @@ void MainWindow::updateActionStates()
     setEnabled("file.export.json", !busy && !m_ctrl->checkedExportFiles().isEmpty());
     if (auto *action = m_actions.value(QStringLiteral("file.export.json"))) {
         action->setToolTip(tr("导出左侧勾选的 %1 个完整文件图层；多个文件合并为一个。包含已应用的编辑；子项勾选仅控制地图显示。")
+                               .arg(m_ctrl->checkedExportFiles().size()));
+        action->setStatusTip(action->toolTip());
+    }
+    setEnabled("file.export.normalized", !busy && !m_ctrl->checkedExportFiles().isEmpty());
+    if (auto *action = m_actions.value(QStringLiteral("file.export.normalized"))) {
+        action->setToolTip(tr("按 .osmnav v1 导出左侧勾选的 %1 个文件图层，"
+                              "生成路网、POI、ID 索引和名称索引。包含已应用的编辑与自动清洗结果。")
                                .arg(m_ctrl->checkedExportFiles().size()));
         action->setStatusTip(action->toolTip());
     }

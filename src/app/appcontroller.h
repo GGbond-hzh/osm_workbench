@@ -169,7 +169,7 @@ public:
     Q_INVOKABLE void parse();
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void clearStatistics();
-    // 合并导出左侧勾选的完整文件到目标路径（格式由目标扩展名决定：.osmx / .json）
+    // 合并导出左侧勾选的完整文件到目标路径（.osmx / .json / .osmnav）
     Q_INVOKABLE void exportTo(const QUrl &saveUrl);
     // 关闭当前文件：清空数据、统计、标签分布与进度（忙碌时不做任何事）
     Q_INVOKABLE void clearFile();

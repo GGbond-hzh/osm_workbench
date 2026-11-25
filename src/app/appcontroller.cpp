@@ -510,7 +510,9 @@ void AppController::exportTo(const QUrl &saveUrl)
     }
     m_exportLayerIds.clear();
     for (const auto &layer : m_fileLayers) if (layer.visible) m_exportLayerIds.append(layer.id);
-    setTaskPhase(tr("导出文件"));
+    const bool navigationExport = QFileInfo(outputPath).suffix().compare(
+        QLatin1String("osmnav"), Qt::CaseInsensitive) == 0;
+    setTaskPhase(navigationExport ? tr("导出标准化导航数据") : tr("导出文件"));
     m_busy = true;
     emit busyChanged();
     m_progress = 0;

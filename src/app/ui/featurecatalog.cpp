@@ -123,26 +123,23 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     add(D(F(QStringLiteral("file.close"), tr("关闭当前文件"), kFile, Impl, NoJob,
              QStringLiteral("close"), {}, 50, QKeySequence::Close),
           tr("关闭当前文件并清空统计与标签分布")));
-    // 工具栏上只有这一个「导出…」按钮：它弹出的保存对话框里同时列出两种格式，
-    // 由用户在对话框里挑。菜单里另有下面两条固定格式的条目——已经知道自己要哪种
-    // 格式时走菜单，可以少一次选择。
+    // 工具栏「导出…」同时列出 OSMX、JSON 与 .osmnav；菜单里另有固定格式条目。
     add(D(F(QStringLiteral("file.export.choose"), tr("导出…"), {}, Impl, NoJob,
              QStringLiteral("export"), QStringLiteral("file"), 60, QKeySequence(), tr("导出…")),
-          tr("导出当前解析结果，在保存对话框中选择输出格式（OSMX 二进制中间格式 / JSON）")));
+          tr("导出当前解析结果，在保存对话框中选择 OSMX、JSON 或标准化导航数据 .osmnav")));
     add(D(F(QStringLiteral("file.export.osmx"), tr("导出为 OSMX（二进制中间格式）…"), kFile, Impl, NoJob,
              QStringLiteral("export"), {}, 61, QKeySequence()),
           tr("把当前数据写成本工程的二进制中间格式 .osmx，含幻数、版本与要素数据")));
     add(D(F(QStringLiteral("file.export.json"), tr("导出为 JSON…"), kFile, Impl, NoJob,
              {}, {}, 70, QKeySequence(Qt::CTRL | Qt::Key_E)),
           tr("把当前数据导出为 JSON，采用流式写出以控制大文件的内存峰值")));
-    add(D(F(QStringLiteral("file.export.normalized"), tr("标准化导航数据导出…"), kFile, Plan, J3,
+    add(D(F(QStringLiteral("file.export.normalized"), tr("标准化导航数据导出…"), kFile, Impl, J3,
              QStringLiteral("export"), {}, 80),
-          tr("按标准化导航数据格式导出路网 / POI / 索引，供后续导航应用消费"),
-          tr("先写 .osmnav 中间格式（定长头 + 变长记录 + 偏移索引），再由各导出后端"
-             "读取该格式生成 GeoJSON / SQLite / 自定义文本。字段定义集中在 "
-             "src/core/format/navformat.h，保证「导出即所见」。"),
-          tr(".osmnav 文件 + 各格式导出产物"),
-          { QStringLiteral("src/core/format"), QStringLiteral("src/core/io") }));
+          tr("按 .osmnav v1 导出路网 / POI / ID 偏移索引和名称倒排索引"),
+          tr("后台合并左侧勾选的完整文件图层，先按 OSM way/node 规范化路网和 POI，"
+             "再写入 256 字节定长头、变长记录与持久化索引。包含已应用的编辑和自动清洗结果。"),
+          tr("标准化导航数据文件 .osmnav"),
+          { QStringLiteral("src/core/io/format"), QStringLiteral("src/app/exportworker.cpp") }));
     add(D(F(QStringLiteral("file.quit"), tr("退出"), kFile, Impl, NoJob,
              {}, {}, 90, QKeySequence::Quit),
           tr("退出程序；若正在解析或导出，会先请求取消并等待线程回收")));
@@ -366,16 +363,16 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     // ------------------------------------------------------------------
     // 工具 / 标准化与导出（第3次作业）
     // ------------------------------------------------------------------
-    add(D(F(QStringLiteral("job3.format.spec"), tr("标准化导航数据格式…"), g3b, Plan, J3,
+    add(D(F(QStringLiteral("job3.format.spec"), tr("标准化导航数据格式…"), g3b, Impl, J3,
              {}, {}, 10),
-          tr("设计并生成统一的路网 / POI / 索引中间格式 .osmnav"),
+          tr("查看已实现的 .osmnav v1 统一路网 / POI / 索引格式及其导出入口"),
           tr("文件结构为「定长头 + 变长记录 + 偏移索引」：头部记录坐标系、投影参"
              "数、生成时间、数据来源与版本号；主体分三段——路网段（等级、名称、"
              "单双向、限速、拓扑连接）、POI 段（分类、名称、地址、坐标）、索引段"
              "（要素 ID → 记录偏移、名称倒排索引）。可流式顺序读，也可按 ID 随机"
              "读。"),
           tr("格式规范文档 + 读写实现 + 往返一致性测试"),
-          { QStringLiteral("src/core/format"), QStringLiteral("src/core/io") }));
+          { QStringLiteral("src/core/io/format"), QStringLiteral("docs/design/navigation-data-format.md") }));
     add(D(F(QStringLiteral("job3.export.geojson"), tr("导出为 GeoJSON…"), g3b, Plan, J3,
              {}, {}, 20),
           tr("按 RFC 7946 导出为通用 GeoJSON"),
