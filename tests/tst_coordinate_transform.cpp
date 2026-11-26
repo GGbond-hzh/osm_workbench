@@ -8,6 +8,7 @@
 // ============================================================================
 
 #include "data/geometry/CoordinateTransform.h"
+#include "data/geometry/CrsCatalog.h"
 
 #include <QtTest>
 
@@ -54,6 +55,8 @@ private slots:
     void webMercatorClamp();
     void webMercatorRoundTrip();
     void distanceMeters();
+    void crsCatalogProjectionsMatchProj();
+    void crsCatalogRoundTrip();
 };
 
 void TestCoordinateTransform::gcj02KnownPoints()
@@ -268,6 +271,68 @@ void TestCoordinateTransform::distanceMeters()
 
     QCOMPARE(core::CoordinateTransform::distanceMeters({ 1.0, 2.0 }, { 1.0, 2.0 }),
              0.0);
+}
+
+
+// 与 pyproj 3.7.2 的参考值对照（见验证报告）：UTM、CGCS2000 高斯-克吕格、
+// World Mercator。容差 1 mm——级数截断在毫米级，超过就说明公式或参数写错。
+void TestCoordinateTransform::crsCatalogProjectionsMatchProj()
+{
+    struct Case { const char *authId; core::LonLat point; double x; double y; };
+    const Case cases[] = {
+        { "EPSG:32650", { 114.0, 30.0 }, 210590.346764, 3322575.904385 },
+        { "EPSG:32650", { 116.3912757, 39.9062170 }, 447968.286861, 4417525.630082 },
+        { "EPSG:32750", { 114.0, 30.0 }, 210590.346764, 13322575.904385 },
+        { "EPSG:4547", { 114.0, 30.0 }, 500000.0, 3320113.397845 },
+        { "EPSG:4547", { 116.3912757, 39.9062170 }, 704489.960769, 4421854.412605 },
+        { "EPSG:3395", { 114.0, 30.0 }, 12690421.950433, 3482189.085409 },
+        { "EPSG:3857", { 116.3912757, 39.9062170 }, 12956617.543704, 4852323.333826 },
+    };
+    for (const auto &c : cases) {
+        const core::CrsSpec *crs = core::findCrs(QString::fromLatin1(c.authId));
+        QVERIFY2(crs, c.authId);
+        core::CrsPoint out;
+        QVERIFY(core::toCrs(*crs, c.point, &out));
+        QVERIFY2(std::abs(out.x - c.x) < 1e-3,
+                 qPrintable(QStringLiteral("%1 x: %2 vs %3")
+                                .arg(QString::fromLatin1(c.authId))
+                                .arg(out.x, 0, 'f', 6).arg(c.x, 0, 'f', 6)));
+        QVERIFY2(std::abs(out.y - c.y) < 1e-3,
+                 qPrintable(QStringLiteral("%1 y: %2 vs %3")
+                                .arg(QString::fromLatin1(c.authId))
+                                .arg(out.y, 0, 'f', 6).arg(c.y, 0, 'f', 6)));
+    }
+    // 地理坐标系：CGCS2000 与 WGS84 按同一坐标处理
+    const core::CrsSpec *cgcs = core::findCrs(QStringLiteral("EPSG:4490"));
+    QVERIFY(cgcs);
+    core::CrsPoint geo;
+    QVERIFY(core::toCrs(*cgcs, { 114.25, 30.5 }, &geo));
+    QVERIFY(near(geo.x, 114.25, 1e-9));
+    QVERIFY(near(geo.y, 30.5, 1e-9));
+}
+
+void TestCoordinateTransform::crsCatalogRoundTrip()
+{
+    const char *ids[] = { "EPSG:32650", "EPSG:32750", "EPSG:4547", "EPSG:3395",
+                          "EPSG:3857", "EPSG:4490" };
+    for (const char *id : ids) {
+        const core::CrsSpec *crs = core::findCrs(QString::fromLatin1(id));
+        QVERIFY2(crs, id);
+        for (double lon = 112.0; lon <= 118.0; lon += 1.0) {
+            for (double lat = 28.0; lat <= 34.0; lat += 1.0) {
+                core::CrsPoint projected;
+                QVERIFY(core::toCrs(*crs, { lon, lat }, &projected));
+                core::LonLat back;
+                QVERIFY(core::fromCrs(*crs, projected, &back));
+                QVERIFY2(std::abs(back.lon - lon) < 1e-9 && std::abs(back.lat - lat) < 1e-9,
+                         qPrintable(QStringLiteral("%1 往返 (%2,%3) → (%4,%5)")
+                                        .arg(QString::fromLatin1(id))
+                                        .arg(lon).arg(lat)
+                                        .arg(back.lon, 0, 'f', 9)
+                                        .arg(back.lat, 0, 'f', 9)));
+            }
+        }
+    }
 }
 
 QTEST_GUILESS_MAIN(TestCoordinateTransform)

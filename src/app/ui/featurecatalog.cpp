@@ -346,16 +346,16 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     // ------------------------------------------------------------------
     add(D(F(QStringLiteral("job3.coord.convert"), tr("坐标转换工具（WGS84 / GCJ02 / BD09）"),
              g3a, Impl, J3, {}, {}, 10),
-          tr("在 WGS84、火星坐标 GCJ02、百度坐标 BD09 之间互转"),
+          tr("在 WGS84、CGCS2000、火星坐标 GCJ02、百度坐标 BD09 之间互转"),
           tr("WGS84→GCJ02 采用公开的偏移量解析式：先由纬度算出多项式系数，再叠加"
              "长周期正弦项得到 dLat / dLon，并对中国境外坐标直接返回原值。"
              "GCJ02→WGS84 没有闭式逆解，用不动点迭代（通常 2–3 次收敛）；"
              "GCJ02↔BD09 为固定极坐标变换。精度验证见 docs/reports/"
              "coord-transform-validation.md。"),
-          tr("右侧「坐标转换」面板的「重投影图层…」：对话框里选输入图层与目标"
-             "坐标系，确认后生成一张完整的只读内存图层（不抽样），需要时在图层"
-             "列表选中它点「导出」写盘；源坐标系按文件自动识别"
-             "（OSM 规范恒为 WGS84，米制值会被判为不可转换）；"
+          tr("工具箱「坐标与投影 → 坐标转换」或右侧面板的「坐标转换（基准面）…」："
+             "只列出地理坐标系（WGS84/CGCS2000/GCJ02/BD09），选输入图层与目标后"
+             "生成一张完整的只读内存图层（不抽样），需要时在图层列表点「导出」"
+             "写盘；图层属性对话框也能查看/选择坐标系并触发重投影。"
              "CLI --coord（点表，或 --input 对整个文件批量转换）+ 与 "
              "coordTransform_py / pyproj 对比的精度验证报告"),
           { QStringLiteral("src/core/data/geometry"), QStringLiteral("core") }));
@@ -367,9 +367,10 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              "85.05112878° 做截断（该纬度以外投影发散）；CLI 在备注列写完整提示，"
              "重投影图层的数据里是截断后的米制值。结果与 pyproj EPSG:3857 "
              "抽样比对验证。"),
-          tr("投影坐标结果 + 面板「重投影图层…」生成 EPSG:3857 的完整内存图层"
-             "（画布按经纬度绘制，与源图层位置重合，米制值在数据与导出文件里），"
-             "再按需导出 CSV / OSMX / JSON + "
+          tr("工具箱「坐标与投影 → 投影转换」或面板的「投影转换…」：只列出投影"
+             "坐标系（EPSG:3857、EPSG:3395、WGS84 UTM 1–60 带、CGCS2000 3° 高斯-"
+             "克吕格 CM 75E–135E），生成完整内存图层（画布按经纬度绘制，米制值在"
+             "数据与导出文件里），再按需导出 CSV / OSMX / JSON + "
              "CLI --project（含 --input 图层批量，to4326 仅限点表）+ 与 pyproj / "
              "EPSG 定义的一致性验证数据"),
           { QStringLiteral("src/core/data/geometry"), QStringLiteral("core") }));

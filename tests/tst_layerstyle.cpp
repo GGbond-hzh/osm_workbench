@@ -20,6 +20,7 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTreeWidget>
+#include <QPushButton>
 #include <QtTest>
 
 #include <memory>
@@ -237,6 +238,8 @@ void TstLayerStyle::dialogBuildsAndPreviews()
     const auto scene = std::make_shared<app::MapScene>(sceneWithOneOfEach());
     input.scene = scene;
     input.bounds = scene->bounds;
+    input.crsAuthId = QStringLiteral("EPSG:4326");
+    input.canReproject = true;
     input.fieldNames = { QStringLiteral("highway"), QStringLiteral("building"),
                          QStringLiteral("natural"), QStringLiteral("name") };
     input.fieldDetails = { QStringLiteral("标签键，出现 12 次"), QStringLiteral("标签键，出现 8 次"),
@@ -276,6 +279,27 @@ void TstLayerStyle::dialogBuildsAndPreviews()
     QCOMPARE(dialog.style().presetId, QStringLiteral("osm-carto"));
     QCOMPARE(dialog.style().categories[1].fill.name(), QColor("#aad3df").name());
     QCOMPARE(int(dialog.style().mode), int(app::SymbolMode::Categorized));
+
+    // 坐标参考系统：显示当前 CRS，可换目标坐标系预览坐标，并请求重投影
+    auto *crsCombo = dialog.findChild<QComboBox *>(QStringLiteral("LayerCrsCombo"));
+    auto *crsPreview = dialog.findChild<QLabel *>(QStringLiteral("LayerCrsPreview"));
+    auto *crsApply = dialog.findChild<QPushButton *>(QStringLiteral("ReprojectLayerFromProperties"));
+    QVERIFY(crsCombo && crsPreview && crsApply);
+    QVERIFY(crsCombo->findData(QStringLiteral("EPSG:3857")) >= 0);
+    QVERIFY(crsCombo->findData(QStringLiteral("EPSG:32650")) >= 0);
+    QVERIFY(crsCombo->findData(QStringLiteral("EPSG:4547")) >= 0);
+    QVERIFY(crsCombo->findData(QStringLiteral("GCJ02")) >= 0);
+    QCOMPARE(crsCombo->currentData().toString(), QStringLiteral("EPSG:4326"));
+    QVERIFY(!crsApply->isEnabled());   // 当前就是 WGS84，没有可转换的内容
+    crsCombo->setCurrentIndex(crsCombo->findData(QStringLiteral("EPSG:3857")));
+    QVERIFY(crsPreview->text().contains(QStringLiteral("E ")));
+    QVERIFY(crsApply->isEnabled());
+    crsCombo->setCurrentIndex(crsCombo->findData(QStringLiteral("GCJ02")));
+    QVERIFY(crsPreview->text().contains(QStringLiteral("经度")));
+    crsCombo->setCurrentIndex(crsCombo->findData(QStringLiteral("EPSG:3857")));
+    crsApply->click();
+    QCOMPARE(dialog.requestedCrs(), QStringLiteral("EPSG:3857"));
+    QVERIFY(dialog.crsReprojectRequested());
 
     // 预览图必须画得出来（非空、尺寸正确），否则说不上「所见即所得」
     dialog.show();

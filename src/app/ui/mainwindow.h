@@ -205,8 +205,8 @@ private:
     // 拓扑检查：which = "dangling" | "isolated" | "duplicate"。有缓存则直接切
     // 标签页，无缓存才起后台任务（三项一次算完并缓存，见 AppController::runTopology）
     void actTopology(const QString &which);
-    // 坐标转换面板：tab 0 = 基准面转换，1 = 投影转换
-    void actCoordinateTool(int preferredTarget = -1);
+    // 坐标工具：kind 0 = 基准面转换，1 = 投影转换（工具箱两个独立工具）
+    void actCoordinateTool(int kind = 0);
     void actAttributes(int type);
     void actAllChecks();
     // 一键自动清洗：确认策略后起后台任务（检查 → 清洗 → 复检），结果写进工作区
@@ -231,8 +231,10 @@ private:
     osm::Bounds m_workspaceBounds;
     void addEvent(const QString &message, EventKind kind);
     // 「重投影图层…」：选输入图层与目标坐标系，结果作为内存图层加入左侧列表。
-    // preferredTarget 用于工具箱的「坐标转换 / 投影转换」两个入口预选目标
-    void actReprojectLayer(int preferredTarget = -1);
+    // preferredCrs 用于工具箱两个入口预选目标（GCJ02 / EPSG:3857）
+    void actReprojectLayer(int kind = 0, const QString &preferredCrs = QString());
+    // 直接对某图层执行重投影（图层属性对话框的「重投影为新图层」也走这里）
+    void startReprojection(const QString &layerId, const QString &crsAuthId);
     // 图层列表右键「导出图层…」：选目标文件后交给控制器的后台任务
     void actExportVectorLayer(const QString &layerId);
     void setStatusText(const QString &text, const QString &colorName);

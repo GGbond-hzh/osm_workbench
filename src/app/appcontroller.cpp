@@ -18,6 +18,7 @@
 #include "exportworker.h"
 #include "layerexportworker.h"
 #include "data/geometry/CoordinateTransform.h"
+#include "data/geometry/CrsCatalog.h"
 #include "data/osm/osmdata.h"
 #include "parseworker.h"
 #include "algo/stats/osmstats.h"
@@ -580,7 +581,7 @@ void AppController::onExportFailed(const QString &message)
     emit exportFailed(message);
 }
 
-void AppController::reprojectLayer(const QString &layerId, int mode, int fromDatum, int toDatum)
+void AppController::reprojectLayer(const QString &layerId, const QString &crsAuthId)
 {
     if (busy()) {
         emit reprojectFailed(tr("有任务正在运行（解析/检查/清洗/导出/重投影），请等它结束后再试。"));
@@ -596,8 +597,8 @@ void AppController::reprojectLayer(const QString &layerId, int mode, int fromDat
         emit reprojectFailed(tr("该图层解析失败过，无法重投影：%1").arg(layer.path));
         return;
     }
-    if (mode == 0 && fromDatum == toDatum) {
-        emit reprojectFailed(tr("源坐标与目标坐标相同，没有可转换的内容。"));
+    if (crsAuthId.isEmpty()) {
+        emit reprojectFailed(tr("未指定目标坐标系。"));
         return;
     }
 
@@ -606,9 +607,7 @@ void AppController::reprojectLayer(const QString &layerId, int mode, int fromDat
     // 与导出口径一致：有工作区快照就转画布上看到的那份数据，不回源文件重读
     if (layer.editedData)
         m_reprojectWorker->setSnapshot(layer.editedData);
-    m_reprojectWorker->setMode(mode == 1 ? ReprojectWorker::Mode::Mercator
-                                         : ReprojectWorker::Mode::Datum);
-    m_reprojectWorker->setDatums(fromDatum, toDatum);
+    m_reprojectWorker->setTargetCrs(crsAuthId);
     m_reprojectLayerId = layer.id;
 
     setTaskPhase(tr("重投影图层"));
@@ -681,6 +680,8 @@ void AppController::exportVectorLayer(const QString &layerId, const QUrl &saveUr
     m_layerExportWorker = new LayerExportWorker;
     m_layerExportWorker->setData(layer->data);
     m_layerExportWorker->setCrsText(layer->crsAuthId);
+    if (const core::CrsSpec *spec = core::findCrs(layer->crsAuthId))
+        m_layerExportWorker->setProjected(spec->isProjected());
     m_layerExportWorker->setOutputFile(outputPath);
     m_layerExportWorker->setProtectedPath(protectedPath);
 
@@ -753,13 +754,14 @@ void AppController::onReprojectFinished(const app::ReprojectResult &result)
     // 与 QGIS 的 Reproject Layer 一致：结果是一张新的内存图层（完整数据 +
     // 完整场景），不是一次性 CSV。导出由用户在图层列表里另行触发。
     app::VectorLayer layer;
-    layer.id = QStringLiteral("reprojected:%1:%2").arg(m_reprojectLayerId, result.crsText);
+    layer.id = QStringLiteral("reprojected:%1:%2").arg(m_reprojectLayerId, result.crsAuthId);
     layer.name = tr("%1 → %2（重投影）")
-                     .arg(QFileInfo(result.sourcePath).fileName(), result.crsText);
-    layer.source = tr("由 %1 重投影得到，目标坐标系 %2；只读内存图层，"
+                     .arg(QFileInfo(result.sourcePath).fileName(), result.crsName);
+    layer.source = tr("由 %1 重投影得到，目标坐标系 %2（%3）；只读内存图层，"
                       "导出时写盘，源文件不改")
-                       .arg(QFileInfo(result.sourcePath).fileName(), result.crsText);
-    layer.crsAuthId = result.crsText;
+                       .arg(QFileInfo(result.sourcePath).fileName(), result.crsName,
+                            result.crsAuthId);
+    layer.crsAuthId = result.crsAuthId;
     layer.geometryType = result.wayCount > 0 ? QStringLiteral("LineString") : QStringLiteral("Point");
     layer.featureCount = result.nodeCount + result.wayCount;
     layer.visible = true;

@@ -3,6 +3,8 @@
 #include "ui/mainwindow.h"
 #include "ui/docks/coordinatedock.h"
 #include "ui/docks/layersdock.h"
+#include "ui/dialogs/reprojectdialog.h"
+#include "data/geometry/CrsCatalog.h"
 #include "data/geometry/CoordinateTransform.h"
 #include "ui/thememanager.h"
 #include "ui/docks/qualitydashboarddock.h"
@@ -432,6 +434,43 @@ private slots:
         }
         QVERIFY(original.open(QIODevice::ReadOnly)); QCOMPARE(original.readAll(), originalBytes);
     }
+    void reprojectDialogFiltersTargetsByTool()
+    {
+        app::ReprojectDialog datum(app::ReprojectDialog::Tool::DatumConversion);
+        auto *datumCombo = datum.findChild<QComboBox *>(QStringLiteral("ReprojectTargetCombo"));
+        QVERIFY(datumCombo);
+        QVERIFY(datumCombo->count() >= 4);
+        for (int i = 0; i < datumCombo->count(); ++i) {
+            const core::CrsSpec *crs =
+                core::findCrs(datumCombo->itemData(i).toString());
+            QVERIFY(crs);
+            QVERIFY(!crs->isProjected());   // 基准面工具不能出现投影坐标系
+        }
+        QVERIFY(datumCombo->findData(QStringLiteral("GCJ02")) >= 0);
+        // 默认目标：WGS84 图层落到 GCJ02（而不是近似恒等的 CGCS2000）
+        app::ReprojectDialog::LayerEntry entry;
+        entry.id = QStringLiteral("demo");
+        entry.label = QStringLiteral("demo.osm");
+        entry.sourceDatum = int(core::GeoDatum::Wgs84);
+        entry.sourceText = QStringLiteral("按 OSM 规范");
+        datum.setLayers({ entry });
+        QCOMPARE(datumCombo->currentData().toString(), QStringLiteral("GCJ02"));
+
+        app::ReprojectDialog projection(app::ReprojectDialog::Tool::Projection);
+        auto *projectionCombo = projection.findChild<QComboBox *>(QStringLiteral("ReprojectTargetCombo"));
+        QVERIFY(projectionCombo);
+        QVERIFY(projectionCombo->count() > 100);
+        for (int i = 0; i < projectionCombo->count(); ++i) {
+            const core::CrsSpec *crs =
+                core::findCrs(projectionCombo->itemData(i).toString());
+            QVERIFY(crs);
+            QVERIFY(crs->isProjected());   // 投影工具不能出现经纬度坐标系
+        }
+        QVERIFY(projectionCombo->findData(QStringLiteral("EPSG:3857")) >= 0);
+        QVERIFY(projectionCombo->findData(QStringLiteral("EPSG:32650")) >= 0);
+        QVERIFY(projectionCombo->findData(QStringLiteral("EPSG:4547")) >= 0);
+    }
+
     // 坐标面板的「重投影图层」：与 QGIS 的 Reproject Layer 同语义——先得到
     // 一张完整的内存图层（不抽样），写盘是之后单独的「导出图层…」动作。
     void reprojectLayerFromDialogAndExport()
@@ -457,7 +496,7 @@ private slots:
         dock->show();
         dock->raise();
 
-        auto *button = dock->findChild<QPushButton *>(QStringLiteral("ReprojectLayerButton"));
+        auto *button = dock->findChild<QPushButton *>(QStringLiteral("ReprojectDatumButton"));
         auto *status = dock->findChild<QLabel *>(QStringLiteral("ReprojectStatus"));
         QVERIFY(button && status);
         QVERIFY(button->isEnabled());
@@ -467,7 +506,7 @@ private slots:
         QCOMPARE(controller.detectLayerDatum(sourceLayerId), int(core::GeoDatum::Wgs84));
 
         // 第一次：GCJ02（对话框默认目标），确认后应得到完整内存图层，而不是 CSV
-        acceptReprojectDialog(&window, button, 1);
+        acceptReprojectDialog(&window, button, QStringLiteral("GCJ02"));
         QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 20000);
         QTRY_VERIFY(status->text().contains(QStringLiteral("已生成内存图层")));
 
@@ -562,7 +601,7 @@ private slots:
                 QVERIFY(dialog);
                 auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("ReprojectTargetCombo"));
                 QVERIFY(combo);
-                QCOMPARE(combo->currentIndex(), 3);   // EPSG:3857
+                QCOMPARE(combo->currentData().toString(), QStringLiteral("EPSG:3857"));
                 QVERIFY(QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection));
             });
             projectionAction->trigger();
@@ -617,7 +656,8 @@ private slots:
 
 private:
     // 点「重投影图层…」后接管弹出的自定义对话框：选目标坐标系并确认
-    static void acceptReprojectDialog(QWidget *owner, QAbstractButton *button, int targetIndex)
+    static void acceptReprojectDialog(QWidget *owner, QAbstractButton *button,
+                                      const QString &targetCrs)
     {
         QTimer guard;
         guard.setSingleShot(true);
@@ -626,13 +666,14 @@ private:
                 dialog->reject();
         });
         guard.start(5000);
-        QTimer::singleShot(0, owner, [targetIndex] {
+        QTimer::singleShot(0, owner, [targetCrs] {
             auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
             QVERIFY(dialog);
             auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("ReprojectTargetCombo"));
             QVERIFY(combo);
-            QVERIFY(targetIndex >= 0 && targetIndex < combo->count());
-            combo->setCurrentIndex(targetIndex);
+            const int index = combo->findData(targetCrs);
+            QVERIFY(index >= 0);
+            combo->setCurrentIndex(index);
             QVERIFY(QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection));
         });
         button->click();

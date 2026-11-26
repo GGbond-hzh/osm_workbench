@@ -24,6 +24,7 @@
 #include "io/format/projectfile.h"
 #include "io/provider/SqlSession.h"
 #include "vectorlayers.h"
+#include "data/geometry/CrsCatalog.h"
 #include "ui/dialogs/databaseconnectdialog.h"
 #include "ui/dialogs/layerpropertiesdialog.h"
 #include "ui/dialogs/reprojectdialog.h"
@@ -703,7 +704,7 @@ void MainWindow::buildDocks()
         // 经纬度已在画布左下角就地显示；此处预留状态栏联动
     });
     connect(m_coordinateDock, &CoordinateDock::reprojectRequested, this,
-            [this] { actReprojectLayer(); });
+            [this](int kind) { actReprojectLayer(kind); });
     connect(m_layersDock, &LayersDock::exportLayerRequested, this,
             &MainWindow::actExportVectorLayer);
 }
@@ -891,8 +892,8 @@ void MainWindow::registerHandlers()
           [this] { actTopology(QStringLiteral("isolated")); } },
         { QStringLiteral("job2.topology.duplicate"),
           [this] { actTopology(QStringLiteral("duplicate")); } },
-        { QStringLiteral("job3.coord.convert"), [this] { actCoordinateTool(1); } },
-        { QStringLiteral("job3.coord.projection"), [this] { actCoordinateTool(3); } },
+        { QStringLiteral("job3.coord.convert"), [this] { actCoordinateTool(0); } },
+        { QStringLiteral("job3.coord.projection"), [this] { actCoordinateTool(1); } },
         { QStringLiteral("help.manual"), [this] { actShowManual(); } },
         { QStringLiteral("help.roadmap"), [this] { actShowRoadmap(); } },
         { QStringLiteral("help.shortcuts"), [this] { actShowShortcuts(); } },
@@ -1616,6 +1617,8 @@ void MainWindow::openLayerProperties(const QString &id)
             continue;
         input.kindText = tr("OSM 文件");
         input.sourceText = layer.path;
+        input.canReproject = true;
+        input.crsAuthId = QStringLiteral("EPSG:4326");
         input.elements = layer.elements;
         input.scene = layer.scene;
         input.geometryType = tr("点 / 线 / 面（按 OSM 标签分类绘制）");
@@ -1675,6 +1678,8 @@ void MainWindow::openLayerProperties(const QString &id)
                 setStatusText(tr("图层样式已应用"), QStringLiteral("green"));
             });
     dialog.exec();
+    if (dialog.crsReprojectRequested())
+        startReprojection(id, dialog.requestedCrs());
 }
 
 bool MainWindow::saveProjectTo(const QString &projectPath)
@@ -2027,14 +2032,15 @@ void MainWindow::actTopology(const QString &which)
     m_ctrl->runTopology();
 }
 
-void MainWindow::actCoordinateTool(int preferredTarget)
+void MainWindow::actCoordinateTool(int kind)
 {
-    // 工具箱/菜单双击即运行：打开面板并直接弹出重投影对话框。
-    // preferredTarget 让「坐标转换」落在 GCJ02、「投影转换」落在 EPSG:3857；
-    // 没有可重投影的图层时由 actReprojectLayer 给出提示。
+    // 工具箱/菜单双击即运行：打开面板并直接弹出对应工具的对话框。
+    // 基准面工具预选 GCJ02，投影工具预选 EPSG:3857；没有可重投影的图层时
+    // 由 actReprojectLayer 给出提示。
     m_coordinateDock->show();
     m_coordinateDock->raise();
-    actReprojectLayer(preferredTarget);
+    actReprojectLayer(kind, kind == 1 ? QStringLiteral("EPSG:3857")
+                                      : QStringLiteral("GCJ02"));
 }
 
 void MainWindow::actAllChecks()
@@ -2316,7 +2322,7 @@ void MainWindow::onLayersChanged()
     updateActionStates();
 }
 
-void MainWindow::actReprojectLayer(int preferredTarget)
+void MainWindow::actReprojectLayer(int kind, const QString &preferredCrs)
 {
     if (m_ctrl->busy()) {
         showNotice(this, QMessageBox::Information, tr("请稍候"),
@@ -2344,21 +2350,33 @@ void MainWindow::actReprojectLayer(int preferredTarget)
         return;
     }
 
-    ReprojectDialog dialog(this);
+    ReprojectDialog dialog(kind == 1 ? ReprojectDialog::Tool::Projection
+                                     : ReprojectDialog::Tool::DatumConversion,
+                           this);
     dialog.setLayers(entries);
-    if (preferredTarget >= 0)
-        dialog.setPreferredTarget(preferredTarget);
+    if (!preferredCrs.isEmpty())
+        dialog.setPreferredTarget(preferredCrs);
     if (dialog.exec() != QDialog::Accepted)
         return;
-    const QString layerId = dialog.selectedLayerId();
-    if (layerId.isEmpty())
+    startReprojection(dialog.selectedLayerId(), dialog.targetCrsId());
+}
+
+void MainWindow::startReprojection(const QString &layerId, const QString &crsAuthId)
+{
+    if (m_ctrl->busy()) {
+        showNotice(this, QMessageBox::Information, tr("请稍候"),
+                   tr("有任务正在运行（解析/检查/清洗/导出/重投影），请等它结束后再重投影。"));
+        return;
+    }
+    if (layerId.isEmpty() || crsAuthId.isEmpty())
         return;
 
     m_coordinateDock->setReprojectBusy(true);
-    addEvent(tr("开始重投影图层（后台换算全部要素，结果是内存图层，暂不写盘）"),
+    addEvent(tr("开始重投影图层到 %1（后台换算全部要素，结果是内存图层，暂不写盘）")
+                 .arg(core::crsDisplayName(crsAuthId)),
              EventKind::Info);
     setStatusText(tr("正在重投影图层…"), QString());
-    m_ctrl->reprojectLayer(layerId, dialog.targetMode(), dialog.fromDatum(), dialog.toDatum());
+    m_ctrl->reprojectLayer(layerId, crsAuthId);
 }
 
 void MainWindow::onParseFinished()

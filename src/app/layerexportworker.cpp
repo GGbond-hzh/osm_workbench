@@ -56,6 +56,11 @@ void LayerExportWorker::setCrsText(const QString &crsText)
     m_crsText = crsText;
 }
 
+void LayerExportWorker::setProjected(bool projected)
+{
+    m_projected = projected;
+}
+
 void LayerExportWorker::setOutputFile(const QString &path)
 {
     m_outputPath = path;
@@ -110,9 +115,13 @@ void LayerExportWorker::run()
                      .arg(m_outputPath));
             return;
         }
-        const bool mercator = m_crsText == QLatin1String("EPSG:3857");
+        const bool mercator = m_projected;
+        QString code = m_crsText;
+        code.remove(QLatin1Char(':'));
+        if (code.isEmpty())
+            code = QStringLiteral("PROJECTED");
         QByteArray header("\xEF\xBB\xBF", 3);   // UTF-8 BOM，Excel 打开中文不乱码
-        header += (mercator ? QStringLiteral("节点ID,EPSG3857_E,EPSG3857_N")
+        header += (mercator ? QStringLiteral("节点ID,%1_E,%1_N").arg(code)
                             : QStringLiteral("节点ID,经度,纬度"))
                       .toUtf8();
         header += '\n';

@@ -1,8 +1,8 @@
 // ============================================================================
 // coordinatedock.cpp —— 坐标转换面板实现（整层重投影）
 //
-// 面板只做三件事：说明当前工作流、发「重投影图层…」请求、显示后台任务的
-// 进度与结果。数值换算全部在 core::CoordinateTransform 与 ReprojectWorker。
+// 面板提供两个独立工具入口：基准面转换与投影转换；显示后台任务的进度与结果。
+// 数值换算全部在 core::CoordinateTransform / core::CrsCatalog 与 ReprojectWorker。
 // ============================================================================
 
 #include "coordinatedock.h"
@@ -25,25 +25,31 @@ CoordinateDock::CoordinateDock(QWidget *parent)
 
 QWidget *CoordinateDock::buildReprojectSection(QWidget *parent)
 {
-    auto *box = new QGroupBox(tr("重投影图层（整层）"), parent);
+    auto *box = new QGroupBox(tr("图层重投影（整层）"), parent);
     auto *layout = new QVBoxLayout(box);
     layout->setContentsMargins(8, 6, 8, 6);
     layout->setSpacing(6);
 
     auto *hint = new QLabel(
-        tr("选输入图层与目标坐标系（WGS84 / GCJ02 / BD09 / EPSG:3857），确认后"
-           "生成一张完整的只读内存图层并显示在地图上；需要保存时在左侧图层列表"
-           "选中它，点工具栏「导出」写 CSV / OSMX / JSON。\n"
+        tr("两个工具都先生成一张完整的只读内存图层并显示在地图上；需要保存时"
+           "在左侧图层列表选中它，点工具栏「导出」写 CSV / OSMX / JSON。\n"
            "源文件与工作区数据都不会被改写。"),
         box);
     hint->setWordWrap(true);
     hint->setTextFormat(Qt::PlainText);
     layout->addWidget(hint);
 
-    m_reprojectButton = new QPushButton(tr("重投影图层…"), box);
-    m_reprojectButton->setObjectName(QStringLiteral("ReprojectLayerButton"));
-    m_reprojectButton->setToolTip(tr("对应 QGIS 的「重投影图层」：先得到新图层，不直接写文件"));
-    layout->addWidget(m_reprojectButton);
+    m_reprojectDatumButton = new QPushButton(tr("坐标转换（基准面）…"), box);
+    m_reprojectDatumButton->setObjectName(QStringLiteral("ReprojectDatumButton"));
+    m_reprojectDatumButton->setToolTip(
+        tr("WGS84 / CGCS2000 / GCJ02 / BD09 之间的基准面转换"));
+    layout->addWidget(m_reprojectDatumButton);
+
+    m_reprojectProjectionButton = new QPushButton(tr("投影转换（EPSG / UTM / 高斯-克吕格）…"), box);
+    m_reprojectProjectionButton->setObjectName(QStringLiteral("ReprojectProjectionButton"));
+    m_reprojectProjectionButton->setToolTip(
+        tr("经纬度 → 投影平面坐标：Web/World Mercator、WGS84 UTM、CGCS2000 3° 高斯-克吕格"));
+    layout->addWidget(m_reprojectProjectionButton);
 
     m_reprojectProgress = new QProgressBar(box);
     m_reprojectProgress->setObjectName(QStringLiteral("ReprojectProgress"));
@@ -58,14 +64,19 @@ QWidget *CoordinateDock::buildReprojectSection(QWidget *parent)
     m_reprojectStatus->setTextFormat(Qt::PlainText);
     layout->addWidget(m_reprojectStatus);
 
-    connect(m_reprojectButton, &QPushButton::clicked, this, &CoordinateDock::reprojectRequested);
+    connect(m_reprojectDatumButton, &QPushButton::clicked, this,
+            [this] { emit reprojectRequested(0); });
+    connect(m_reprojectProjectionButton, &QPushButton::clicked, this,
+            [this] { emit reprojectRequested(1); });
     return box;
 }
 
 void CoordinateDock::setReprojectBusy(bool busy)
 {
-    if (m_reprojectButton)
-        m_reprojectButton->setEnabled(!busy);
+    if (m_reprojectDatumButton)
+        m_reprojectDatumButton->setEnabled(!busy);
+    if (m_reprojectProjectionButton)
+        m_reprojectProjectionButton->setEnabled(!busy);
     if (busy) {
         m_reprojectProgress->setValue(0);
         m_reprojectProgress->show();
@@ -100,14 +111,16 @@ void CoordinateDock::setReprojectFinished(const QString &name, qint64 nodes, qin
             .arg(ways)
             .arg(seconds, memory));
     m_reprojectProgress->hide();
-    m_reprojectButton->setEnabled(true);
+    m_reprojectDatumButton->setEnabled(true);
+    m_reprojectProjectionButton->setEnabled(true);
 }
 
 void CoordinateDock::setReprojectFailed(const QString &message)
 {
     m_reprojectStatus->setText(message);
     m_reprojectProgress->hide();
-    m_reprojectButton->setEnabled(true);
+    m_reprojectDatumButton->setEnabled(true);
+    m_reprojectProjectionButton->setEnabled(true);
 }
 
 } // namespace app

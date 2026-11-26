@@ -28,8 +28,10 @@ public:
 
     /** 目标坐标的数据（由 ReprojectResult 持有，导出期间不复制）。 */
     void setData(const std::shared_ptr<const osm::OsmData> &data);
-    /** 目标坐标系显示名；决定 CSV 表头（经纬度还是 E/N）。 */
+    /** 目标坐标系标识（如 "EPSG:32650"），用于 CSV 表头。 */
     void setCrsText(const QString &crsText);
+    /** 该坐标系是否是投影平面坐标（决定 CSV 写经纬度还是 E/N）。 */
+    void setProjected(bool projected);
     void setOutputFile(const QString &path);
     /** 源文件路径：禁止导出时覆盖它（派生图层不应把源数据写成点表）。 */
     void setProtectedPath(const QString &path);
@@ -47,6 +49,7 @@ signals:
 private:
     std::shared_ptr<const osm::OsmData> m_data;
     QString m_crsText;
+    bool m_projected = false;
     QString m_outputPath;
     QString m_protectedPath;
     std::atomic_bool m_cancel{false};

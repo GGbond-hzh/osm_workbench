@@ -1,12 +1,12 @@
 # 坐标转换与投影转换 测试概要
 
 - **测试对象**：OSM Workbench `feature/job3-coord-transform` 分支（第 3 次作业第 1、2 项）
-- **测试日期**：2026-11-12（北京时间）
+- **测试日期**：2026-11-12 / 11-26（北京时间）
 - **测试环境**：Windows 11（10.0.26200）、Qt 6.10.1 MSVC2022_64（debug）、MSVC 14.44.35207、CMake + Ninja（`ninja-debug` 预设）
 - **被测功能**
-  1. 坐标系统转换：WGS84 ↔ GCJ02 ↔ BD09（GUI 整层重投影、`osm_cli`）
-  2. 投影转换：经纬度 ↔ Web 墨卡托 EPSG:3857（同上）
-  3. 本轮新增：QGIS 式「重投影图层」——对话框选图层与目标坐标系，生成**完整**只读内存图层，需要时再导出；源坐标系自动识别
+  1. 坐标系统转换：WGS84 ↔ CGCS2000 ↔ GCJ02 ↔ BD09（GUI 整层重投影、`osm_cli`）
+  2. 投影转换：经纬度 ↔ Web 墨卡托 EPSG:3857、World Mercator EPSG:3395、WGS84 UTM 1–60 带、CGCS2000 3° 高斯-克吕格 CM 75E–135E（GUI 整层重投影）
+  3. 本轮新增：两个独立坐标工具（基准面 / 投影）各只列本类目标；图层右键属性里的坐标参考系统一栏（当前 CRS、目标预览、一键重投影）；QGIS 式「完整只读内存图层 + 单独导出」
   4. 本轮补充：902 万节点大文件的耗时与峰值内存量化（第三节）
 
 ## 一、测试策略
@@ -15,14 +15,14 @@
 
 | 层 | 手段 | 覆盖对象 |
 |---|---|---|
-| L1 单元测试 | `tst_coordinate_transform`（QtTest） | 转换公式本身：已知点、往返、边界、截断、距离 |
+| L1 单元测试 | `tst_coordinate_transform`（QtTest） | 基准面公式、Web 墨卡托、UTM/高斯-克吕格/World Mercator 与往返 |
 | L2 接口测试 | `osm_cli` 的 `--coord` / `--project` / `--points` / `--input` + 3 个 CTest 冒烟用例 | 命令行入口、点表与整层两条代码路径、CSV 输出 |
-| L3 界面测试 | `tst_projectworkflow`、`tst_layers`（离屏 GUI，真实按钮与对话框） | 重投影对话框、完整内存图层、单独导出、精度回填 |
+| L3 界面测试 | `tst_projectworkflow`、`tst_layers`、`tst_layerstyle`（离屏 GUI） | 工具目标列表分离、重投影对话框、完整内存图层、单独导出、图层属性 CRS 一栏 |
 | L4 外部对照 | pyproj 3.7.2、coordTransform_py 官方测试向量 | 「结果是否可信」——用与被测代码无关的实现做基准 |
 
 ## 二、用例与结果
 
-### L1 单元测试（12 项，全部通过，10 ms）
+### L1 单元测试（14 项，全部通过，17 ms）
 
 | 用例 | 验证内容 | 结果 |
 |---|---|---|
@@ -36,6 +36,8 @@
 | `webMercatorClamp` | 纬度 89° 触发截断标志，反解回 85.05112878° | 通过 |
 | `webMercatorRoundTrip` | 全球 5° 网格往返 < 1e-9° | 通过 |
 | `distanceMeters` | 纬度 1° ≈ 111.2 km（±0.5 km） | 通过 |
+| `crsCatalogProjectionsMatchProj` | UTM 50N/50S、CGCS2000 3° GK CM 114E、World Mercator、Web Mercator 对 pyproj 参考值 < 0.001 m | 通过 |
+| `crsCatalogRoundTrip` | 上述投影坐标系中国范围 1° 网格正反算 < 1e-9° | 通过 |
 
 ### L2 命令行（3 个 CTest 冒烟 + 手工功能用例，全部通过）
 
@@ -67,11 +69,16 @@
 - 源文件字节前后完全一致（「只出不改」）；
 - 留证截图 `build/gui-check/artifacts/coordinate-reproject-layer.png`。
 
-**`tst_layers::reprojectLayerBuildsFullSceneAndExports` / `mercatorLayerKeepsTargetValuesAndDisplaysInLonLat`（约 1 s）**：
+**`tst_projectworkflow::reprojectDialogFiltersTargetsByTool`**：基准面工具的列表中只有地理坐标系（WGS84/CGCS2000/GCJ02/BD09），投影工具只有投影坐标系（EPSG:3857/3395、UTM、CGCS2000 GK），两者不混用。
+
+**`tst_layerstyle::dialogBuildsAndPreviews`**：图层属性「坐标参考系统」显示当前 CRS 与图层中心经纬度；换选 EPSG:3857 后预览给出 E/N，换选 GCJ02 后给出经纬度；点「重投影为新图层…」会带着所选 authId 请求重投影，当前已是 WGS84 时按钮禁用。
+
+**`tst_layers::reprojectLayerBuildsFullSceneAndExports` / `mercatorLayerKeepsTargetValuesAndDisplaysInLonLat` / `utmLayerKeepsMetersAndDisplaysInLonLat`（约 1 s）**：
 
 - 15 万节点 + 3 万路径 → 场景 **150,000 点 / 30,000 条**，没有任何抽样上限；
 - 目标坐标保留在 `OsmData` 中，导出 CSV 写出全部 150,000 行；
-- 3857 模式下数据是米制值（与 `toWebMercator` 一致），场景仍落在经纬度范围（显示反算）。
+- 3857 模式下数据是米制值（与 `toWebMercator` 一致），场景仍落在经纬度范围（显示反算）；
+- UTM 50N 模式下节点坐标为 pyproj 参考值（误差 < 1 mm），场景仍回到 114°/30° 附近的经纬度。
 
 **真数据验收 `tst_layers.reprojectRealPbfAcceptance`（需设 `OSM_REPROJECT_PBF`，约 59 s）**：对湖北 9,020,637 节点做一次完整重投影——场景点 9,020,637 / 路径 588,624，重投影 32.0 s、峰值 3.26 GB；随后导出 CSV（313 MB）26.0 s、峰值 3.32 GB。数据行数与图层节点数一致；此前对同一份数据抽样核对 pyproj / 独立参考实现的精度结论（0.000046 m / 0.0006 m）仍然成立。
 
@@ -83,6 +90,9 @@
 | GCJ02 往返（WGS84→GCJ02→WGS84） | 0.5° 网格 14,520 点 | 1.0e-8°（**0.0011 m**） | 通过 |
 | BD09 往返 | 同上 14,520 点 | 1.96e-6°（**0.2233 m**，均值 0.0577 m） | 满足 1 m，属反解近似式固有误差 |
 | EPSG:3857 往返 | 全球 5° 网格 2,555 点 | **0**（浮点可逆） | 通过 |
+| EPSG:32650/32750 vs pyproj | UTM 50N/50S 两个点 | **< 0.001 m** | 通过 |
+| EPSG:4547 vs pyproj | CGCS2000 3° GK CM 114E 两个点 | **< 0.001 m** | 通过 |
+| EPSG:3395 vs pyproj | World Mercator 一个点 | **< 0.001 m** | 通过 |
 | EPSG:3857 vs pyproj（大文件抽样行） | 湖北 900 万节点 CSV 的 4 行 | **0.000046 m** | 通过 |
 | BD09 vs 独立参考实现（大文件抽样行） | 同上 4 行 | **0.0006 m** | 通过 |
 | WGS84→GCJ02 已知点 | coordTransform_py 官方向量 | 1e-6° 内 | 通过 |
@@ -137,10 +147,12 @@
 2. **取消路径无自动化**：`ReprojectWorker::cancel()`、`LayerExportWorker::cancel()` 与界面的取消入口为手写检查，CLI 无取消概念，本轮未构造自动化用例。
 3. **重投影图层（尤其是 3857）的视觉位置未做像素级校验**：只断言场景数据（点数、范围、可见性）。Web 墨卡托模式按经纬度绘制，与源图层重合属预期设计，未做差异图比对。
 4. **源坐标系识别是格式判定**：WGS84/GCJ02/BD09 数值上只差几百米，无法从数值推断；识别结论依赖「OSM 文件恒为 WGS84」这一规范前提，详见验证报告的局限性一节。
+5. **投影支持的是内建目录，不是任意 EPSG/WKT**：扩展了 UTM、CGCS2000 3° 高斯-克吕格、World Mercator，但任意 EPSG 代码或 WKT 仍需 PROJ；CGCS2000 与 WGS84 按同一坐标处理（差异 0.1 mm 量级）。
+6. **图层属性里的坐标预览只算中心点**：它用于确认「这个坐标系长什么样」，不是全量换算；真正的转换由「重投影为新图层…」完成。
 
 ## 七、结论
 
-坐标系统转换与投影转换在公式层（单元测试）、接口层（CLI）、界面层（离屏 GUI）三个层面均通过验证；与 pyproj 的投影偏差为 0.000054 m，GCJ02 往返误差 0.0011 m，BD09 往返误差 0.2233 m，均满足「误差 < 1 米」的作业要求。GUI 改成 QGIS 式两步流程：先「重投影图层…」得到一张**完整、不抽样**的内存图层（902 万节点实测 32.0 s / 峰值 3.26 GB），再按需「导出图层…」写盘（CSV 26.0 s / 313 MB）；3857 的数据存米制值、画布按经纬度显示。源坐标系自动识别、「结果不直接写 CSV」与完整场景规模都有专门断言，真实数据验收与全量回归无新增失败。
+坐标系统转换与投影转换在公式层（单元测试）、接口层（CLI）、界面层（离屏 GUI）三个层面均通过验证；与 pyproj 的投影偏差为 0.000054 m，GCJ02 往返误差 0.0011 m，BD09 往返误差 0.2233 m，均满足「误差 < 1 米」的作业要求。GUI 采用两个独立坐标工具：基准面工具只列 WGS84/CGCS2000/GCJ02/BD09，投影工具只列 EPSG:3857/3395、UTM 1–60 带与 CGCS2000 3° 高斯-克吕格；扩展投影与 pyproj 的差在毫米级，反算往返 < 1e-9°。重投影先生成一张**完整、不抽样**的内存图层（902 万节点实测 32.0 s / 峰值 3.26 GB），再按需导出写盘；投影坐标存米制值、画布按经纬度显示。图层属性里的坐标参考系统一栏可查看当前 CRS、预览目标坐标并一键重投影。
 
 ## 八、复现命令
 

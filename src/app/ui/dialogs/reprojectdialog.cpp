@@ -5,33 +5,42 @@
 #include "reprojectdialog.h"
 
 #include "data/geometry/CoordinateTransform.h"
+#include "data/geometry/CrsCatalog.h"
 
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QVBoxLayout>
 
 namespace app {
 
 namespace {
-// 目标下拉的条目：mode（0 基准面 / 1 投影）+ core::GeoDatum（投影时忽略）
-struct TargetItem { const char *label; int mode; int datum; };
-const TargetItem kTargets[] = {
-    { "WGS84 经纬度", 0, int(core::GeoDatum::Wgs84) },
-    { "GCJ02（火星坐标）", 0, int(core::GeoDatum::Gcj02) },
-    { "BD09（百度坐标）", 0, int(core::GeoDatum::Bd09) },
-    { "EPSG:3857（Web 墨卡托，米制）", 1, int(core::GeoDatum::Wgs84) },
-};
+
+QVector<core::CrsSpec> targetsFor(ReprojectDialog::Tool tool)
+{
+    const core::CrsKind wanted = tool == ReprojectDialog::Tool::DatumConversion
+                                     ? core::CrsKind::Geographic
+                                     : core::CrsKind::Projected;
+    QVector<core::CrsSpec> result;
+    for (const auto &crs : core::crsCatalog())
+        if (crs.kind == wanted)
+            result.append(crs);
+    return result;
+}
+
 } // namespace
 
-ReprojectDialog::ReprojectDialog(QWidget *parent)
+ReprojectDialog::ReprojectDialog(Tool tool, QWidget *parent)
     : QDialog(parent)
+    , m_tool(tool)
 {
     setObjectName(QStringLiteral("ReprojectDialog"));
-    setWindowTitle(tr("重投影图层"));
-    setMinimumWidth(460);
+    setWindowTitle(tool == Tool::DatumConversion ? tr("坐标转换（基准面）")
+                                                 : tr("投影转换"));
+    setMinimumWidth(480);
 
     auto *layout = new QVBoxLayout(this);
     auto *form = new QFormLayout;
@@ -43,11 +52,10 @@ ReprojectDialog::ReprojectDialog(QWidget *parent)
 
     m_targetCombo = new QComboBox(this);
     m_targetCombo->setObjectName(QStringLiteral("ReprojectTargetCombo"));
-    for (const auto &target : kTargets) {
-        m_targetCombo->addItem(tr(target.label));
+    for (const auto &crs : targetsFor(tool)) {
+        m_targetCombo->addItem(crs.name, crs.authId);
         const int row = m_targetCombo->count() - 1;
-        m_targetCombo->setItemData(row, target.mode, Qt::UserRole);
-        m_targetCombo->setItemData(row, target.datum, Qt::UserRole + 1);
+        m_targetCombo->setItemData(row, crs.isProjected(), Qt::UserRole + 1);
     }
     form->addRow(tr("目标坐标系："), m_targetCombo);
     layout->addLayout(form);
@@ -80,17 +88,20 @@ void ReprojectDialog::setLayers(const QVector<LayerEntry> &layers)
 {
     m_layers = layers;
     m_layerCombo->clear();
-    for (int i = 0; i < layers.size(); ++i)
-        m_layerCombo->addItem(layers.at(i).label, layers.at(i).id);
+    for (const auto &layer : layers)
+        m_layerCombo->addItem(layer.label, layer.id);
     if (!layers.isEmpty())
         m_layerCombo->setCurrentIndex(0);
     updateState();
 }
 
-void ReprojectDialog::setPreferredTarget(int index)
+void ReprojectDialog::setPreferredTarget(const QString &authId)
 {
-    if (index >= 0 && index < m_targetCombo->count())
+    const int index = m_targetCombo->findData(authId);
+    if (index >= 0) {
+        const QSignalBlocker blocker(m_targetCombo);
         m_targetCombo->setCurrentIndex(index);
+    }
     updateState();
 }
 
@@ -99,20 +110,9 @@ QString ReprojectDialog::selectedLayerId() const
     return m_layerCombo->currentData().toString();
 }
 
-int ReprojectDialog::targetMode() const
+QString ReprojectDialog::targetCrsId() const
 {
-    return m_targetCombo->currentData(Qt::UserRole).toInt();
-}
-
-int ReprojectDialog::fromDatum() const
-{
-    const int row = m_layerCombo->currentIndex();
-    return row >= 0 && row < m_layers.size() ? m_layers.at(row).sourceDatum : -1;
-}
-
-int ReprojectDialog::toDatum() const
-{
-    return m_targetCombo->currentData(Qt::UserRole + 1).toInt();
+    return m_targetCombo->currentData().toString();
 }
 
 void ReprojectDialog::updateState()
@@ -135,20 +135,39 @@ void ReprojectDialog::updateState()
                                               static_cast<core::GeoDatum>(source)),
                                           m_layers.at(row).sourceText));
 
-    // 选中图层后，若当前目标与源相同，自动换到另一个基准面（常见默认 GCJ02）
-    const bool sameDatum = targetMode() == 0 && source >= 0 && toDatum() == source;
+    const core::CrsSpec *target = core::findCrs(targetCrsId());
+    const bool sameDatum = target && !target->isProjected() && source >= 0
+                           && target->datum == static_cast<core::GeoDatum>(source);
+
+    // 选中图层后，若当前目标与源相同，自动换到本工具里另一个坐标系。
+    // 基准面工具优先落到 GCJ02（最常用的演示目标），而不是同样近似恒等的
+    // CGCS2000；没有 GCJ02 时取第一个不同的地理坐标系。
     if (sameDatum) {
+        int preferred = -1;
+        int fallback = -1;
         for (int i = 0; i < m_targetCombo->count(); ++i) {
-            if (m_targetCombo->itemData(i, Qt::UserRole).toInt() == 0
-                && m_targetCombo->itemData(i, Qt::UserRole + 1).toInt() != source) {
-                const QSignalBlocker blocker(m_targetCombo);
-                m_targetCombo->setCurrentIndex(i);
+            const core::CrsSpec *candidate =
+                core::findCrs(m_targetCombo->itemData(i).toString());
+            if (!candidate || candidate->isProjected()
+                || candidate->datum == target->datum)
+                continue;
+            if (candidate->datum == core::GeoDatum::Gcj02) {
+                preferred = i;
                 break;
             }
+            if (fallback < 0)
+                fallback = i;
+        }
+        const int pick = preferred >= 0 ? preferred : fallback;
+        if (pick >= 0) {
+            const QSignalBlocker blocker(m_targetCombo);
+            m_targetCombo->setCurrentIndex(pick);
         }
     }
 
-    const bool conflict = targetMode() == 0 && source >= 0 && toDatum() == source;
+    const core::CrsSpec *chosen = core::findCrs(targetCrsId());
+    const bool conflict = chosen && !chosen->isProjected() && source >= 0
+                          && chosen->datum == static_cast<core::GeoDatum>(source);
     if (m_okButton)
         m_okButton->setEnabled(hasLayer && source >= 0 && !conflict);
 
@@ -157,12 +176,13 @@ void ReprojectDialog::updateState()
         note = tr("范围明显不是经纬度（多半是米制投影值），不能按经纬度重投影。");
     } else if (conflict) {
         note = tr("源坐标与目标坐标相同，没有可转换的内容，请换一个目标。");
-    } else if (targetMode() == 1) {
-        note = tr("结果是一张完整的只读内存图层：画布按经纬度绘制（与源图层位置重合），"
-                  "数据里存的是 EPSG:3857 米制值；用左侧图层列表的「导出图层…」写盘。");
+    } else if (chosen && chosen->isProjected()) {
+        note = tr("结果是一张完整的只读内存图层：画布按经纬度绘制（位置与源图层重合），"
+                  "数据里存的是 %1 的米制坐标；用左侧图层列表的「导出」写盘。")
+                   .arg(chosen->name);
     } else {
         note = tr("结果是一张完整的只读内存图层，不抽样、不直接写盘；"
-                  "需要保存时用左侧图层列表的「导出图层…」。");
+                  "需要保存时用左侧图层列表的「导出」。");
     }
     m_noteLabel->setText(note);
 }

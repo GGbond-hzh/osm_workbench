@@ -174,10 +174,10 @@ public:
     // 合并导出左侧勾选的完整文件到目标路径（格式由目标扩展名决定：.osmx / .json）
     Q_INVOKABLE void exportTo(const QUrl &saveUrl);
     // 重投影图层（对应 QGIS 的 Reproject Layer）：把 layerId 这一层的全部数据
-    // 换算到目标基准面（mode=0）或 Web 墨卡托（mode=1），结果作为一张完整的
-    // 只读内存图层加入左侧列表；这一步不写盘。有工作区编辑/清洗结果时转的是
-    // 那份数据，源文件始终不动。
-    Q_INVOKABLE void reprojectLayer(const QString &layerId, int mode, int fromDatum, int toDatum);
+    // 换算到目标坐标系（core::crsCatalog 的 authId），结果作为一张完整的只读
+    // 内存图层加入左侧列表；这一步不写盘。有工作区编辑/清洗结果时转的是那份
+    // 数据，源文件始终不动。
+    Q_INVOKABLE void reprojectLayer(const QString &layerId, const QString &crsAuthId);
     // 把重投影图层（或其它带 data 的派生图层）导出到磁盘：.csv 点表 / .osmx / .json
     Q_INVOKABLE void exportVectorLayer(const QString &layerId, const QUrl &saveUrl);
     // 该图层是否有可导出/可显示的内存数据（对话框与菜单据此启用动作）
