@@ -55,7 +55,7 @@ layer         ──→ io + data + algo
 
 - `Feature` 不持有 `Fields`（由 VectorLayer 持有，Feature 只按索引存值）。
 - `Geometry.h` 不包含 `geos_c.h`（只前置声明 `GEOSGeom_t`），使用方无需 GEOS 头文件。
-- `Geometry` 对 `CoordinateTransform` 只前置声明，`transformed()` 的定义随 CoordinateTransform 落地。
+- `Geometry` 对 `CoordinateTransform` 只前置声明；`transformed()` 需要任意 CRS 转换，仍待 PROJ 后端落地（v1 只覆盖固定基准面与 EPSG:3857）。
 - include 一律以 `src/core` 为根（如 `#include "data/feature/Fields.h"`）。
 
 ## 4. 技术决策记录
@@ -66,7 +66,7 @@ layer         ──→ io + data + algo
 | 2 | 属性存储 | `QVector<QVariant>` 按索引 + Fields 对齐；名称访问走 `fields().indexOf()` | QGIS 同款；QHash 每要素哈希开销 ×百万要素不可接受，且丢顺序 |
 | 3 | getFeatures 返回 | 值类型句柄 `FeatureIterator`（move-only，析构自动 close） | 裸指针违反 RAII 原则；QGIS 的 QgsFeatureIterator 同款 |
 | 4 | EditBuffer 归属 | VectorLayer 持有，EditBuffer 本身纯数据 | 生命周期随编辑会话；"读时合并缓冲"需单点实现 |
-| 5 | CoordinateTransform 多线程 | 实例不跨线程共享；内部 thread_local PROJ 上下文 + PJ 缓存 | PROJ 规定 PJ 单线程使用；批量重投影热点 |
+| 5 | CoordinateTransform 多线程 | v1 为纯静态函数、无全局状态，天然线程安全；远期接 PROJ 时实例不跨线程共享，内部 thread_local 上下文 + PJ 缓存 | v1 只做 GCJ02/BD09 与 EPSG:3857，不需要 PROJ；PROJ 的 PJ 单线程约束留给后续的任意 WKT 转换 |
 | 6 | SpatialIndex | 自研薄封装 GEOS STRtree，不依赖 QGIS 库 | QGIS core 依赖过重且自相矛盾；STRtree 久经考验 |
 
 ## 5. 关键约定
@@ -131,12 +131,18 @@ layer         ──→ io + data + algo
 | `Geometry` | ✅ 含测试（需 GEOS） | null/empty 两态；`operator==` 拓扑相等（null==null 为 true）；`asGeoJson` 无精度参数（C API 未暴露） |
 | `Feature` | ✅ 含测试 | 不持有 Fields；`setAttribute` 越界自动扩充（与 QGIS 一致）；`takeGeometry()` move 语义 |
 | `CoordinateReferenceSystem` | ✅ 含测试 | **偏离规格**：暂不用 PROJ 封装，纯 authId 存储/解析（见下） |
-| `CoordinateTransform` → `SpatialIndex` | 🔲 待实现 | 按设计顺序推进 |
+| `CoordinateTransform` | ✅ 含测试（v1） | **偏离规格**：不依赖 PROJ；覆盖 WGS84/GCJ02/BD09 与 EPSG:3857，无 WKT/任意 CRS |
+| `SpatialIndex` | 🔲 待实现 | 按设计顺序推进 |
 
 **CoordinateReferenceSystem 与规格的偏离**：规格写"内部用 PROJ 封装"。v1 只做
 authId 级表示（解析/规范化/比较/epsgCode），不触 PROJ——QGIS 的
-QgsCoordinateReferenceSystem 在 authId 级操作同样不建 PROJ 对象。WKT 导入导出、
-isGeographic 等 PROJ 能力统一落到 CoordinateTransform。
+QgsCoordinateReferenceSystem 在 authId 级操作同样不建 PROJ 对象。
+
+**CoordinateTransform 与规格的偏离**：规格写"PROJ 上下文 + 任意 CRS 转换"。
+v1 只实现作业需要的两组能力——WGS84/GCJ02/BD09 基准面互转与 EPSG:3857 正反算，
+公式内置、零外部依赖，便于跨平台构建与单元测试。WKT 导入导出、`isGeographic`、
+任意 EPSG 之间的转换仍未实现，`Geometry::transformed()` 也继续留待后续；
+精度证据见 [坐标转换验证报告](../reports/coord-transform-validation.md)。
 
 Provider 层（`DataProvider` / `DataProviderRegistry` / `DataSourceURI` / 内存 /
 SQLite / PostgreSQL）与只读目录发现接口 `DataProviderCatalog` 已落地；Catalog
@@ -154,9 +160,10 @@ SQLite / PostgreSQL）与只读目录发现接口 `DataProviderCatalog` 已落�
 
 ## 9. 进度与待确认项
 
-- 进度：FeatureId → Fields → Geometry → Feature → CoordinateReferenceSystem 已落地；
-  下一批 CoordinateTransform（依赖 PROJ，同样按可选依赖处理）→ FeatureIterator →
-  DataProvider → DataProviderRegistry → DataSourceURI → EditBuffer → VectorLayer → SpatialIndex。
+- 进度：FeatureId → Fields → Geometry → Feature → CoordinateReferenceSystem →
+  CoordinateTransform（v1，PROJ-free）已落地；下一批
+  DataProvider/DataSourceURI（已落地）→ EditBuffer → VectorLayer → SpatialIndex，
+  以及 CoordinateTransform 的 PROJ 后端（任意 CRS / WKT）。
 - Browser（磁盘目录 / PostgreSQL / SQLite 浏览、连接管理）已接入 app。
 - 待用户拍板：① 新模块命名空间 `core`（现有 OSM 代码为 `osm::`）；②
   `src/core` 是否要独立成库；③ PROJ 安装方式（conda/vcpkg/OSGeo4W/自编译）。

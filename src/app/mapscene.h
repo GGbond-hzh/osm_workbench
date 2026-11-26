@@ -99,10 +99,20 @@ struct MapSelection {
 bool prepareMapScene(MapScene &scene, std::atomic_bool *cancel = nullptr,
                      std::function<void(double)> progress = {});
 
+/**
+ * 一次坐标映射：输入数据里的 (lon, lat)，输出画布坐标（经纬度）。
+ * 重投影图层把目标坐标存在 OsmData 里：EPSG:3857 是米制值，必须先反算回
+ * 经纬度才能画在只有经纬度概念的画布上；基准面转换（GCJ02/BD09）的坐标
+ * 本身就是度，传空即直通。必须是无状态、可并发调用的函数。
+ */
+using MapPointMapper = std::function<QPointF(double lon, double lat)>;
+
 // Returns null on cancellation. Missing references break lines rather than
 // inventing connections; incomplete multipolygon rings are never filled.
 std::shared_ptr<const MapScene> buildMapScene(const osm::OsmData &data,
                                              std::atomic_bool *cancel = nullptr,
-                                             std::function<void(double)> progress = {}, int maxWorkers = 0);
+                                             std::function<void(double)> progress = {},
+                                             int maxWorkers = 0,
+                                             const MapPointMapper &mapPoint = {});
 
 } // namespace app

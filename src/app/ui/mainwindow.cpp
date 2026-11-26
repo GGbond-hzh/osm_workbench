@@ -26,6 +26,8 @@
 #include "vectorlayers.h"
 #include "ui/dialogs/databaseconnectdialog.h"
 #include "ui/dialogs/layerpropertiesdialog.h"
+#include "ui/dialogs/reprojectdialog.h"
+#include "ui/docks/coordinatedock.h"
 #include "ui/docks/eventlogdock.h"
 #include "ui/docks/featureinfodock.h"
 #include "ui/docks/editordock.h"
@@ -364,7 +366,7 @@ void MainWindow::buildMenus()
         toolbarMenu->addAction(it.value()->toggleViewAction());
 
     QMenu *dockMenu = viewMenu->addMenu(tr("面板"));
-    const QStringList dockOrder = { QStringLiteral("ToolboxDock"), QStringLiteral("BrowserDock"), QStringLiteral("LayersDock"), QStringLiteral("OverviewDock"),
+    const QStringList dockOrder = { QStringLiteral("ToolboxDock"), QStringLiteral("CoordinateDock"), QStringLiteral("BrowserDock"), QStringLiteral("LayersDock"), QStringLiteral("OverviewDock"),
                                     QStringLiteral("FeatureInfoDock"), QStringLiteral("EditorDock"),
                                     QStringLiteral("AttributeDock"),
                                     QStringLiteral("AllChecksDock"),
@@ -517,6 +519,7 @@ void MainWindow::buildDocks()
     m_attributeDock = new AttributeDock(this);
     m_allChecksDock = new AllChecksDock(m_ctrl, this);
     m_qualityDashboardDock = new QualityDashboardDock(m_ctrl, this);
+    m_coordinateDock = new CoordinateDock(this);
 
     // Independent components have their own show/hide action and docking state.
     const QList<QPair<QDockWidget *, QString>> components = {
@@ -550,7 +553,8 @@ void MainWindow::buildDocks()
                                static_cast<QDockWidget *>(m_topologyDock),
                                static_cast<QDockWidget *>(m_propertiesDock),
                                static_cast<QDockWidget *>(m_eventDock),
-                               static_cast<QDockWidget *>(m_roadmapDock) }) {
+                               static_cast<QDockWidget *>(m_roadmapDock),
+                               static_cast<QDockWidget *>(m_coordinateDock) }) {
         m_docks.insert(dock->objectName(), dock);
     }
 
@@ -698,6 +702,10 @@ void MainWindow::buildDocks()
         Q_UNUSED(lat);
         // 经纬度已在画布左下角就地显示；此处预留状态栏联动
     });
+    connect(m_coordinateDock, &CoordinateDock::reprojectRequested, this,
+            [this] { actReprojectLayer(); });
+    connect(m_layersDock, &LayersDock::exportLayerRequested, this,
+            &MainWindow::actExportVectorLayer);
 }
 
 void MainWindow::buildStatusBar()
@@ -759,6 +767,18 @@ void MainWindow::connectController()
     connect(m_ctrl, &AppController::parseFailed, this, &MainWindow::onParseFailed);
     connect(m_ctrl, &AppController::exportFinished, this, &MainWindow::onExportFinished);
     connect(m_ctrl, &AppController::exportFailed, this, &MainWindow::onExportFailed);
+    connect(m_ctrl, &AppController::reprojectProgress, this,
+            &MainWindow::onReprojectProgress);
+    connect(m_ctrl, &AppController::reprojectFinished, this,
+            &MainWindow::onReprojectFinished);
+    connect(m_ctrl, &AppController::reprojectFailed, this,
+            &MainWindow::onReprojectFailed);
+    connect(m_ctrl, &AppController::vectorLayerExportProgress, this,
+            &MainWindow::onVectorLayerExportProgress);
+    connect(m_ctrl, &AppController::vectorLayerExportFinished, this,
+            &MainWindow::onVectorLayerExportFinished);
+    connect(m_ctrl, &AppController::vectorLayerExportFailed, this,
+            &MainWindow::onVectorLayerExportFailed);
     connect(m_ctrl, &AppController::topologyFinished, this, &MainWindow::onTopologyFinished);
     connect(m_ctrl, &AppController::attributesFinished, this, [this] {
         m_allChecksDock->refresh();
@@ -874,6 +894,8 @@ void MainWindow::registerHandlers()
           [this] { actTopology(QStringLiteral("isolated")); } },
         { QStringLiteral("job2.topology.duplicate"),
           [this] { actTopology(QStringLiteral("duplicate")); } },
+        { QStringLiteral("job3.coord.convert"), [this] { actCoordinateTool(1); } },
+        { QStringLiteral("job3.coord.projection"), [this] { actCoordinateTool(3); } },
         { QStringLiteral("help.manual"), [this] { actShowManual(); } },
         { QStringLiteral("help.roadmap"), [this] { actShowRoadmap(); } },
         { QStringLiteral("help.shortcuts"), [this] { actShowShortcuts(); } },
@@ -1686,6 +1708,10 @@ bool MainWindow::saveProjectTo(const QString &projectPath)
     int dbWritten = 0;
     int dbSkipped = 0;
     for (const app::VectorLayer &layer : m_ctrl->vectorLayers()) {
+        // 重投影结果是本次会话的内存图层：写进工程只会得到一份过期的坐标，
+        // 也不该被算作「来源不明的数据库图层」
+        if (layer.derived)
+            continue;
         if (layer.sourceTable.providerKey.isEmpty()) {
             ++dbSkipped;   // 来源不明（例如旧版本导入的）：写进去也打不开
             continue;
@@ -2019,6 +2045,16 @@ void MainWindow::actTopology(const QString &which)
     m_ctrl->runTopology();
 }
 
+void MainWindow::actCoordinateTool(int preferredTarget)
+{
+    // 工具箱/菜单双击即运行：打开面板并直接弹出重投影对话框。
+    // preferredTarget 让「坐标转换」落在 GCJ02、「投影转换」落在 EPSG:3857；
+    // 没有可重投影的图层时由 actReprojectLayer 给出提示。
+    m_coordinateDock->show();
+    m_coordinateDock->raise();
+    actReprojectLayer(preferredTarget);
+}
+
 void MainWindow::actAllChecks()
 {
     if (m_ctrl->busy()) return;
@@ -2313,6 +2349,51 @@ void MainWindow::onLayersChanged()
     updateActionStates();
 }
 
+void MainWindow::actReprojectLayer(int preferredTarget)
+{
+    if (m_ctrl->busy()) {
+        showNotice(this, QMessageBox::Information, tr("请稍候"),
+                   tr("有任务正在运行（解析/检查/清洗/导出/重投影），请等它结束后再重投影。"));
+        return;
+    }
+
+    // 只列可用的文件图层；源坐标系由控制器按文件识别（OSM 规范上恒为 WGS84），
+    // 识别不了（范围是米制值）的图层在对话框里直接禁用「确定」
+    QVector<ReprojectDialog::LayerEntry> entries;
+    for (const auto &layer : m_ctrl->fileLayers()) {
+        if (!layer.error.isEmpty())
+            continue;
+        ReprojectDialog::LayerEntry entry;
+        entry.id = layer.id;
+        entry.label = QFileInfo(layer.path).fileName();
+        if (layer.modified)
+            entry.label += tr("（含工作区修改）");
+        entry.sourceDatum = m_ctrl->detectLayerDatum(layer.id, &entry.sourceText);
+        entries.append(entry);
+    }
+    if (entries.isEmpty()) {
+        showNotice(this, QMessageBox::Information, tr("没有可重投影的图层"),
+                   tr("请先在左侧加载 OSM 文件，再选择「重投影图层…」。"));
+        return;
+    }
+
+    ReprojectDialog dialog(this);
+    dialog.setLayers(entries);
+    if (preferredTarget >= 0)
+        dialog.setPreferredTarget(preferredTarget);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const QString layerId = dialog.selectedLayerId();
+    if (layerId.isEmpty())
+        return;
+
+    m_coordinateDock->setReprojectBusy(true);
+    addEvent(tr("开始重投影图层（后台换算全部要素，结果是内存图层，暂不写盘）"),
+             EventKind::Info);
+    setStatusText(tr("正在重投影图层…"), QString());
+    m_ctrl->reprojectLayer(layerId, dialog.targetMode(), dialog.fromDatum(), dialog.toDatum());
+}
+
 void MainWindow::onParseFinished()
 {
     const QString name = m_ctrl->sourceFileName();
@@ -2373,6 +2454,131 @@ void MainWindow::onExportFailed(const QString &message)
     setStatusText(tr("导出失败"), QString());
     updateActionStates();
     showNotice(this, QMessageBox::Critical, tr("导出失败"), message);
+}
+
+void MainWindow::onReprojectProgress(int percent)
+{
+    m_coordinateDock->setReprojectProgress(percent);
+}
+
+void MainWindow::onReprojectFinished(const QString &layerId, const QString &name, qint64 nodes,
+                                     qint64 ways, double elapsedMs, qint64 peakMemoryBytes)
+{
+    Q_UNUSED(layerId)
+    m_coordinateDock->setReprojectFinished(name, nodes, ways, elapsedMs, peakMemoryBytes);
+
+    const QString memory = peakMemoryBytes >= 0
+                               ? tr("，峰值内存 %1 MB")
+                                     .arg(QString::number(peakMemoryBytes / 1048576.0, 'f', 0))
+                               : QString();
+    addEvent(tr("重投影完成：%1（节点 %2 / 路径 %3，用时 %4%5）")
+                 .arg(name, formatCount(nodes), formatCount(ways),
+                      formatElapsed(static_cast<qint64>(elapsedMs)), memory),
+             EventKind::Success);
+    addEvent(tr("结果已作为完整内存图层加入左侧列表；需要保存时右键该图层选择「导出图层…」。"),
+             EventKind::Info);
+    setStatusText(tr("重投影完成，可导出图层"), QStringLiteral("green"));
+    updateActionStates();
+}
+
+void MainWindow::onReprojectFailed(const QString &message)
+{
+    m_coordinateDock->setReprojectFailed(message);
+    addEvent(tr("重投影未完成：%1").arg(message), EventKind::Error);
+    setStatusText(tr("重投影未完成"), QString());
+    updateActionStates();
+    showNotice(this, QMessageBox::Information, tr("重投影未完成"), message);
+}
+
+void MainWindow::onVectorLayerExportProgress(int percent)
+{
+    Q_UNUSED(percent)
+    setStatusText(tr("正在导出图层…"), QString());
+}
+
+void MainWindow::onVectorLayerExportFinished(const QString &path, qint64 nodes, qint64 ways,
+                                             qint64 relations, double elapsedMs,
+                                             qint64 peakMemoryBytes)
+{
+    const QString memory = peakMemoryBytes >= 0
+                               ? tr("，峰值内存 %1 MB")
+                                     .arg(QString::number(peakMemoryBytes / 1048576.0, 'f', 0))
+                               : QString();
+    addEvent(tr("图层已导出：%1（节点 %2 / 路径 %3 / 关系 %4，用时 %5%6）")
+                 .arg(QFileInfo(path).fileName(), formatCount(nodes), formatCount(ways),
+                      formatCount(relations), formatElapsed(static_cast<qint64>(elapsedMs)),
+                      memory),
+             EventKind::Success);
+    setStatusText(tr("图层已导出"), QStringLiteral("green"));
+    updateActionStates();
+}
+
+void MainWindow::onVectorLayerExportFailed(const QString &message)
+{
+    addEvent(tr("图层导出未完成：%1").arg(message), EventKind::Error);
+    setStatusText(tr("图层导出未完成"), QString());
+    updateActionStates();
+    showNotice(this, QMessageBox::Information, tr("图层导出未完成"), message);
+}
+
+void MainWindow::actExportVectorLayer(const QString &layerId)
+{
+    if (m_ctrl->busy()) {
+        showNotice(this, QMessageBox::Information, tr("请稍候"),
+                   tr("有任务正在运行，请等它结束后再导出。"));
+        return;
+    }
+    const bool hasData = m_ctrl->vectorLayerHasData(layerId);
+    if (!hasData) {
+        showNotice(this, QMessageBox::Information, tr("无法导出"),
+                   tr("该图层没有可导出的内存数据。请重新执行一次「重投影图层…」。"));
+        return;
+    }
+
+    const app::VectorLayer *layer = nullptr;
+    for (const auto &candidate : m_ctrl->vectorLayers()) {
+        if (candidate.id == layerId) {
+            layer = &candidate;
+            break;
+        }
+    }
+    if (!layer)
+        return;
+
+    QString baseName = QFileInfo(layer->name).completeBaseName();
+    if (baseName.isEmpty())
+        baseName = QStringLiteral("layer");
+    QString directory = QDir::homePath();
+    for (const auto &file : m_ctrl->fileLayers()) {
+        if (file.id == layer->sourceLayerId) {
+            directory = QFileInfo(file.path).absolutePath();
+            break;
+        }
+    }
+    const QString suggested = directory + QLatin1Char('/') + baseName + QStringLiteral(".csv");
+
+    QString selectedFilter;
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("导出图层（%1）").arg(layer->crsAuthId), suggested,
+        tr("CSV 点表 (*.csv);;OSMX 中间格式 (*.osmx);;JSON 调试导出 (*.json);;所有文件 (*)"),
+        &selectedFilter);
+    if (path.isEmpty())
+        return;
+
+    QString finalPath = path;
+    if (QFileInfo(finalPath).suffix().isEmpty()) {
+        if (selectedFilter.contains(QStringLiteral("osmx")))
+            finalPath += QStringLiteral(".osmx");
+        else if (selectedFilter.contains(QStringLiteral("json")))
+            finalPath += QStringLiteral(".json");
+        else
+            finalPath += QStringLiteral(".csv");
+    }
+
+    addEvent(tr("开始导出图层：%1 → %2")
+                 .arg(layer->name, QFileInfo(finalPath).fileName()),
+             EventKind::Info);
+    m_ctrl->exportVectorLayer(layerId, QUrl::fromLocalFile(finalPath));
 }
 
 void MainWindow::onTopologyFinished()
@@ -3034,7 +3240,8 @@ void MainWindow::arrangeComponentDocks()
     setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
     const QList<QDockWidget *> docks = {m_browserDock, m_layersDock, m_overviewDock, m_tagsDock,
         m_topologyDock, m_propertiesDock, m_eventDock, m_featureInfoDock, m_editorDock,
-        m_attributeDock, m_allChecksDock, m_qualityDashboardDock, m_roadmapDock, m_toolboxDock};
+        m_attributeDock, m_allChecksDock, m_qualityDashboardDock, m_roadmapDock, m_toolboxDock,
+        m_coordinateDock};
     for (auto *dock : docks) {
         dock->hide();
         dock->setFloating(false);
@@ -3055,7 +3262,10 @@ void MainWindow::arrangeComponentDocks()
     m_overviewDock->show();
     m_overviewDock->raise();
     addDockWidget(Qt::RightDockWidgetArea, m_toolboxDock);
+    tabifyDockWidget(m_toolboxDock, m_coordinateDock);
     m_toolboxDock->show();
+    m_coordinateDock->show();
+    m_toolboxDock->raise();
 
     // Only result tables share the lower tray. They appear when a check is run.
     addDockWidget(Qt::BottomDockWidgetArea, m_allChecksDock);
