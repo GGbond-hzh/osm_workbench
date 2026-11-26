@@ -186,7 +186,7 @@ private:
     void actCloseFile();
     void actParse();
     void actCancel();
-    void actExport(const QString &format); // "osmx" | "json" | "auto"
+    void actExport(const QString &format); // "osmx" | "json" | "osmnav" | 空=对话框选择
     // ---- 地图编辑（菜单 / 快捷键 / 画布右键菜单共用的处理器）----
     void actCopyFeature();
     void actCutFeature();
@@ -201,6 +201,7 @@ private:
     void actZoomOut();
     void actZoomFit();
     void actShowRoadmap();
+    void actShowNavigationFormatInfo();
     void actShowManual();
     // 拓扑检查：which = "dangling" | "isolated" | "duplicate"。有缓存则直接切
     // 标签页，无缓存才起后台任务（三项一次算完并缓存，见 AppController::runTopology）
