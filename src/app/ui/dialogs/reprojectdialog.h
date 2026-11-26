@@ -38,6 +38,12 @@ public:
     explicit ReprojectDialog(QWidget *parent = nullptr);
 
     void setLayers(const QVector<LayerEntry> &layers);
+    /**
+     * 预选目标坐标系（0 WGS84 / 1 GCJ02 / 2 BD09 / 3 EPSG:3857）。
+     * 工具箱里「坐标转换」与「投影转换」是两个入口，双击后应直接落在
+     * 对应的目标上，而不是让用户再选一次。
+     */
+    void setPreferredTarget(int index);
     /** 下拉里选中的图层；没有图层时为空。 */
     QString selectedLayerId() const;
     /** 0 = 基准面转换，1 = Web 墨卡托投影（EPSG:3857）。 */

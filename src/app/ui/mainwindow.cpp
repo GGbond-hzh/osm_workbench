@@ -703,7 +703,7 @@ void MainWindow::buildDocks()
         // 经纬度已在画布左下角就地显示；此处预留状态栏联动
     });
     connect(m_coordinateDock, &CoordinateDock::reprojectRequested, this,
-            &MainWindow::actReprojectLayer);
+            [this] { actReprojectLayer(); });
     connect(m_layersDock, &LayersDock::exportLayerRequested, this,
             &MainWindow::actExportVectorLayer);
 }
@@ -891,8 +891,8 @@ void MainWindow::registerHandlers()
           [this] { actTopology(QStringLiteral("isolated")); } },
         { QStringLiteral("job2.topology.duplicate"),
           [this] { actTopology(QStringLiteral("duplicate")); } },
-        { QStringLiteral("job3.coord.convert"), [this] { actCoordinateTool(); } },
-        { QStringLiteral("job3.coord.projection"), [this] { actCoordinateTool(); } },
+        { QStringLiteral("job3.coord.convert"), [this] { actCoordinateTool(1); } },
+        { QStringLiteral("job3.coord.projection"), [this] { actCoordinateTool(3); } },
         { QStringLiteral("help.manual"), [this] { actShowManual(); } },
         { QStringLiteral("help.roadmap"), [this] { actShowRoadmap(); } },
         { QStringLiteral("help.shortcuts"), [this] { actShowShortcuts(); } },
@@ -2027,11 +2027,14 @@ void MainWindow::actTopology(const QString &which)
     m_ctrl->runTopology();
 }
 
-void MainWindow::actCoordinateTool()
+void MainWindow::actCoordinateTool(int preferredTarget)
 {
-    // 整层重投影依赖已加载图层；面板本身随时可打开，对话框里再校验有无图层
+    // 工具箱/菜单双击即运行：打开面板并直接弹出重投影对话框。
+    // preferredTarget 让「坐标转换」落在 GCJ02、「投影转换」落在 EPSG:3857；
+    // 没有可重投影的图层时由 actReprojectLayer 给出提示。
     m_coordinateDock->show();
     m_coordinateDock->raise();
+    actReprojectLayer(preferredTarget);
 }
 
 void MainWindow::actAllChecks()
@@ -2313,7 +2316,7 @@ void MainWindow::onLayersChanged()
     updateActionStates();
 }
 
-void MainWindow::actReprojectLayer()
+void MainWindow::actReprojectLayer(int preferredTarget)
 {
     if (m_ctrl->busy()) {
         showNotice(this, QMessageBox::Information, tr("请稍候"),
@@ -2343,6 +2346,8 @@ void MainWindow::actReprojectLayer()
 
     ReprojectDialog dialog(this);
     dialog.setLayers(entries);
+    if (preferredTarget >= 0)
+        dialog.setPreferredTarget(preferredTarget);
     if (dialog.exec() != QDialog::Accepted)
         return;
     const QString layerId = dialog.selectedLayerId();

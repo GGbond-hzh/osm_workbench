@@ -528,8 +528,46 @@ private slots:
         QVERIFY(qAbs(fields[1].toDouble() - sourceNode->lon) < 1e-7);
         QVERIFY(qAbs(fields[2].toDouble() - sourceNode->lat) < 1e-7);
 
+        // 工具箱里两个坐标入口都在；双击/触发「投影转换」应直接以 EPSG:3857
+        // 预选目标打开对话框（不再要求用户手选）
+        auto *toolbox = window.findChild<QTreeWidget *>(QStringLiteral("ToolboxTree"));
+        QVERIFY(toolbox);
+        bool hasDatumTool = false, hasProjectionTool = false;
+        for (QTreeWidgetItemIterator it(toolbox); *it; ++it) {
+            const QString toolId = (*it)->data(0, Qt::UserRole).toString();
+            hasDatumTool = hasDatumTool || toolId == QStringLiteral("job3.coord.convert");
+            hasProjectionTool = hasProjectionTool || toolId == QStringLiteral("job3.coord.projection");
+        }
+        QVERIFY(hasDatumTool);
+        QVERIFY(hasProjectionTool);
+        QAction *projectionAction = nullptr;
+        for (auto *action : window.findChildren<QAction *>()) {
+            if (action->data().toString() == QStringLiteral("job3.coord.projection"))
+                projectionAction = action;
+        }
+        QVERIFY(projectionAction);
+        QVERIFY(projectionAction->isEnabled());
+
         // 第二次：EPSG:3857。数据里是米制值，画布仍按经纬度绘制
-        acceptReprojectDialog(&window, button, 3);
+        {
+            QTimer guard;
+            guard.setSingleShot(true);
+            QObject::connect(&guard, &QTimer::timeout, &window, [] {
+                if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+                    dialog->reject();
+            });
+            guard.start(5000);
+            QTimer::singleShot(0, &window, [] {
+                auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("ReprojectTargetCombo"));
+                QVERIFY(combo);
+                QCOMPARE(combo->currentIndex(), 3);   // EPSG:3857
+                QVERIFY(QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection));
+            });
+            projectionAction->trigger();
+            guard.stop();
+        }
         QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 20000);
         QCOMPARE(controller.vectorLayers().size(), 2);
         bool foundMercator = false;

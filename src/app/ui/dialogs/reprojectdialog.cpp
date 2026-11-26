@@ -87,6 +87,13 @@ void ReprojectDialog::setLayers(const QVector<LayerEntry> &layers)
     updateState();
 }
 
+void ReprojectDialog::setPreferredTarget(int index)
+{
+    if (index >= 0 && index < m_targetCombo->count())
+        m_targetCombo->setCurrentIndex(index);
+    updateState();
+}
+
 QString ReprojectDialog::selectedLayerId() const
 {
     return m_layerCombo->currentData().toString();
