@@ -99,14 +99,16 @@ private slots:
     void onAutoCleanFailed(const QString &message);
     // 双击问题清单某一行：把画布定位到该问题点
     void onIssueActivated(double lon, double lat, const QString &label);
-    // 整层坐标转换：进度/完成/失败由控制器回报，转发给坐标面板并记日志
-    void onLayerConvertProgress(int percent);
-    void onLayerConvertFinished(const QString &path, qint64 nodes, double elapsedMs,
-                                double minOffsetMeters, double maxOffsetMeters, qint64 clamped,
-                                qint64 peakMemoryBytes, int mode);
-    void onLayerConvertFailed(const QString &message);
-    void onConvertedOverlayAdded(const QString &layerId, const QString &name,
-                                 qint64 shownPoints, qint64 shownWays, bool sampled);
+    // 重投影图层：进度/完成/失败由控制器回报，转发给坐标面板并记日志
+    void onReprojectProgress(int percent);
+    void onReprojectFinished(const QString &layerId, const QString &name, qint64 nodes,
+                             qint64 ways, double elapsedMs, qint64 peakMemoryBytes);
+    void onReprojectFailed(const QString &message);
+    // 内存图层导出（CSV / OSMX / JSON）
+    void onVectorLayerExportProgress(int percent);
+    void onVectorLayerExportFinished(const QString &path, qint64 nodes, qint64 ways,
+                                     qint64 relations, double elapsedMs, qint64 peakMemoryBytes);
+    void onVectorLayerExportFailed(const QString &message);
 
     // ---- 功能分发 ----
     void triggerFeature(const QString &id);
@@ -188,7 +190,7 @@ private:
     // 标签页，无缓存才起后台任务（三项一次算完并缓存，见 AppController::runTopology）
     void actTopology(const QString &which);
     // 坐标转换面板：tab 0 = 基准面转换，1 = 投影转换
-    void actCoordinateTool(int tab);
+    void actCoordinateTool();
     void actAttributes(int type);
     void actAllChecks();
     // 一键自动清洗：确认策略后起后台任务（检查 → 清洗 → 复检），结果写进工作区
@@ -212,10 +214,10 @@ private:
     void refreshTopologyView();
     osm::Bounds m_workspaceBounds;
     void addEvent(const QString &message, EventKind kind);
-    // 把当前可转换的文件图层灌进坐标面板的图层下拉
-    void syncCoordinateLayers();
-    // 面板点了「转换整层并导出 CSV」：选目标文件后交给控制器的后台任务
-    void startLayerConversion(const QString &layerId, int mode, int fromDatum, int toDatum);
+    // 「重投影图层…」：选输入图层与目标坐标系，结果作为内存图层加入左侧列表
+    void actReprojectLayer();
+    // 图层列表右键「导出图层…」：选目标文件后交给控制器的后台任务
+    void actExportVectorLayer(const QString &layerId);
     void setStatusText(const QString &text, const QString &colorName);
     void addRecentFile(const QString &path);
     void rebuildRecentMenu();

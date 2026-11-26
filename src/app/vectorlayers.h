@@ -116,11 +116,15 @@ struct VectorLayer
      */
     DatabaseTable sourceTable;
     /**
-     * 由工作区计算派生的图层（目前是整层坐标转换的显示快照），不是数据库表。
-     * 它同样只读、不参与导出与检查；也不写进工程文件——重新打开工程拿到的
-     * 是一份过期的坐标结果，不如让用户按需重新转换。
+     * 由重投影生成的内存图层（对应 QGIS 的 Reproject Layer 结果）：
+     * 目标坐标系下的完整数据 + 完整场景。只读，不参与编辑、拓扑与属性分析，
+     * 也不写进工程文件（重开工程时应按需重新重投影）。
      */
     bool derived = false;
+    /** 派生自哪个文件图层：源图层移除时一并移除。 */
+    QString sourceLayerId;
+    /** 目标坐标数据（导出用）；数据库图层为空。 */
+    std::shared_ptr<const osm::OsmData> data;
 };
 
 /** 读取整张表并构造场景；不做任何界面交互（失败原因写在 result.error）。 */

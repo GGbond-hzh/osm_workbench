@@ -25,6 +25,7 @@
 #include "io/provider/SqlSession.h"
 #include "vectorlayers.h"
 #include "ui/dialogs/databaseconnectdialog.h"
+#include "ui/dialogs/reprojectdialog.h"
 #include "ui/docks/eventlogdock.h"
 #include "ui/docks/featureinfodock.h"
 #include "ui/docks/editordock.h"
@@ -749,21 +750,10 @@ void MainWindow::buildDocks()
             this, &MainWindow::onVectorLayerReady);
     connect(m_browserDock, &BrowserDock::importTableRequested, this,
             [this](const DatabaseTable &table) { importDatabaseTable(table, true); });
-    connect(m_canvas, &MapCanvasWidget::cursorMoved, this, [this](double lon, double lat) {
-        // 经纬度已在画布左下角就地显示；坐标转换面板用它实现「取画布光标」
-        if (m_coordinateDock)
-            m_coordinateDock->setCursorPosition(lon, lat);
-    });
-    connect(m_coordinateDock, &CoordinateDock::locateRequested, this,
-            [this](double lon, double lat, const QString &label) {
-                m_canvas->focusOn(lon, lat, label);
-                addEvent(tr("画布已定位到 %1").arg(label), EventKind::Info);
-            });
-    connect(m_coordinateDock, &CoordinateDock::layersRefreshRequested, this,
-            &MainWindow::syncCoordinateLayers);
-    connect(m_coordinateDock, &CoordinateDock::layerConvertRequested, this,
-            &MainWindow::startLayerConversion);
-    syncCoordinateLayers();
+    connect(m_coordinateDock, &CoordinateDock::reprojectRequested, this,
+            &MainWindow::actReprojectLayer);
+    connect(m_layersDock, &LayersDock::exportLayerRequested, this,
+            &MainWindow::actExportVectorLayer);
 }
 
 void MainWindow::buildStatusBar()
@@ -817,14 +807,18 @@ void MainWindow::connectController()
     connect(m_ctrl, &AppController::parseFailed, this, &MainWindow::onParseFailed);
     connect(m_ctrl, &AppController::exportFinished, this, &MainWindow::onExportFinished);
     connect(m_ctrl, &AppController::exportFailed, this, &MainWindow::onExportFailed);
-    connect(m_ctrl, &AppController::layerConvertProgress, this,
-            &MainWindow::onLayerConvertProgress);
-    connect(m_ctrl, &AppController::layerConvertFinished, this,
-            &MainWindow::onLayerConvertFinished);
-    connect(m_ctrl, &AppController::layerConvertFailed, this,
-            &MainWindow::onLayerConvertFailed);
-    connect(m_ctrl, &AppController::convertedOverlayAdded, this,
-            &MainWindow::onConvertedOverlayAdded);
+    connect(m_ctrl, &AppController::reprojectProgress, this,
+            &MainWindow::onReprojectProgress);
+    connect(m_ctrl, &AppController::reprojectFinished, this,
+            &MainWindow::onReprojectFinished);
+    connect(m_ctrl, &AppController::reprojectFailed, this,
+            &MainWindow::onReprojectFailed);
+    connect(m_ctrl, &AppController::vectorLayerExportProgress, this,
+            &MainWindow::onVectorLayerExportProgress);
+    connect(m_ctrl, &AppController::vectorLayerExportFinished, this,
+            &MainWindow::onVectorLayerExportFinished);
+    connect(m_ctrl, &AppController::vectorLayerExportFailed, this,
+            &MainWindow::onVectorLayerExportFailed);
     connect(m_ctrl, &AppController::topologyFinished, this, &MainWindow::onTopologyFinished);
     connect(m_ctrl, &AppController::attributesFinished, this, [this] {
         m_allChecksDock->refresh();
@@ -932,8 +926,8 @@ void MainWindow::registerHandlers()
           [this] { actTopology(QStringLiteral("isolated")); } },
         { QStringLiteral("job2.topology.duplicate"),
           [this] { actTopology(QStringLiteral("duplicate")); } },
-        { QStringLiteral("job3.coord.convert"), [this] { actCoordinateTool(0); } },
-        { QStringLiteral("job3.coord.projection"), [this] { actCoordinateTool(1); } },
+        { QStringLiteral("job3.coord.convert"), [this] { actCoordinateTool(); } },
+        { QStringLiteral("job3.coord.projection"), [this] { actCoordinateTool(); } },
         { QStringLiteral("help.manual"), [this] { actShowManual(); } },
         { QStringLiteral("help.roadmap"), [this] { actShowRoadmap(); } },
         { QStringLiteral("help.shortcuts"), [this] { actShowShortcuts(); } },
@@ -1540,7 +1534,7 @@ bool MainWindow::saveProjectTo(const QString &projectPath)
     int dbWritten = 0;
     int dbSkipped = 0;
     for (const app::VectorLayer &layer : m_ctrl->vectorLayers()) {
-        // 转换结果是本次会话的显示快照：写进工程只会得到一份过期的坐标，
+        // 重投影结果是本次会话的内存图层：写进工程只会得到一份过期的坐标，
         // 也不该被算作「来源不明的数据库图层」
         if (layer.derived)
             continue;
@@ -1859,12 +1853,11 @@ void MainWindow::actTopology(const QString &which)
     m_ctrl->runTopology();
 }
 
-void MainWindow::actCoordinateTool(int tab)
+void MainWindow::actCoordinateTool()
 {
-    // 纯计算工具：不依赖已解析数据、也不受后台任务影响，随时可打开
+    // 整层重投影依赖已加载图层；面板本身随时可打开，对话框里再校验有无图层
     m_coordinateDock->show();
     m_coordinateDock->raise();
-    m_coordinateDock->setCurrentTab(tab);
 }
 
 void MainWindow::actAllChecks()
@@ -2140,89 +2133,53 @@ void MainWindow::onLayersChanged()
             m_canvas->clearBounds();
     }
     refreshTopologyView();
-    syncCoordinateLayers();
     updateWindowTitle();
     updateActionStates();
 }
 
-void MainWindow::syncCoordinateLayers()
-{
-    QVector<CoordinateDock::LayerInfo> layers;
-    for (const auto &layer : m_ctrl->fileLayers()) {
-        // 解析失败的图层根本没有坐标可谈：放进去只会让人选完再报错
-        if (!layer.error.isEmpty())
-            continue;
-        CoordinateDock::LayerInfo info;
-        info.id = layer.id;
-        info.label = QFileInfo(layer.path).fileName();
-        if (layer.modified)
-            info.label += tr("（含工作区修改）");
-        // 源坐标系由控制器按文件识别：OSM 规范上是 WGS84；范围明显是米制值时
-        // 返回 -1 并给出原因，面板据此禁用转换
-        info.sourceDatum = m_ctrl->detectLayerDatum(layer.id, &info.sourceText);
-        layers.append(info);
-    }
-    m_coordinateDock->setLayers(layers);
-}
-
-void MainWindow::startLayerConversion(const QString &layerId, int mode, int fromDatum, int toDatum)
+void MainWindow::actReprojectLayer()
 {
     if (m_ctrl->busy()) {
         showNotice(this, QMessageBox::Information, tr("请稍候"),
-                   tr("有任务正在运行（解析/检查/清洗/导出/转换），请等它结束后再转换。"));
-        m_coordinateDock->setLayerConvertFailed(tr("有任务正在运行，请稍后重试。"));
-        return;
-    }
-    // 源 = 目标时转换出来的值与输入完全相同，写一份无意义的 CSV 还多一层叠加，
-    // 不如直接说清楚。面板识别出源坐标后会自动换目标，走到这里说明是手动改回同值
-    if (mode == 0 && fromDatum == toDatum) {
-        m_coordinateDock->setLayerConvertFailed(
-            tr("源坐标与目标坐标相同，没有可转换的内容；请换一个目标坐标系。"));
+                   tr("有任务正在运行（解析/检查/清洗/导出/重投影），请等它结束后再重投影。"));
         return;
     }
 
-    QString sourcePath;
-    QString layerName;
+    // 只列可用的文件图层；源坐标系由控制器按文件识别（OSM 规范上恒为 WGS84），
+    // 识别不了（范围是米制值）的图层在对话框里直接禁用「确定」
+    QVector<ReprojectDialog::LayerEntry> entries;
     for (const auto &layer : m_ctrl->fileLayers()) {
-        if (layer.id != layerId)
+        if (!layer.error.isEmpty())
             continue;
-        sourcePath = layer.path;
-        layerName = QFileInfo(layer.path).completeBaseName();
-        break;
+        ReprojectDialog::LayerEntry entry;
+        entry.id = layer.id;
+        entry.label = QFileInfo(layer.path).fileName();
+        if (layer.modified)
+            entry.label += tr("（含工作区修改）");
+        entry.sourceDatum = m_ctrl->detectLayerDatum(layer.id, &entry.sourceText);
+        entries.append(entry);
     }
-    if (sourcePath.isEmpty()) {
-        m_coordinateDock->setLayerConvertFailed(tr("找不到该图层，请点「刷新」后重试。"));
+    if (entries.isEmpty()) {
+        showNotice(this, QMessageBox::Information, tr("没有可重投影的图层"),
+                   tr("请先在左侧加载 OSM 文件，再选择「重投影图层…」。"));
         return;
     }
 
-    // 默认文件名写清目标坐标系：同一个图层转多种坐标系时不会互相覆盖。
-    // 顺便说一句「转的是什么」——文件名本身就是最省事的记录
-    static const QLatin1String kDatumNames[] = { QLatin1String("wgs84"), QLatin1String("gcj02"),
-                                                 QLatin1String("bd09") };
-    QString target = QStringLiteral("3857");
-    if (mode == 0) {
-        target = (fromDatum >= 0 && fromDatum < 3 && toDatum >= 0 && toDatum < 3)
-                     ? QString::fromLatin1(kDatumNames[fromDatum]) + QLatin1Char('_')
-                           + QString::fromLatin1(kDatumNames[toDatum])
-                     : QStringLiteral("converted");
-    }
-    const QString suggested = QFileInfo(sourcePath).absolutePath() + QLatin1Char('/')
-                              + layerName + QLatin1Char('_') + target + QStringLiteral("_nodes.csv");
-    const QString path = QFileDialog::getSaveFileName(
-        this, tr("整层转换结果（点表 CSV）"), suggested, tr("CSV 文件 (*.csv)"));
-    if (path.isEmpty())
+    ReprojectDialog dialog(this);
+    dialog.setLayers(entries);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const QString layerId = dialog.selectedLayerId();
+    if (layerId.isEmpty())
         return;
 
-    QString finalPath = path;
-    if (QFileInfo(finalPath).suffix().compare(QLatin1String("csv"), Qt::CaseInsensitive) != 0)
-        finalPath += QStringLiteral(".csv");
-
-    addEvent(tr("开始整层转换：%1 → %2（后台遍历全部节点，源文件不改）")
-                 .arg(QFileInfo(sourcePath).fileName(), QFileInfo(finalPath).fileName()),
+    m_coordinateDock->setReprojectBusy(true);
+    m_progressBar->setVisible(true);
+    m_progressBar->setValue(0);
+    addEvent(tr("开始重投影图层（后台换算全部要素，结果是内存图层，暂不写盘）"),
              EventKind::Info);
-    setStatusText(tr("正在转换图层坐标…"), QString());
-    m_coordinateDock->setLayerConvertBusy(true);
-    m_ctrl->convertLayerTo(layerId, mode, fromDatum, toDatum, QUrl::fromLocalFile(finalPath));
+    setStatusText(tr("正在重投影图层…"), QString());
+    m_ctrl->reprojectLayer(layerId, dialog.targetMode(), dialog.fromDatum(), dialog.toDatum());
 }
 
 void MainWindow::onParseFinished()
@@ -2283,71 +2240,140 @@ void MainWindow::onExportFailed(const QString &message)
     showNotice(this, QMessageBox::Critical, tr("导出失败"), message);
 }
 
-void MainWindow::onLayerConvertProgress(int percent)
+void MainWindow::onReprojectProgress(int percent)
 {
-    m_coordinateDock->setLayerConvertProgress(percent);
-    // 状态栏进度条与解析/导出共用；转换是独立任务，也让它走同一根进度条
+    m_coordinateDock->setReprojectProgress(percent);
     m_progressBar->setVisible(true);
     m_progressBar->setValue(percent);
 }
 
-void MainWindow::onLayerConvertFinished(const QString &path, qint64 nodes, double elapsedMs,
-                                        double minOffsetMeters, double maxOffsetMeters,
-                                        qint64 clamped, qint64 peakMemoryBytes, int mode)
+void MainWindow::onReprojectFinished(const QString &layerId, const QString &name, qint64 nodes,
+                                     qint64 ways, double elapsedMs, qint64 peakMemoryBytes)
 {
-    m_coordinateDock->setLayerConvertFinished(path, nodes, elapsedMs, minOffsetMeters,
-                                              maxOffsetMeters, clamped, peakMemoryBytes, mode);
+    Q_UNUSED(layerId)
+    m_coordinateDock->setReprojectFinished(name, nodes, ways, elapsedMs, peakMemoryBytes);
     m_progressBar->setVisible(false);
     m_progressBar->setValue(0);
 
-    // 峰值内存与解析/清洗/拓扑的口径一致：进程历史峰值工作集，含 GUI 自身开销
     const QString memory = peakMemoryBytes >= 0
                                ? tr("，峰值内存 %1 MB")
                                      .arg(QString::number(peakMemoryBytes / 1048576.0, 'f', 0))
                                : QString();
-    if (mode == 0) {
-        addEvent(tr("整层转换完成：%1（节点 %2，耗时 %3，偏移 %4–%5 m%6）")
-                     .arg(QFileInfo(path).fileName(), formatCount(nodes),
-                          formatElapsed(static_cast<qint64>(elapsedMs)),
-                          QString::number(minOffsetMeters, 'f', 1),
-                          QString::number(maxOffsetMeters, 'f', 1), memory),
-                 EventKind::Success);
-    } else {
-        addEvent(tr("整层投影完成：%1（节点 %2，耗时 %3%4%5）")
-                     .arg(QFileInfo(path).fileName(), formatCount(nodes),
-                          formatElapsed(static_cast<qint64>(elapsedMs)),
-                          clamped > 0 ? tr("，纬度截断 %1 个").arg(formatCount(clamped))
-                                      : QString(),
-                          memory),
-                 EventKind::Success);
-    }
-    addEvent(tr("转换只产出新文件，源图层数据未被修改。"), EventKind::Info);
-    setStatusText(tr("整层转换完成"), QStringLiteral("green"));
+    addEvent(tr("重投影完成：%1（节点 %2 / 路径 %3，用时 %4%5）")
+                 .arg(name, formatCount(nodes), formatCount(ways),
+                      formatElapsed(static_cast<qint64>(elapsedMs)), memory),
+             EventKind::Success);
+    addEvent(tr("结果已作为完整内存图层加入左侧列表；需要保存时右键该图层选择「导出图层…」。"),
+             EventKind::Info);
+    setStatusText(tr("重投影完成，可导出图层"), QStringLiteral("green"));
     updateActionStates();
 }
 
-void MainWindow::onConvertedOverlayAdded(const QString &layerId, const QString &name,
-                                         qint64 shownPoints, qint64 shownWays, bool sampled)
+void MainWindow::onReprojectFailed(const QString &message)
 {
-    Q_UNUSED(layerId)
-    QString text = tr("转换结果已叠加到中心地图：%1（显示节点 %2 / 路径 %3")
-                       .arg(name, formatCount(shownPoints), formatCount(shownWays));
-    if (sampled)
-        text += tr("；大文件按固定步长抽样显示，完整数值以 CSV 为准");
-    text += QLatin1Char('）');
-    addEvent(text, EventKind::Info);
-    setStatusText(tr("整层转换完成，结果已叠加到地图"), QStringLiteral("green"));
-}
-
-void MainWindow::onLayerConvertFailed(const QString &message)
-{
-    m_coordinateDock->setLayerConvertFailed(message);
+    m_coordinateDock->setReprojectFailed(message);
     m_progressBar->setVisible(false);
     m_progressBar->setValue(0);
-    addEvent(tr("整层转换未完成：%1").arg(message), EventKind::Error);
-    setStatusText(tr("整层转换未完成"), QString());
+    addEvent(tr("重投影未完成：%1").arg(message), EventKind::Error);
+    setStatusText(tr("重投影未完成"), QString());
     updateActionStates();
-    showNotice(this, QMessageBox::Information, tr("整层转换未完成"), message);
+    showNotice(this, QMessageBox::Information, tr("重投影未完成"), message);
+}
+
+void MainWindow::onVectorLayerExportProgress(int percent)
+{
+    m_progressBar->setVisible(true);
+    m_progressBar->setValue(percent);
+    setStatusText(tr("正在导出图层…"), QString());
+}
+
+void MainWindow::onVectorLayerExportFinished(const QString &path, qint64 nodes, qint64 ways,
+                                             qint64 relations, double elapsedMs,
+                                             qint64 peakMemoryBytes)
+{
+    m_progressBar->setVisible(false);
+    m_progressBar->setValue(0);
+    const QString memory = peakMemoryBytes >= 0
+                               ? tr("，峰值内存 %1 MB")
+                                     .arg(QString::number(peakMemoryBytes / 1048576.0, 'f', 0))
+                               : QString();
+    addEvent(tr("图层已导出：%1（节点 %2 / 路径 %3 / 关系 %4，用时 %5%6）")
+                 .arg(QFileInfo(path).fileName(), formatCount(nodes), formatCount(ways),
+                      formatCount(relations), formatElapsed(static_cast<qint64>(elapsedMs)),
+                      memory),
+             EventKind::Success);
+    setStatusText(tr("图层已导出"), QStringLiteral("green"));
+    updateActionStates();
+}
+
+void MainWindow::onVectorLayerExportFailed(const QString &message)
+{
+    m_progressBar->setVisible(false);
+    m_progressBar->setValue(0);
+    addEvent(tr("图层导出未完成：%1").arg(message), EventKind::Error);
+    setStatusText(tr("图层导出未完成"), QString());
+    updateActionStates();
+    showNotice(this, QMessageBox::Information, tr("图层导出未完成"), message);
+}
+
+void MainWindow::actExportVectorLayer(const QString &layerId)
+{
+    if (m_ctrl->busy()) {
+        showNotice(this, QMessageBox::Information, tr("请稍候"),
+                   tr("有任务正在运行，请等它结束后再导出。"));
+        return;
+    }
+    const bool hasData = m_ctrl->vectorLayerHasData(layerId);
+    if (!hasData) {
+        showNotice(this, QMessageBox::Information, tr("无法导出"),
+                   tr("该图层没有可导出的内存数据。请重新执行一次「重投影图层…」。"));
+        return;
+    }
+
+    const app::VectorLayer *layer = nullptr;
+    for (const auto &candidate : m_ctrl->vectorLayers()) {
+        if (candidate.id == layerId) {
+            layer = &candidate;
+            break;
+        }
+    }
+    if (!layer)
+        return;
+
+    QString baseName = QFileInfo(layer->name).completeBaseName();
+    if (baseName.isEmpty())
+        baseName = QStringLiteral("layer");
+    QString directory = QDir::homePath();
+    for (const auto &file : m_ctrl->fileLayers()) {
+        if (file.id == layer->sourceLayerId) {
+            directory = QFileInfo(file.path).absolutePath();
+            break;
+        }
+    }
+    const QString suggested = directory + QLatin1Char('/') + baseName + QStringLiteral(".csv");
+
+    QString selectedFilter;
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("导出图层（%1）").arg(layer->crsAuthId), suggested,
+        tr("CSV 点表 (*.csv);;OSMX 中间格式 (*.osmx);;JSON 调试导出 (*.json);;所有文件 (*)"),
+        &selectedFilter);
+    if (path.isEmpty())
+        return;
+
+    QString finalPath = path;
+    if (QFileInfo(finalPath).suffix().isEmpty()) {
+        if (selectedFilter.contains(QStringLiteral("osmx")))
+            finalPath += QStringLiteral(".osmx");
+        else if (selectedFilter.contains(QStringLiteral("json")))
+            finalPath += QStringLiteral(".json");
+        else
+            finalPath += QStringLiteral(".csv");
+    }
+
+    addEvent(tr("开始导出图层：%1 → %2")
+                 .arg(layer->name, QFileInfo(finalPath).fileName()),
+             EventKind::Info);
+    m_ctrl->exportVectorLayer(layerId, QUrl::fromLocalFile(finalPath));
 }
 
 void MainWindow::onTopologyFinished()

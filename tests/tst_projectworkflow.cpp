@@ -4,6 +4,7 @@
 #include "ui/mainwindow.h"
 #include "ui/thememanager.h"
 #include "ui/docks/coordinatedock.h"
+#include "ui/docks/layersdock.h"
 #include "ui/docks/qualitydashboarddock.h"
 #include <QAction>
 #include <QApplication>
@@ -26,6 +27,8 @@
 #include <QStandardPaths>
 #include <QStyleFactory>
 #include <QTemporaryDir>
+#include <QToolButton>
+#include <QTreeWidget>
 #include <QTimer>
 #include <QtTest>
 
@@ -174,10 +177,9 @@ private slots:
         QVERIFY(original.open(QIODevice::ReadOnly)); QCOMPARE(original.readAll(), originalBytes);
     }
 
-    // 坐标面板的「整层转换」：与 QGIS 的「重投影图层」同语义——产出新文件，
-    // 源图层不动。这里从界面按钮点进去（含保存对话框），验证 GUI 这条路径
-    // 与 osm_cli --input 的输出口径一致。
-    void coordinateDockConvertsLayerToCsv()
+    // 坐标面板的「重投影图层」：与 QGIS 的 Reproject Layer 同语义——先得到
+    // 一张完整的内存图层（不抽样），写盘是之后单独的「导出图层…」动作。
+    void reprojectLayerFromDialogAndExport()
     {
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
@@ -200,91 +202,109 @@ private slots:
         dock->show();
         dock->raise();
 
-        auto *combo = dock->findChild<QComboBox *>(QStringLiteral("DatumLayerCombo"));
-        auto *button = dock->findChild<QPushButton *>(QStringLiteral("DatumLayerConvert"));
-        auto *status = dock->findChild<QLabel *>(QStringLiteral("DatumLayerStatus"));
-        auto *sourceLabel = dock->findChild<QLabel *>(QStringLiteral("DatumLayerSource"));
-        QVERIFY(combo && button && status && sourceLabel);
-        QTRY_COMPARE(combo->count(), 1);
-        const QString sourceLayerId = combo->currentData().toString();
-        QVERIFY(!sourceLayerId.isEmpty());
+        auto *button = dock->findChild<QPushButton *>(QStringLiteral("ReprojectLayerButton"));
+        auto *status = dock->findChild<QLabel *>(QStringLiteral("ReprojectStatus"));
+        QVERIFY(button && status);
         QVERIFY(button->isEnabled());
 
-        // 源坐标系自动识别：OSM 的 lat/lon 规范上是 WGS84，面板直接写出来
-        QVERIFY(sourceLabel->text().contains(QStringLiteral("WGS84")));
+        // 源坐标系自动识别：OSM 的 lat/lon 规范上是 WGS84
+        const QString sourceLayerId = controller.fileLayers().first().id;
         QCOMPARE(controller.detectLayerDatum(sourceLayerId), int(core::GeoDatum::Wgs84));
 
-        const auto csvPath = temp.filePath(QStringLiteral("datum.csv"));
-        clickWithSaveDialog(&window, button, csvPath);
+        // 第一次：GCJ02（对话框默认目标），确认后应得到完整内存图层，而不是 CSV
+        acceptReprojectDialog(&window, button, 1);
         QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 20000);
-        QTRY_VERIFY(status->text().contains(QStringLiteral("已转换")));
+        QTRY_VERIFY(status->text().contains(QStringLiteral("已生成内存图层")));
 
-        const auto rows = readCsv(csvPath);
-        QVERIFY(rows.size() > 1);
-        QCOMPARE(rows.first(), QStringLiteral("文件,序号,节点ID,原经度,原纬度,新经度,新纬度,偏移(m)"));
-        QCOMPARE(qint64(rows.size() - 1), controller.nodeCount());
-        const auto fields = rows[1].split(QLatin1Char(','));
-        QCOMPARE(fields.size(), 8);
-        const core::LonLat in{ fields[3].toDouble(), fields[4].toDouble() };
-        const core::LonLat out{ fields[5].toDouble(), fields[6].toDouble() };
-        const auto expected = core::CoordinateTransform::convert(
-            in, core::GeoDatum::Wgs84, core::GeoDatum::Gcj02);
-        QVERIFY(qAbs(out.lon - expected.lon) < 1e-7);
-        QVERIFY(qAbs(out.lat - expected.lat) < 1e-7);
-
-        // 转换完的结果同时叠加到中心地图：一张派生只读图层，不落地、不参与导出
         QCOMPARE(controller.vectorLayers().size(), 1);
+        const QString gcjLayerId = controller.vectorLayers().first().id;
         {
-            const auto &overlay = controller.vectorLayers().first();
-            QVERIFY(overlay.derived);
-            QVERIFY(overlay.visible);
-            QVERIFY(overlay.name.contains(QStringLiteral("GCJ02")));
-            QCOMPARE(overlay.crsAuthId, QStringLiteral("GCJ02"));
-            QVERIFY(overlay.scene);
-            QCOMPARE(qint64(overlay.scene->points.size()), controller.nodeCount());
-            QVERIFY(!overlay.scene->features.isEmpty());
-            QVERIFY(overlay.scene->bounds.valid);
-            // 画布上多出这张图层：源文件图层 + 转换结果
+            const auto &layer = controller.vectorLayers().first();
+            QVERIFY(layer.derived);
+            QVERIFY(layer.visible);
+            QVERIFY(layer.name.contains(QStringLiteral("GCJ02")));
+            QCOMPARE(layer.crsAuthId, QStringLiteral("GCJ02"));
+            QVERIFY(layer.scene);
+            QVERIFY(layer.data);
+            // 完整图层，不抽样：场景点数与节点数一致
+            QCOMPARE(qint64(layer.scene->points.size()), controller.nodeCount());
+            QVERIFY(!layer.scene->features.isEmpty());
+            QVERIFY(layer.scene->bounds.valid);
             QCOMPARE(controller.visibleMapLayers().size(), 2);
         }
+        QVERIFY(controller.vectorLayerHasData(gcjLayerId));
 
-        // 投影页：同一图层转 EPSG:3857，表头与备注列不同
-        dock->setCurrentTab(1);
-        auto *projectButton = dock->findChild<QPushButton *>(QStringLiteral("ProjectionLayerConvert"));
-        auto *projectStatus = dock->findChild<QLabel *>(QStringLiteral("ProjectionLayerStatus"));
-        QVERIFY(projectButton && projectStatus);
-        const auto mercatorPath = temp.filePath(QStringLiteral("mercator.csv"));
-        clickWithSaveDialog(&window, projectButton, mercatorPath);
+        // 工具栏「导出」按钮：选中重投影图层后才可用，点它弹保存对话框
+        auto *tree = window.findChild<QTreeWidget *>(QStringLiteral("FileLayerTree"));
+        auto *exportButton = window.findChild<QToolButton *>(QStringLiteral("ExportLayer"));
+        QVERIFY(tree && exportButton);
+        QTreeWidgetItem *derivedItem = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+                if (tree->topLevelItem(i)->text(0).contains(QStringLiteral("GCJ02"))) {
+                    derivedItem = tree->topLevelItem(i);
+                    return true;
+                }
+            }
+            return false;
+        })(), 3000);
+        tree->setCurrentItem(derivedItem);
+        QTRY_VERIFY(exportButton->isEnabled());
+
+        // 「导出图层…」写盘才产生文件：CSV 列出目标坐标
+        const auto csvPath = temp.filePath(QStringLiteral("gcj.csv"));
+        clickWithSaveDialog(&window, exportButton, csvPath);
         QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 20000);
-        QTRY_VERIFY(projectStatus->text().contains(QStringLiteral("已转换")));
-
-        const auto mercatorRows = readCsv(mercatorPath);
-        QCOMPARE(mercatorRows.first(),
-                 QStringLiteral("文件,序号,节点ID,原经度,原纬度,输出E,输出N,备注"));
-        QCOMPARE(qint64(mercatorRows.size() - 1), controller.nodeCount());
-        const auto mFields = mercatorRows[1].split(QLatin1Char(','));
-        QCOMPARE(mFields.size(), 8);
-        bool clamped = false;
-        const auto projected = core::CoordinateTransform::toWebMercator(
-            core::LonLat{ mFields[3].toDouble(), mFields[4].toDouble() }, &clamped);
-        QVERIFY(qAbs(mFields[5].toDouble() - projected.x) < 1e-3);
-        QVERIFY(qAbs(mFields[6].toDouble() - projected.y) < 1e-3);
-
-        // 投影结果也是一张叠加图层；画布按经纬度绘制，所以位置与源图层重合，
-        // 图层名与坐标系标签写的是 EPSG:3857，米制值在 CSV 里
-        QCOMPARE(controller.vectorLayers().size(), 2);
-        bool foundMercatorOverlay = false;
-        for (const auto &layer : controller.vectorLayers()) {
-            if (!layer.derived || layer.crsAuthId != QStringLiteral("EPSG:3857"))
-                continue;
-            foundMercatorOverlay = true;
-            QVERIFY(layer.visible);
-            QVERIFY(layer.scene);
-            QCOMPARE(qint64(layer.scene->points.size()), controller.nodeCount());
+        const auto rows = readCsv(csvPath);
+        QVERIFY(rows.size() > 1);
+        QCOMPARE(rows.first(), QStringLiteral("节点ID,经度,纬度"));
+        QCOMPARE(qint64(rows.size() - 1), controller.nodeCount());
+        const auto fields = rows[1].split(QLatin1Char(','));
+        QCOMPARE(fields.size(), 3);
+        const qint64 firstId = fields[0].toLongLong();
+        const osm::Node *sourceNode = nullptr;
+        for (const auto &node : controller.vectorLayers().first().data->nodes) {
+            if (node.id == firstId) {
+                sourceNode = &node;
+                break;
+            }
         }
-        QVERIFY(foundMercatorOverlay);
+        QVERIFY(sourceNode);
+        QVERIFY(qAbs(fields[1].toDouble() - sourceNode->lon) < 1e-7);
+        QVERIFY(qAbs(fields[2].toDouble() - sourceNode->lat) < 1e-7);
 
-        // 与 QGIS「重投影图层」一样只产出新文件，源数据原封不动
+        // 第二次：EPSG:3857。数据里是米制值，画布仍按经纬度绘制
+        acceptReprojectDialog(&window, button, 3);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 20000);
+        QCOMPARE(controller.vectorLayers().size(), 2);
+        bool foundMercator = false;
+        QString mercatorLayerId;
+        for (const auto &layer : controller.vectorLayers()) {
+            if (layer.crsAuthId != QStringLiteral("EPSG:3857"))
+                continue;
+            foundMercator = true;
+            mercatorLayerId = layer.id;
+            QVERIFY(layer.visible);
+            QVERIFY(layer.scene && layer.data);
+            QCOMPARE(qint64(layer.scene->points.size()), controller.nodeCount());
+            QVERIFY(layer.scene->bounds.valid);
+            QVERIFY(layer.scene->bounds.maxLon < 180.0);
+            QVERIFY(layer.scene->bounds.maxLat < 90.0);
+            const auto first = layer.data->nodes.constBegin();
+            QVERIFY(std::abs(first->lon) > 1000000.0);   // 米制量级
+            QVERIFY(std::abs(first->lat) > 100000.0);
+        }
+        QVERIFY(foundMercator);
+        QVERIFY(controller.vectorLayerHasData(mercatorLayerId));
+
+        const auto mercatorPath = temp.filePath(QStringLiteral("mercator.csv"));
+        controller.exportVectorLayer(mercatorLayerId, QUrl::fromLocalFile(mercatorPath));
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 20000);
+        const auto mercatorRows = readCsv(mercatorPath);
+        QCOMPARE(mercatorRows.first(), QStringLiteral("节点ID,EPSG3857_E,EPSG3857_N"));
+        QCOMPARE(qint64(mercatorRows.size() - 1), controller.nodeCount());
+
+        // 与 QGIS「重投影图层」一样只产出新图层/新文件，源数据原封不动
         QVERIFY(original.open(QIODevice::ReadOnly));
         QCOMPARE(original.readAll(), originalBytes);
         original.close();
@@ -295,17 +315,39 @@ private slots:
             dock->show();
             dock->raise();
             QCoreApplication::processEvents();
-            QVERIFY(window.grab().save(QDir(artifacts).filePath("coordinate-layer-convert.png")));
-            // 留一份给人工与 osm_cli --input 的输出做逐字节对比
-            const auto keep = QDir(artifacts).filePath(QStringLiteral("layer_gui.csv"));
+            QVERIFY(window.grab().save(QDir(artifacts).filePath("coordinate-reproject-layer.png")));
+            const auto keep = QDir(artifacts).filePath(QStringLiteral("layer_gui_gcj.csv"));
             QFile::remove(keep);
             QVERIFY(QFile::copy(csvPath, keep));
         }
     }
 
 private:
+    // 点「重投影图层…」后接管弹出的自定义对话框：选目标坐标系并确认
+    static void acceptReprojectDialog(QWidget *owner, QAbstractButton *button, int targetIndex)
+    {
+        QTimer guard;
+        guard.setSingleShot(true);
+        QObject::connect(&guard, &QTimer::timeout, owner, [] {
+            if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+                dialog->reject();
+        });
+        guard.start(5000);
+        QTimer::singleShot(0, owner, [targetIndex] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("ReprojectTargetCombo"));
+            QVERIFY(combo);
+            QVERIFY(targetIndex >= 0 && targetIndex < combo->count());
+            combo->setCurrentIndex(targetIndex);
+            QVERIFY(QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection));
+        });
+        button->click();
+        guard.stop();
+    }
+
     // 点按钮后接管弹出的保存对话框（测试里禁用原生对话框），选中目标路径
-    static void clickWithSaveDialog(QWidget *owner, QPushButton *button, const QString &path)
+    static void clickWithSaveDialog(QWidget *owner, QAbstractButton *button, const QString &path)
     {
         QTimer guard;
         guard.setSingleShot(true);

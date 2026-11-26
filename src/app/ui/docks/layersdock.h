@@ -35,6 +35,8 @@ signals:
     // layer 取值同 app::MapCanvasWidget::Layer（0=节点 1=路径 2=关系）
     void addFilesRequested();
     void fitLayerRequested(const QString &id);
+    /** 重投影得到的派生图层：请求导出到磁盘（.csv / .osmx / .json）。 */
+    void exportLayerRequested(const QString &id);
     void browserFileDropped(const QString &path);
     /** 数据库表格被拖进图层面板；由主窗口统一确认并导入。 */
     void databaseTableDropped(const app::DatabaseTable &table);
@@ -53,6 +55,7 @@ private:
     QToolButton *m_add = nullptr;
     QToolButton *m_remove = nullptr;
     QToolButton *m_fit = nullptr;
+    QToolButton *m_export = nullptr;
     bool m_updating = false; // 防止刷新文本时把勾选变更当成用户操作回灌
 };
 

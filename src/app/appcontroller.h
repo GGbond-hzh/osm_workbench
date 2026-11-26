@@ -18,7 +18,7 @@
 #include "algo/qa/topologycheck.h"
 #include "algo/cleaner/topologyclean.h"
 #include "mapscene.h"
-#include "coordconvertworker.h"
+#include "reprojectworker.h"
 #include "filelayer.h"
 #include "editmodel.h"
 #include "vectorlayers.h"
@@ -39,7 +39,7 @@ class QThread;
 QT_END_NAMESPACE
 
 class ExportWorker;
-class CoordConvertWorker;
+class LayerExportWorker;
 class AttributeWorker;
 class AllChecksWorker;
 class ParseWorker;
@@ -141,11 +141,15 @@ public:
     Q_INVOKABLE void clearStatistics();
     // 合并导出左侧勾选的完整文件到目标路径（格式由目标扩展名决定：.osmx / .json）
     Q_INVOKABLE void exportTo(const QUrl &saveUrl);
-    // 整层坐标转换：把 layerId 这一层的全部节点按目标基准面（mode=0）或
-    // Web 墨卡托（mode=1）转换，写成点表 CSV。与 osm_cli --input 同一套口径：
-    // 只产出新文件，不改写源数据；有工作区编辑/清洗结果时转的是那份数据
-    Q_INVOKABLE void convertLayerTo(const QString &layerId, int mode, int fromDatum,
-                                    int toDatum, const QUrl &saveUrl);
+    // 重投影图层（对应 QGIS 的 Reproject Layer）：把 layerId 这一层的全部数据
+    // 换算到目标基准面（mode=0）或 Web 墨卡托（mode=1），结果作为一张完整的
+    // 只读内存图层加入左侧列表；这一步不写盘。有工作区编辑/清洗结果时转的是
+    // 那份数据，源文件始终不动。
+    Q_INVOKABLE void reprojectLayer(const QString &layerId, int mode, int fromDatum, int toDatum);
+    // 把重投影图层（或其它带 data 的派生图层）导出到磁盘：.csv 点表 / .osmx / .json
+    Q_INVOKABLE void exportVectorLayer(const QString &layerId, const QUrl &saveUrl);
+    // 该图层是否有可导出/可显示的内存数据（对话框与菜单据此启用动作）
+    bool vectorLayerHasData(const QString &layerId) const;
     /**
      * 识别图层的源坐标基准面，返回 core::GeoDatum 的整数值；-1 表示「不是
      * 经纬度坐标，不能按基准面转换」。reason 给出判定依据，直接显示在面板上。
@@ -222,15 +226,16 @@ signals:
     void exportFinished(const QString &path, double elapsedMs, qint64 nodes, qint64 ways,
                         qint64 relations, int workspaceLayers);
     void exportFailed(const QString &message);
-    // 整层坐标转换：进度、完成（mode 0 基准面 / 1 投影）、失败或取消
-    void layerConvertProgress(int percent);
-    void layerConvertFinished(const QString &path, qint64 nodes, double elapsedMs,
-                              double minOffsetMeters, double maxOffsetMeters, qint64 clamped,
-                              qint64 peakMemoryBytes, int mode);
-    void layerConvertFailed(const QString &message);
-    // 转换完成后自动叠加到画布的那张只读快照，已经作为派生图层登记
-    void convertedOverlayAdded(const QString &layerId, const QString &name,
-                               qint64 shownPoints, qint64 shownWays, bool sampled);
+    // 重投影图层：进度、完成、失败或取消
+    void reprojectProgress(int percent);
+    void reprojectFinished(const QString &layerId, const QString &name, qint64 nodes,
+                           qint64 ways, double elapsedMs, qint64 peakMemoryBytes);
+    void reprojectFailed(const QString &message);
+    // 内存图层导出：进度、完成、失败或取消
+    void vectorLayerExportProgress(int percent);
+    void vectorLayerExportFinished(const QString &path, qint64 nodes, qint64 ways,
+                                   qint64 relations, double elapsedMs, qint64 peakMemoryBytes);
+    void vectorLayerExportFailed(const QString &message);
     // 拓扑检查完成（报告可由 topologyReport() 取得）/ 失败
     void allChecksFinished();
     void allChecksFailed(const QString &message);
@@ -251,13 +256,13 @@ private slots:
                           qint64 relations, int workspaceLayers);
     void onExportFailed(const QString &message);
     void onExportProgress(int percent);
-    void onLayerConvertProgress(int percent);
-    void onLayerConvertFinished(const QString &path, qint64 nodes, double elapsedMs,
-                                double minOffsetMeters, double maxOffsetMeters, qint64 clamped,
-                                qint64 peakMemoryBytes);
-    void onLayerConvertFailed(const QString &message);
-    // 显示快照先于 finished 到达：先存下来，完成后与 CSV 信息一起登记成图层
-    void onLayerConvertOverlay(const app::CoordOverlay &overlay);
+    void onReprojectProgress(int percent);
+    void onReprojectFinished(const app::ReprojectResult &result);
+    void onReprojectFailed(const QString &message);
+    void onVectorLayerExportProgress(int percent);
+    void onVectorLayerExportFinished(const QString &path, qint64 nodes, qint64 ways,
+                                     qint64 relations, double elapsedMs, qint64 peakMemoryBytes);
+    void onVectorLayerExportFailed(const QString &message);
     void onTopologyProgress(int percent);
     void onTopologyFinished(std::shared_ptr<osm::qa::TopologyReport> report, double elapsedMs,
                             qint64 peakMemoryBytes);
@@ -275,7 +280,8 @@ private slots:
 private:
     void finishThread();
     void finishExportThread();
-    void finishConvertThread();
+    void finishReprojectThread();
+    void finishLayerExportThread();
     void finishTopologyThread();
     void finishAttributesThread();
     void finishAllChecksThread();
@@ -328,11 +334,11 @@ private:
     QThread *m_exportThread = nullptr;
     ExportWorker *m_exportWorker = nullptr;
     QStringList m_exportLayerIds;
-    QThread *m_convertThread = nullptr;
-    CoordConvertWorker *m_convertWorker = nullptr;
-    int m_convertMode = 0;
-    QString m_convertLayerId;             ///< 触发转换的源图层（派生图层 id 的前缀）
-    app::CoordOverlay m_convertOverlay;   ///< 本次任务的显示快照，完成后清空
+    QThread *m_reprojectThread = nullptr;
+    ReprojectWorker *m_reprojectWorker = nullptr;
+    QString m_reprojectLayerId;   ///< 触发重投影的源图层（派生图层 id 的前缀）
+    QThread *m_layerExportThread = nullptr;
+    LayerExportWorker *m_layerExportWorker = nullptr;
 
     std::shared_ptr<osm::qa::TopologyReport> m_topologyReport;
     osm::qa::QualityReport m_qualityReport;

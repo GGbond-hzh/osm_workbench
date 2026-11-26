@@ -16,7 +16,7 @@
 #include "appcontroller.h"
 
 #include "exportworker.h"
-#include "coordconvertworker.h"
+#include "layerexportworker.h"
 #include "data/geometry/CoordinateTransform.h"
 #include "data/osm/osmdata.h"
 #include "parseworker.h"
@@ -40,9 +40,9 @@ AppController::AppController(QObject *parent)
     , m_statsText(tr("尚未解析数据"))
     , m_tagModel(new TagCountModel(this))
 {
-    // 转换 worker 在工作线程里发 overlayReady：跨线程队列信号要求类型先注册，
-    // 否则运行期只会打印「Cannot queue arguments of type 'app::CoordOverlay'」
-    qRegisterMetaType<app::CoordOverlay>("app::CoordOverlay");
+    // 重投影结果（含完整场景与目标坐标数据）经队列信号回到 GUI 线程，
+    // 跨线程传参要求类型先注册
+    qRegisterMetaType<app::ReprojectResult>("app::ReprojectResult");
 }
 
 AppController::~AppController()
@@ -58,8 +58,10 @@ AppController::~AppController()
     finishAttributesThread();
     finishThread();
     finishExportThread();
-    if (m_convertWorker) m_convertWorker->cancel();
-    finishConvertThread();
+    if (m_reprojectWorker) m_reprojectWorker->cancel();
+    finishReprojectThread();
+    if (m_layerExportWorker) m_layerExportWorker->cancel();
+    finishLayerExportThread();
     finishTopologyThread();
 }
 
@@ -177,8 +179,10 @@ void AppController::cancel()
         m_worker->cancel();
     if (m_exportWorker)
         m_exportWorker->cancel();
-    if (m_convertWorker)
-        m_convertWorker->cancel();
+    if (m_reprojectWorker)
+        m_reprojectWorker->cancel();
+    if (m_layerExportWorker)
+        m_layerExportWorker->cancel();
     if (m_topologyWorker)
         m_topologyWorker->cancel();
     if (m_cleanWorker)
@@ -577,65 +581,130 @@ void AppController::onExportFailed(const QString &message)
     emit exportFailed(message);
 }
 
-void AppController::convertLayerTo(const QString &layerId, int mode, int fromDatum,
-                                   int toDatum, const QUrl &saveUrl)
+void AppController::reprojectLayer(const QString &layerId, int mode, int fromDatum, int toDatum)
 {
     if (busy()) {
-        emit layerConvertFailed(tr("有任务正在运行（解析/检查/清洗/导出/转换），请等它结束后再转换。"));
+        emit reprojectFailed(tr("有任务正在运行（解析/检查/清洗/导出/重投影），请等它结束后再试。"));
         return;
     }
     const int index = layerIndex(layerId);
     if (index < 0) {
-        emit layerConvertFailed(tr("找不到该图层，请刷新图层列表后重试。"));
+        emit reprojectFailed(tr("找不到该图层，请刷新图层列表后重试。"));
         return;
     }
     const app::FileLayer &layer = m_fileLayers.at(index);
     if (!layer.error.isEmpty()) {
-        emit layerConvertFailed(tr("该图层解析失败过，无法转换：%1").arg(layer.path));
+        emit reprojectFailed(tr("该图层解析失败过，无法重投影：%1").arg(layer.path));
         return;
     }
-    const QString outputPath = saveUrl.isLocalFile() ? saveUrl.toLocalFile() : saveUrl.toString();
-    if (outputPath.isEmpty()) {
-        emit layerConvertFailed(tr("未选择输出文件"));
+    if (mode == 0 && fromDatum == toDatum) {
+        emit reprojectFailed(tr("源坐标与目标坐标相同，没有可转换的内容。"));
         return;
     }
 
-    m_convertWorker = new CoordConvertWorker;
-    m_convertWorker->setSourceFile(layer.path);
+    m_reprojectWorker = new ReprojectWorker;
+    m_reprojectWorker->setSourceFile(layer.path);
     // 与导出口径一致：有工作区快照就转画布上看到的那份数据，不回源文件重读
     if (layer.editedData)
-        m_convertWorker->setSnapshot(layer.editedData);
-    m_convertWorker->setMode(mode == 1 ? CoordConvertWorker::Mode::Mercator
-                                       : CoordConvertWorker::Mode::Datum);
-    m_convertWorker->setDatums(fromDatum, toDatum);
-    m_convertWorker->setOutputFile(outputPath);
-    m_convertMode = mode;
-    m_convertLayerId = layer.id;
-    m_convertOverlay = {};
+        m_reprojectWorker->setSnapshot(layer.editedData);
+    m_reprojectWorker->setMode(mode == 1 ? ReprojectWorker::Mode::Mercator
+                                         : ReprojectWorker::Mode::Datum);
+    m_reprojectWorker->setDatums(fromDatum, toDatum);
+    m_reprojectLayerId = layer.id;
 
-    setTaskPhase(tr("整层坐标转换"));
+    setTaskPhase(tr("重投影图层"));
     m_busy = true;
     emit busyChanged();
     m_progress = 0;
     emit progressChanged();
 
-    m_convertThread = new QThread(this);
-    m_convertWorker->moveToThread(m_convertThread);
-    connect(m_convertThread, &QThread::started, m_convertWorker, &CoordConvertWorker::run);
-    connect(m_convertWorker, &CoordConvertWorker::progressChanged,
-            this, &AppController::onLayerConvertProgress);
-    connect(m_convertWorker, &CoordConvertWorker::overlayReady,
-            this, &AppController::onLayerConvertOverlay);
-    connect(m_convertWorker, &CoordConvertWorker::finished,
-            this, &AppController::onLayerConvertFinished);
-    connect(m_convertWorker, &CoordConvertWorker::failed,
-            this, &AppController::onLayerConvertFailed);
+    m_reprojectThread = new QThread(this);
+    m_reprojectWorker->moveToThread(m_reprojectThread);
+    connect(m_reprojectThread, &QThread::started, m_reprojectWorker, &ReprojectWorker::run);
+    connect(m_reprojectWorker, &ReprojectWorker::progressChanged,
+            this, &AppController::onReprojectProgress);
+    connect(m_reprojectWorker, &ReprojectWorker::finished,
+            this, &AppController::onReprojectFinished);
+    connect(m_reprojectWorker, &ReprojectWorker::failed,
+            this, &AppController::onReprojectFailed);
     // 与导出/解析相同的生命周期：worker 在自己的线程里释放
-    connect(m_convertWorker, &CoordConvertWorker::finished, m_convertWorker, &QObject::deleteLater);
-    connect(m_convertWorker, &CoordConvertWorker::failed, m_convertWorker, &QObject::deleteLater);
-    connect(m_convertWorker, &CoordConvertWorker::finished, m_convertThread, &QThread::quit);
-    connect(m_convertWorker, &CoordConvertWorker::failed, m_convertThread, &QThread::quit);
-    m_convertThread->start();
+    connect(m_reprojectWorker, &ReprojectWorker::finished, m_reprojectWorker, &QObject::deleteLater);
+    connect(m_reprojectWorker, &ReprojectWorker::failed, m_reprojectWorker, &QObject::deleteLater);
+    connect(m_reprojectWorker, &ReprojectWorker::finished, m_reprojectThread, &QThread::quit);
+    connect(m_reprojectWorker, &ReprojectWorker::failed, m_reprojectThread, &QThread::quit);
+    m_reprojectThread->start();
+}
+
+bool AppController::vectorLayerHasData(const QString &layerId) const
+{
+    for (const auto &layer : m_vectorLayers)
+        if (layer.id == layerId)
+            return layer.data != nullptr;
+    return false;
+}
+
+void AppController::exportVectorLayer(const QString &layerId, const QUrl &saveUrl)
+{
+    if (busy()) {
+        emit vectorLayerExportFailed(tr("有任务正在运行，请等它结束后再导出。"));
+        return;
+    }
+    const app::VectorLayer *layer = nullptr;
+    for (const auto &candidate : m_vectorLayers) {
+        if (candidate.id == layerId) {
+            layer = &candidate;
+            break;
+        }
+    }
+    if (!layer) {
+        emit vectorLayerExportFailed(tr("找不到该图层。"));
+        return;
+    }
+    if (!layer->data) {
+        emit vectorLayerExportFailed(tr("该图层没有可导出的内存数据；请重新执行一次重投影。"));
+        return;
+    }
+    const QString outputPath = saveUrl.isLocalFile() ? saveUrl.toLocalFile() : saveUrl.toString();
+    if (outputPath.isEmpty()) {
+        emit vectorLayerExportFailed(tr("未选择输出文件。"));
+        return;
+    }
+
+    // 派生图层的源文件不允许被导出覆盖（写进去的会是一张点表，不是 OSM）
+    QString protectedPath;
+    for (const auto &file : m_fileLayers) {
+        if (file.id == layer->sourceLayerId) {
+            protectedPath = file.path;
+            break;
+        }
+    }
+
+    m_layerExportWorker = new LayerExportWorker;
+    m_layerExportWorker->setData(layer->data);
+    m_layerExportWorker->setCrsText(layer->crsAuthId);
+    m_layerExportWorker->setOutputFile(outputPath);
+    m_layerExportWorker->setProtectedPath(protectedPath);
+
+    setTaskPhase(tr("导出图层"));
+    m_busy = true;
+    emit busyChanged();
+    m_progress = 0;
+    emit progressChanged();
+
+    m_layerExportThread = new QThread(this);
+    m_layerExportWorker->moveToThread(m_layerExportThread);
+    connect(m_layerExportThread, &QThread::started, m_layerExportWorker, &LayerExportWorker::run);
+    connect(m_layerExportWorker, &LayerExportWorker::progressChanged,
+            this, &AppController::onVectorLayerExportProgress);
+    connect(m_layerExportWorker, &LayerExportWorker::finished,
+            this, &AppController::onVectorLayerExportFinished);
+    connect(m_layerExportWorker, &LayerExportWorker::failed,
+            this, &AppController::onVectorLayerExportFailed);
+    connect(m_layerExportWorker, &LayerExportWorker::finished, m_layerExportWorker, &QObject::deleteLater);
+    connect(m_layerExportWorker, &LayerExportWorker::failed, m_layerExportWorker, &QObject::deleteLater);
+    connect(m_layerExportWorker, &LayerExportWorker::finished, m_layerExportThread, &QThread::quit);
+    connect(m_layerExportWorker, &LayerExportWorker::failed, m_layerExportThread, &QThread::quit);
+    m_layerExportThread->start();
 }
 
 int AppController::detectLayerDatum(const QString &layerId, QString *reason) const
@@ -667,74 +736,105 @@ int AppController::detectLayerDatum(const QString &layerId, QString *reason) con
     return int(core::GeoDatum::Wgs84);
 }
 
-void AppController::onLayerConvertProgress(int percent)
+void AppController::onReprojectProgress(int percent)
 {
     m_progress = percent;
     emit progressChanged();
-    emit layerConvertProgress(percent);
+    emit reprojectProgress(percent);
 }
 
-void AppController::onLayerConvertOverlay(const app::CoordOverlay &overlay)
+void AppController::onReprojectFinished(const app::ReprojectResult &result)
 {
-    m_convertOverlay = overlay;
-}
-
-void AppController::onLayerConvertFinished(const QString &path, qint64 nodes, double elapsedMs,
-                                           double minOffsetMeters, double maxOffsetMeters,
-                                           qint64 clamped, qint64 peakMemoryBytes)
-{
-    finishConvertThread();
+    finishReprojectThread();
     m_busy = false;
     emit busyChanged();
     m_progress = 100;
     emit progressChanged();
-    emit layerConvertFinished(path, nodes, elapsedMs, minOffsetMeters, maxOffsetMeters,
-                              clamped, peakMemoryBytes, m_convertMode);
 
-    // 转换结果同步叠加到画布：CSV 是给下游/Excel 的，画布上这张图层是给人
-    // 立刻核对「转出来的东西长什么样」的。只读派生图层，不写源文件、不参与
-    // 导出与检查；同一源图层 + 同一目标坐标系重复转换时原位替换。
-    if (m_convertOverlay.scene) {
-        app::VectorLayer layer;
-        layer.id = QStringLiteral("converted:%1:%2").arg(m_convertLayerId, m_convertOverlay.crsText);
-        layer.name = m_convertOverlay.name;
-        layer.source = m_convertOverlay.details;
-        layer.crsAuthId = m_convertOverlay.crsText;
-        layer.geometryType = m_convertOverlay.shownWays > 0 ? QStringLiteral("LineString")
-                                                            : QStringLiteral("Point");
-        layer.featureCount = m_convertOverlay.shownPoints + m_convertOverlay.shownWays;
-        layer.visible = true;
-        layer.scene = m_convertOverlay.scene;
-        layer.derived = true;
-        const QString overlayName = layer.name;
-        const qint64 shownPoints = m_convertOverlay.shownPoints;
-        const qint64 shownWays = m_convertOverlay.shownWays;
-        const bool sampled = m_convertOverlay.sampled;
-        m_convertOverlay = {};
-        if (addVectorLayer(layer))
-            emit convertedOverlayAdded(layer.id, overlayName, shownPoints, shownWays, sampled);
+    // 与 QGIS 的 Reproject Layer 一致：结果是一张新的内存图层（完整数据 +
+    // 完整场景），不是一次性 CSV。导出由用户在图层列表里另行触发。
+    app::VectorLayer layer;
+    layer.id = QStringLiteral("reprojected:%1:%2").arg(m_reprojectLayerId, result.crsText);
+    layer.name = tr("%1 → %2（重投影）")
+                     .arg(QFileInfo(result.sourcePath).fileName(), result.crsText);
+    layer.source = tr("由 %1 重投影得到，目标坐标系 %2；只读内存图层，"
+                      "导出时写盘，源文件不改")
+                       .arg(QFileInfo(result.sourcePath).fileName(), result.crsText);
+    layer.crsAuthId = result.crsText;
+    layer.geometryType = result.wayCount > 0 ? QStringLiteral("LineString") : QStringLiteral("Point");
+    layer.featureCount = result.nodeCount + result.wayCount;
+    layer.visible = true;
+    layer.scene = result.scene;
+    layer.data = result.data;
+    layer.derived = true;
+    layer.sourceLayerId = m_reprojectLayerId;
+
+    if (!addVectorLayer(layer)) {
+        emit reprojectFailed(tr("无法把重投影结果加入图层列表。"));
+        return;
     }
+    emit reprojectFinished(layer.id, layer.name, result.nodeCount, result.wayCount,
+                           result.elapsedMs, result.peakMemoryBytes);
 }
 
-void AppController::onLayerConvertFailed(const QString &message)
+void AppController::onReprojectFailed(const QString &message)
 {
-    m_convertOverlay = {};
-    finishConvertThread();
+    finishReprojectThread();
     m_busy = false;
     emit busyChanged();
-    emit layerConvertFailed(message);
+    emit reprojectFailed(message);
 }
 
-void AppController::finishConvertThread()
+void AppController::finishReprojectThread()
 {
-    if (m_convertThread && m_convertThread->isRunning()) {
-        m_convertThread->quit();
-        m_convertThread->wait();
+    if (m_reprojectThread && m_reprojectThread->isRunning()) {
+        m_reprojectThread->quit();
+        m_reprojectThread->wait();
     }
-    m_convertWorker = nullptr;
-    if (m_convertThread) {
-        m_convertThread->deleteLater();
-        m_convertThread = nullptr;
+    m_reprojectWorker = nullptr;
+    if (m_reprojectThread) {
+        m_reprojectThread->deleteLater();
+        m_reprojectThread = nullptr;
+    }
+}
+
+void AppController::onVectorLayerExportProgress(int percent)
+{
+    m_progress = percent;
+    emit progressChanged();
+    emit vectorLayerExportProgress(percent);
+}
+
+void AppController::onVectorLayerExportFinished(const QString &path, qint64 nodes, qint64 ways,
+                                                qint64 relations, double elapsedMs,
+                                                qint64 peakMemoryBytes)
+{
+    finishLayerExportThread();
+    m_busy = false;
+    emit busyChanged();
+    m_progress = 100;
+    emit progressChanged();
+    emit vectorLayerExportFinished(path, nodes, ways, relations, elapsedMs, peakMemoryBytes);
+}
+
+void AppController::onVectorLayerExportFailed(const QString &message)
+{
+    finishLayerExportThread();
+    m_busy = false;
+    emit busyChanged();
+    emit vectorLayerExportFailed(message);
+}
+
+void AppController::finishLayerExportThread()
+{
+    if (m_layerExportThread && m_layerExportThread->isRunning()) {
+        m_layerExportThread->quit();
+        m_layerExportThread->wait();
+    }
+    m_layerExportWorker = nullptr;
+    if (m_layerExportThread) {
+        m_layerExportThread->deleteLater();
+        m_layerExportThread = nullptr;
     }
 }
 

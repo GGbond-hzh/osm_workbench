@@ -37,8 +37,10 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     appcontroller.h
     exportworker.cpp
     exportworker.h
-    coordconvertworker.cpp
-    coordconvertworker.h
+    reprojectworker.cpp
+    reprojectworker.h
+    layerexportworker.cpp
+    layerexportworker.h
     tagcountmodel.cpp
     tagcountmodel.h
     parseworker.cpp
@@ -84,6 +86,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/dialogs/sqlconsoledialog.h
     ui/dialogs/newtabledialog.cpp
     ui/dialogs/newtabledialog.h
+    ui/dialogs/reprojectdialog.cpp
+    ui/dialogs/reprojectdialog.h
 
     # ---- 自绘控件 ----
     ui/widgets/mapcanvaswidget.cpp

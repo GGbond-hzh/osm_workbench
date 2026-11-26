@@ -114,7 +114,8 @@ qt_add_executable(tst_layers
     ${CMAKE_SOURCE_DIR}/src/app/ui/docks/allchecksdock.cpp
     ${CMAKE_SOURCE_DIR}/src/app/parseworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/exportworker.cpp
-    ${CMAKE_SOURCE_DIR}/src/app/coordconvertworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/reprojectworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/layerexportworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/topologyworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/cleanworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/tagcountmodel.cpp
