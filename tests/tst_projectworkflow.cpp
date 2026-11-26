@@ -55,6 +55,15 @@
 class TestProjectWorkflow : public QObject {
     Q_OBJECT
 private slots:
+    void navigationFormatFeatureImplemented()
+    {
+        const auto *navExport = app::FeatureCatalog::find(QStringLiteral("file.export.normalized"));
+        QVERIFY(navExport);
+        QCOMPARE(static_cast<int>(navExport->status), static_cast<int>(app::FeatureStatus::Implemented));
+        const auto *navFormat = app::FeatureCatalog::find(QStringLiteral("job3.format.spec"));
+        QVERIFY(navFormat);
+        QCOMPARE(static_cast<int>(navFormat->status), static_cast<int>(app::FeatureStatus::Implemented));
+    }
     void toolboxAndIndependentComponents()
     {
         QSettings().clear();

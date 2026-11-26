@@ -171,7 +171,7 @@ public:
     Q_INVOKABLE void parse();
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void clearStatistics();
-    // 合并导出左侧勾选的完整文件到目标路径（格式由目标扩展名决定：.osmx / .json）
+    // 合并导出左侧勾选的完整文件到目标路径（.osmx / .json / .osmnav）
     Q_INVOKABLE void exportTo(const QUrl &saveUrl);
     // 重投影图层（对应 QGIS 的 Reproject Layer）：把 layerId 这一层的全部数据
     // 换算到目标坐标系（core::crsCatalog 的 authId），结果作为一张完整的只读
