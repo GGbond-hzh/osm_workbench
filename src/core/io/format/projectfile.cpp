@@ -81,6 +81,9 @@ bool readQualityOptions(const QJsonValue &value, qa::QualityOptions *options, co
             QDir(QFileInfo(projectPath).absolutePath()).absoluteFilePath(evidence.toString()));
     }
     const auto groups = object.value(QStringLiteral("requiredTagGroups"));
+    const auto region = object.value(QStringLiteral("roadRegion"));
+    if (!region.isUndefined() && !region.isString()) return false;
+    parsed.roadRegion = region.toString();
     if (!groups.isUndefined()) {
         if (!groups.isArray() || groups.toArray().size() > 32) return false;
         parsed.requiredTagGroups.clear();
@@ -103,7 +106,8 @@ bool readQualityOptions(const QJsonValue &value, qa::QualityOptions *options, co
         if (!field.isDouble()) return false;
         *target = field.toDouble(); return true;
     };
-    if (!number("freshnessHalfLifeDays", &parsed.freshnessHalfLifeDays)
+    if (!number("roadToleranceMeters", &parsed.roadToleranceMeters)
+        || !number("freshnessHalfLifeDays", &parsed.freshnessHalfLifeDays)
         || !number("recentDays", &parsed.recentDays) || !number("staleDays", &parsed.staleDays)
         || !qa::validateQualityOptions(parsed).isEmpty()) return false;
     // Reject weights that would underflow when the controller normalizes them.
@@ -122,6 +126,7 @@ QJsonObject writeQualityOptions(const qa::QualityOptions &options, const QString
         {"requiredTagGroups", QJsonArray::fromStringList(options.requiredTagGroups)}, {"weights", weights},
         {"freshnessHalfLifeDays", options.freshnessHalfLifeDays},
         {"recentDays", options.recentDays}, {"staleDays", options.staleDays},
+        {"roadRegion", options.roadRegion}, {"roadToleranceMeters", options.roadToleranceMeters},
         {"evidenceFile", options.evidenceFile.isEmpty() ? QString() : normalized(
             QDir(QFileInfo(projectPath).absolutePath()).relativeFilePath(absoluteOf(options.evidenceFile)))}};
 }

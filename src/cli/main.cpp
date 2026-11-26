@@ -30,6 +30,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QStringList>
 #include <QTextStream>
@@ -239,7 +240,9 @@ int main(int argc, char *argv[])
         QStringLiteral("时效评分半衰期天数"), QStringLiteral("days"));
     const QCommandLineOption qualityAgeBinsOpt(QStringLiteral("quality-age-bins"),
         QStringLiteral("时间分布的近期、中间期上限天数，如 365,1095"), QStringLiteral("days"));
-    parser.addOptions({qualityProfileOpt, qualityRequiredOpt, qualityWeightsOpt, qualityHalfLifeOpt, qualityAgeBinsOpt});
+    const QCommandLineOption qualityAtOpt(QStringLiteral("quality-at"),
+        QStringLiteral("固定评价时点（含 Z 或 ±HH:MM 时区的 ISO 时间，便于复核）"), QStringLiteral("timestamp"));
+    parser.addOptions({qualityProfileOpt, qualityRequiredOpt, qualityWeightsOpt, qualityHalfLifeOpt, qualityAgeBinsOpt, qualityAtOpt});
     const QCommandLineOption evidenceOpt(QStringLiteral("quality-evidence"),
         QStringLiteral("离线参照与提取证据清单 JSON（不改变全量规则总分）"), QStringLiteral("file"));
     parser.addOption(evidenceOpt);
@@ -256,6 +259,17 @@ int main(int argc, char *argv[])
     const int profileIndex = profiles.indexOf(parser.value(qualityProfileOpt).toLower());
     if (profileIndex < 0) { QTextStream(stderr) << "未知评分方案\n"; return 2; }
     auto qualityOptions = osm::qa::qualityPreset(static_cast<osm::qa::QualityProfile>(profileIndex));
+    if (parser.isSet(qualityAtOpt)) {
+        const auto value = parser.value(qualityAtOpt);
+        static const QRegularExpression timestampPattern(QStringLiteral(
+            "^\\d{4}-\\d{2}-\\d{2}T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d{1,3})?(?:Z|[+-](?:[01]\\d|2[0-3]):[0-5]\\d)$"));
+        const auto at = QDateTime::fromString(value, Qt::ISODateWithMs);
+        if (!timestampPattern.match(value).hasMatch() || !at.isValid()) {
+            QTextStream(stderr) << "评价时点必须是含时区的有效 ISO 时间，例如 2026-11-13T00:00:00Z\n";
+            return 2;
+        }
+        qualityOptions.evaluatedAt = at.toUTC();
+    }
     if (parser.isSet(evidenceOpt)) qualityOptions.evidenceFile = QFileInfo(parser.value(evidenceOpt)).absoluteFilePath();
     if (parser.isSet(qualityRequiredOpt)) qualityOptions.requiredTagGroups = parser.value(qualityRequiredOpt).trimmed().isEmpty()
         ? QStringList{} : parser.value(qualityRequiredOpt).split(QLatin1Char(';'));
@@ -277,7 +291,7 @@ int main(int argc, char *argv[])
     if (!qualityError.isEmpty()) { QTextStream(stderr) << qualityError << '\n'; return 2; }
     const bool wantsQuality = parser.isSet(qualityOpt) || parser.isSet(qualityReportOpt) || parser.isSet(qualityProfileOpt)
         || parser.isSet(qualityRequiredOpt) || parser.isSet(qualityWeightsOpt) || parser.isSet(qualityHalfLifeOpt) || parser.isSet(qualityAgeBinsOpt)
-        || parser.isSet(evidenceOpt);
+        || parser.isSet(evidenceOpt) || parser.isSet(qualityAtOpt);
     QFile in(inputPath);
     if (!in.open(QIODevice::ReadOnly)) {
         QTextStream(stderr) << "无法打开输入文件: " << inputPath << '\n';
@@ -420,7 +434,7 @@ int main(int argc, char *argv[])
     if (wantsQuality) {
         const auto topology = osm::qa::checkTopology(data);
         const auto attributes = osm::qa::checkAttributes(data);
-        qualityOptions.evaluatedAt = QDateTime::currentDateTimeUtc();
+        if (!parser.isSet(qualityAtOpt)) qualityOptions.evaluatedAt = QDateTime::currentDateTimeUtc();
         const auto quality = osm::qa::scoreQuality(data, topology, attributes, qualityOptions);
         if (!quality.ok()) { QTextStream(stderr) << "质量评分失败: " << quality.error << '\n'; return 1; }
         QTextStream out(stdout);

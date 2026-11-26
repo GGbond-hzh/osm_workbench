@@ -48,6 +48,24 @@ struct Fixture {
 class TestQualityEvidence : public QObject {
     Q_OBJECT
 private slots:
+    void unknownObservationDateIsExplicitAndNeverInvented() {
+        Fixture f; f.roadsOnly();
+        f.set("roadReference","observedAt",QJsonValue());
+        QVERIFY(f.evaluate().isEmpty());
+        f.set("roadReference","observationDateStatus","unknown");
+        const auto evidence=f.evaluate(); QVERIFY2(f.error.isEmpty(),qPrintable(f.error));
+        const auto roads=evidence.value("roadComparison").toObject();
+        QCOMPARE(roads.value("status").toString(),QStringLiteral("evaluated"));
+        QVERIFY(roads.value("observedAt").isNull());
+        QCOMPARE(roads.value("observationDateStatus").toString(),QStringLiteral("unknown"));
+        QVERIFY(osm::qa::qualityEvidenceSummary(evidence).contains(QStringLiteral("未知（未核验）")));
+        f.set("roadReference","observedAt","2019-12-13T00:00:00Z");
+        QVERIFY(f.evaluate().isEmpty()); // Conflicting date/status cannot be silently accepted.
+        f.set("roadReference","observationDateStatus","known");
+        QVERIFY(!f.evaluate().isEmpty());
+        f.set("roadReference","observationDateStatus","estimated");
+        QVERIFY(f.evaluate().isEmpty());
+    }
     void roadMatching_data() {
         QTest::addColumn<QString>("kind"); QTest::addColumn<double>("coverage");
         QTest::newRow("identical") << "identical" << 100.;
@@ -100,6 +118,11 @@ private slots:
         QTest::newRow("step") << "sampleStepMeters" << QJsonValue(11);
         QTest::newRow("independence") << "independent" << QJsonValue("yes");
         QTest::newRow("large-region") << "coverage" << QJsonValue(QJsonArray{110,20,120,30});
+        QTest::newRow("score-not-boolean") << "scoreAccuracy" << QJsonValue("true");
+        QTest::newRow("filter-not-array") << "osmHighways" << QJsonValue("residential");
+        QTest::newRow("empty-filter") << "osmHighways" << QJsonValue(QJsonArray{});
+        QTest::newRow("duplicate-filter") << "osmHighways" << QJsonValue(QJsonArray{"residential","residential"});
+        QTest::newRow("invalid-filter") << "osmHighways" << QJsonValue(QJsonArray{"no"});
     }
     void invalidManifests() {
         QFETCH(QString,key); QFETCH(QJsonValue,value);
@@ -213,6 +236,105 @@ private slots:
         QVERIFY(html.contains("&lt;script&gt;changed&lt;/script&gt;")); QVERIFY(!html.contains("<script>"));
         f.set("roadReference","path","not-found"); f.save();
         QVERIFY(!osm::qa::scoreQuality(f.data,topology,attributes,options).ok());
+    }
+    void referenceAccuracyChangesTotalAndRetainsRules() {
+        Fixture f; f.roadsOnly(); f.data.ways.remove(11);
+        // Equal-length parallel ways: one matches, the other is 56 m away.
+        auto a=f.data.nodes[1], b=f.data.nodes[2]; a.id=3; b.id=4;
+        a.lat+=.0005; b.lat+=.0005;
+        f.data.nodes.insert(3,a); f.data.nodes.insert(4,b);
+        auto second=f.data.ways[10]; second.id=20; second.nodeIds={3,4};
+        f.data.ways.insert(20,second);
+        const auto topology=osm::qa::checkTopology(f.data);
+        const auto attributes=osm::qa::checkAttributes(f.data);
+        osm::qa::QualityOptions options; options.evidenceFile=f.save();
+        const auto plain=osm::qa::scoreQuality(f.data,topology,attributes,options);
+        f.set("roadReference","scoreAccuracy",true); f.save();
+        const auto report=osm::qa::scoreQuality(f.data,topology,attributes,options);
+        QVERIFY2(report.ok(),qPrintable(report.error)); QVERIFY(report.referenceAccuracy);
+        QVERIFY(report.provisional()); QVERIFY(report.dimensions[1].metrics.isEmpty());
+        QVERIFY(std::abs(report.dimensions[1].score-50)<1e-6);
+        QCOMPARE(report.intrinsicAccuracy.score,plain.dimensions[1].score);
+        QCOMPARE(report.intrinsicAccuracy.metrics.size(),3);
+        double used=0,expected=0;
+        for(int i=0;i<4;++i) if(report.dimensions[i].available) {
+            used+=options.weights[i]; expected+=report.dimensions[i].score*options.weights[i];
+        }
+        QVERIFY(std::abs(report.total-expected/used)<1e-9);
+        QVERIFY(report.total<plain.total);
+        QVERIFY(!osm::qa::comparableQualityReports(plain,report));
+        const auto root=osm::qa::qualityReportJson(report,"input.osm");
+        QCOMPARE(root.value("rulesVersion").toString(),QStringLiteral("osm-quality-5-reference"));
+        const auto evidence=root.value("current").toObject().value("accuracyEvidence").toObject();
+        QCOMPARE(evidence.value("kind").toString(),QStringLiteral("reference-road-conformance"));
+        QVERIFY(!evidence.value("absoluteTruthVerified").toBool());
+        QCOMPARE(evidence.value("intrinsicRuleChecks").toObject().value("metrics").toArray().size(),3);
+        QVERIFY(report.externalEvidence.value("affectsRuleTotal").toBool());
+        QVERIFY(osm::qa::qualityReportHtml(report,"input.osm").contains(QStringLiteral("保留的坐标与路径规则诊断")));
+        // Filters change the denominator. An excluded class is never a failed match.
+        f.data.ways[20].tags={{"highway","footway"}};
+        f.set("roadReference","osmHighways",QJsonArray{"residential"}); f.save();
+        const auto filtered=osm::qa::scoreQuality(f.data,osm::qa::checkTopology(f.data),osm::qa::checkAttributes(f.data),options);
+        QVERIFY2(filtered.ok(),qPrintable(filtered.error));
+        QCOMPARE(filtered.dimensions[1].score,100.);
+    }
+    void referenceScoringUnavailableNeverFallsBackToRules_data() {
+        QTest::addColumn<bool>("emptyReference");
+        QTest::newRow("no-reference")<<true;
+        QTest::newRow("no-selected-osm")<<false;
+    }
+    void referenceScoringUnavailableNeverFallsBackToRules() {
+        QFETCH(bool,emptyReference);
+        Fixture f; f.roadsOnly(); f.set("roadReference","scoreAccuracy",true);
+        if(emptyReference) QVERIFY(write(f.dir.filePath("roads.geojson"),R"({"type":"FeatureCollection","features":[]})"));
+        else f.set("roadReference","osmHighways",QJsonArray{"motorway"});
+        osm::qa::QualityOptions options; options.evidenceFile=f.save();
+        const auto report=osm::qa::scoreQuality(f.data,osm::qa::checkTopology(f.data),osm::qa::checkAttributes(f.data),options);
+        QVERIFY2(report.ok(),qPrintable(report.error)); QVERIFY(report.referenceAccuracy);
+        QVERIFY(!report.dimensions[1].available); QCOMPARE(report.availableDimensions,3);
+        QVERIFY(report.intrinsicAccuracy.available); QCOMPARE(report.intrinsicAccuracy.score,100.);
+        const auto current=osm::qa::qualityReportJson(report,"input.osm").value("current").toObject();
+        QVERIFY(current.value("dimensions").toArray()[1].toObject().value("score").isNull());
+    }
+    void regionalReferenceAggregationAndHalos() {
+        Fixture f; f.roadsOnly(); f.data.ways.remove(11);
+        auto common=f.config.value("roadReference").toObject(); common.remove("path"); common.remove("coverage");
+        common.insert("scoreAccuracy",true);
+        // Split at latitude 30: the reference lies on the shared edge, while
+        // the parallel OSM way is in the southern cell, within matching distance.
+        QJsonArray cells{
+            QJsonObject{{"id","south"},{"path","roads.geojson"},{"coverage",QJsonArray{113.999,29.999,114.003,30.}}},
+            QJsonObject{{"id","north"},{"path","roads.geojson"},{"coverage",QJsonArray{113.999,30.,114.003,30.001}}}};
+        common.insert("regions",cells); f.config.insert("roadReference",common);
+        for(auto &node:f.data.nodes) node.lat-=.00005;
+        const auto evidence=f.evaluate(); QVERIFY2(f.error.isEmpty(),qPrintable(f.error));
+        const auto road=evidence.value("roadComparison").toObject();
+        QCOMPARE(road.value("regionCount").toInt(),2);
+        QCOMPARE(road.value("osmAgreementPercent").toDouble(),100.);
+        QCOMPARE(road.value("referenceCoveragePercent").toDouble(),100.);
+        QVERIFY(road.value("matchedReferenceLengthMeters").toDouble()>190);
+        QVERIFY(road.value("matchedReferenceLengthMeters").toDouble()<200); // no double boundary counting
+        QCOMPARE(road.value("regions").toArray()[0].toObject().value("referenceLengthMeters").toDouble(),0.);
+        osm::qa::QualityOptions options; options.evidenceFile=f.save();
+        const auto report=osm::qa::scoreQuality(f.data,osm::qa::checkTopology(f.data),osm::qa::checkAttributes(f.data),options);
+        QVERIFY(report.ok()); QCOMPARE(report.dimensions[1].score,100.);
+        // Each reference region is protected against destructive report export.
+        QString error;
+        QVERIFY(!osm::qa::saveQualityReport(f.dir.filePath("roads.geojson"),report,"input.osm",{},&error));
+        QVERIFY(error.contains(QStringLiteral("证据")));
+        const auto selected = osm::qa::evaluateQualityEvidence(f.data, options.evidenceFile, nullptr, &error,
+                                                               QStringLiteral("north"), 2);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        const auto selectedRoad = selected.value("roadComparison").toObject();
+        QCOMPARE(selectedRoad.value("regionCount").toInt(), 1);
+        QCOMPARE(selectedRoad.value("toleranceMeters").toDouble(), 2.);
+        QVERIFY(selected.value("fingerprint") != evidence.value("fingerprint"));
+        QVERIFY(osm::qa::evaluateQualityEvidence(f.data, options.evidenceFile, nullptr, &error,
+                                                QStringLiteral("missing"), 2).isEmpty());
+        QVERIFY(!error.isEmpty());
+        auto overlapping=cells[1].toObject(); overlapping.insert("coverage",QJsonArray{113.999,29.9995,114.003,30.001});
+        cells[1]=overlapping; f.set("roadReference","regions",cells);
+        QVERIFY(f.evaluate().isEmpty()); QVERIFY(f.error.contains(QStringLiteral("重叠")));
     }
     void cliEndToEnd() {
         Fixture f; f.roadsOnly(); const auto manifest=f.save();

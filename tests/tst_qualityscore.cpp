@@ -16,6 +16,7 @@
 #include <QtTest>
 #include <limits>
 #include <cmath>
+#include <algorithm>
 
 class TstQualityScore : public QObject {
     Q_OBJECT
@@ -36,6 +37,96 @@ class TstQualityScore : public QObject {
         return osm::qa::scoreQuality(data, osm::qa::checkTopology(data, t), osm::qa::checkAttributes(data, a), options);
     }
 private slots:
+    void referenceDiagnosticSamplesAreStableAcrossTraversalOrder() {
+        osm::Relation relation; relation.id = 5;
+        for (int id = 129; id >= 100; --id)
+            relation.members.append({osm::RelationMember::Type::Node, id, {}});
+        auto first = sample(); first.addRelation(relation);
+        const auto a = score(first);
+        std::reverse(relation.members.begin(), relation.members.end());
+        auto second = sample(); second.addRelation(relation);
+        const auto b = score(second);
+        QVERIFY(a.ok()); QVERIFY(b.ok());
+        QCOMPARE(a.referenceChecks[1].missing, qint64(30));
+        QCOMPARE(a.referenceChecks[1].missingSamples.size(), 20);
+        QCOMPARE(a.referenceChecks[1].missingSamples, b.referenceChecks[1].missingSamples);
+        for (int i = 0; i < 20; ++i) {
+            QCOMPARE(a.referenceChecks[1].missingSamples[i][0], qint64(5));
+            QCOMPARE(a.referenceChecks[1].missingSamples[i][1], qint64(100 + i));
+        }
+        QCOMPARE(a.total, b.total);
+    }
+    void referenceDiagnosticsKeepFullCountsAndBoundSamples() {
+        auto data = sample();
+        for (int i = 0; i < 30; ++i) data.ways[3].nodeIds.append(99);
+        osm::Relation relation; relation.id = 5;
+        relation.members = {{osm::RelationMember::Type::Node, 77, {}},
+            {osm::RelationMember::Type::Node, 77, {}}, {osm::RelationMember::Type::Node, 1, {}},
+            {osm::RelationMember::Type::Way, 999, {}}, {osm::RelationMember::Type::Way, 3, {}},
+            {osm::RelationMember::Type::Relation, 9007199254740993LL, {}},
+            {osm::RelationMember::Type::Relation, 5, {}}};
+        data.addRelation(relation);
+        const auto result = score(data); QVERIFY(result.ok());
+        const qint64 checked[]{32, 3, 2, 2}, missing[]{30, 2, 1, 1};
+        qint64 totalChecked = 0, totalMissing = 0;
+        for (int i = 0; i < 4; ++i) {
+            QCOMPARE(result.referenceChecks[i].checked, checked[i]);
+            QCOMPARE(result.referenceChecks[i].missing, missing[i]);
+            QCOMPARE(result.referenceChecks[i].missingSamples.size(), qMin<qint64>(20, missing[i]));
+            totalChecked += checked[i]; totalMissing += missing[i];
+        }
+        QCOMPARE(result.dimensions[0].metrics[0].checked, totalChecked);
+        QCOMPARE(result.dimensions[0].metrics[0].failed, totalMissing);
+        QCOMPARE(result.referenceChecks[0].missingSamples[0][0], qint64(3));
+        QCOMPARE(result.referenceChecks[0].missingSamples[0][1], qint64(99));
+        const auto diagnostic = osm::qa::qualityReportJson(result, {}).value("current").toObject()
+            .value("referenceDiagnostics").toObject();
+        QVERIFY(!diagnostic.value("causeVerified").toBool(true));
+        const auto categories = diagnostic.value("categories").toArray();
+        QVERIFY(categories[0].toObject().value("samplesTruncated").toBool());
+        QVERIFY(!categories[3].toObject().value("samplesTruncated").toBool(true));
+        QCOMPARE(categories[3].toObject().value("missingSamples").toArray()[0].toObject()
+            .value("targetId").toString(), QStringLiteral("9007199254740993"));
+        const auto perfect = score(sample());
+        for (const auto &check : perfect.referenceChecks) {
+            QCOMPARE(check.missing, qint64(0)); QVERIFY(check.missingSamples.isEmpty());
+        }
+    }
+    void cliFixedEvaluationTime() {
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const auto input = dir.filePath("dated.osm"), path = dir.filePath("report.json");
+        QFile source(input); QVERIFY(source.open(QIODevice::WriteOnly));
+        const QByteArray xml = R"(<osm><node id="1" lat="30" lon="114" timestamp="2025-10-31T00:00:00Z"/></osm>)";
+        QCOMPARE(source.write(xml), qint64(xml.size())); source.close();
+        QString cli = QDir(QCoreApplication::applicationDirPath()).filePath("osm_cli");
+#ifdef Q_OS_WIN
+        cli += ".exe";
+#endif
+        QProcess process; process.setProgram(cli);
+        QByteArray bytes;
+        for (const auto &at : {QStringLiteral("2026-10-31T00:00:00Z"), QStringLiteral("2026-10-31T08:00:00+08:00")}) {
+            process.setArguments({input, "--quality-at", at, "--quality-report", path});
+            process.start(); QVERIFY(process.waitForFinished(10000));
+            QVERIFY2(process.exitCode() == 0, process.readAllStandardError().constData());
+            QFile report(path); QVERIFY(report.open(QIODevice::ReadOnly)); const auto result = report.readAll();
+            if (!bytes.isEmpty()) QCOMPARE(result, bytes); // Identical instant gives identical output.
+            bytes = result;
+            const auto current = QJsonDocument::fromJson(bytes).object().value("current").toObject();
+            QCOMPARE(current.value("evaluatedAtUtc").toString(), QStringLiteral("2026-10-31T00:00:00.000Z"));
+            QCOMPARE(current.value("dimensions").toArray()[3].toObject().value("score").toDouble(), 50.0);
+        }
+        for (const auto &at : {QString(), QStringLiteral("2026-10-31"), QStringLiteral("2026-10-31T00:00:00"),
+                QStringLiteral("2026-02-30T00:00:00Z"), QStringLiteral("2026-10-31T00:00:00+99:00"),
+                QStringLiteral("2026-10-31T00:00:00+00:99"), QStringLiteral("2026-10-31T24:00:00Z")}) {
+            process.setArguments({input, "--quality-at", at, "--quality-report", path});
+            process.start(); QVERIFY(process.waitForFinished(10000)); QCOMPARE(process.exitCode(), 2);
+            QFile report(path); QVERIFY(report.open(QIODevice::ReadOnly)); QCOMPARE(report.readAll(), bytes);
+        }
+        process.setArguments({input, "--quality-at", "2026-10-31T00:00:00.123Z"});
+        process.start(); QVERIFY(process.waitForFinished(10000)); QCOMPARE(process.exitCode(), 0);
+        QVERIFY(process.readAllStandardOutput().contains("2026-10-31T00:00:00")); // Option alone requests scoring.
+        QVERIFY(source.open(QIODevice::ReadOnly)); QCOMPARE(source.readAll(), xml);
+    }
     void cliProfilesAndValidation() {
         QTemporaryDir dir; QVERIFY(dir.isValid());
         const auto input = dir.filePath(QStringLiteral("测试.osm"));

@@ -19,7 +19,13 @@
 #include <QFormLayout>
 #include <QLineEdit>
 #include <QFileDialog>
+#include <QFile>
 #include <QFileInfo>
+#include <QDir>
+#include <QInputDialog>
+#include <QSaveFile>
+#include <QJsonDocument>
+#include <QJsonArray>
 #include <QMessageBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
@@ -33,6 +39,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
 
 namespace app {
 
@@ -139,6 +146,16 @@ QualityDashboardDock::QualityDashboardDock(AppController *ctrl, QWidget *parent)
     m_lastRepair->setVisible(false);
     contentLayout->addWidget(m_lastRepair);
 
+    auto *referenceRow = new QHBoxLayout;
+    m_importReference = new QPushButton(tr("导入外部道路参照…"), m_content);
+    m_importReference->setObjectName(QStringLiteral("ImportRoadReference"));
+    connect(m_importReference, &QPushButton::clicked, this, &QualityDashboardDock::importRoadReference);
+    m_referenceStatus = new QLabel(m_content);
+    m_referenceStatus->setTextFormat(Qt::PlainText);
+    m_referenceStatus->setWordWrap(true);
+    referenceRow->addWidget(m_importReference);
+    referenceRow->addWidget(m_referenceStatus, 1);
+    contentLayout->insertLayout(1, referenceRow);
     auto *buttons = new QHBoxLayout;
     m_run = new QPushButton(tr("运行六项检查"), m_content);
     m_run->setObjectName(QStringLiteral("RunQualityChecks"));
@@ -154,7 +171,7 @@ QualityDashboardDock::QualityDashboardDock(AppController *ctrl, QWidget *parent)
     buttons->addWidget(m_repair);
     buttons->addWidget(m_focus);
     buttons->addStretch(1);
-    contentLayout->insertLayout(1, buttons);
+    contentLayout->insertLayout(2, buttons);
     m_export = new QPushButton(tr("导出评分报告…"), m_content);
     m_export->setObjectName(QStringLiteral("ExportQualityReport"));
     m_export->setToolTip(tr("导出 HTML 或 JSON，包含四维得分、首次评分、扣分依据和时间覆盖率。"));
@@ -176,11 +193,11 @@ QualityDashboardDock::QualityDashboardDock(AppController *ctrl, QWidget *parent)
     connect(m_settings, &QPushButton::clicked, this, &QualityDashboardDock::configureScoring);
     auto *reportButtons = new QHBoxLayout;
     reportButtons->addWidget(m_export); reportButtons->addWidget(m_settings); reportButtons->addStretch();
-    contentLayout->insertLayout(2, reportButtons);
+    contentLayout->insertLayout(3, reportButtons);
     m_coverage = new QLabel(m_content);
     m_coverage->setObjectName(QStringLiteral("QualityCoverage"));
     m_coverage->setWordWrap(true); m_coverage->setTextFormat(Qt::PlainText);
-    contentLayout->insertWidget(3, m_coverage);
+    contentLayout->insertWidget(4, m_coverage);
     contentLayout->addStretch(1);
 
     auto *scroll = new QScrollArea(this);
@@ -205,6 +222,136 @@ QualityDashboardDock::QualityDashboardDock(AppController *ctrl, QWidget *parent)
     connect(m_ctrl, &AppController::editApplied, this, &QualityDashboardDock::refresh);
 
     refresh();
+}
+
+void QualityDashboardDock::importRoadReference()
+{
+    if (m_ctrl->busy() || !m_ctrl->hasStats()) return;
+    auto options = m_ctrl->qualityOptions();
+    QString path = QFileDialog::getOpenFileName(this, tr("导入外部道路参照"),
+        options.evidenceFile, tr("道路参照 (*.geojson *.json);;道路 GeoJSON (*.geojson);;道路参照清单 (*.json)"));
+    if (path.isEmpty()) return;
+
+    QFile file(path);
+    const bool directImport = QFileInfo(path).suffix().compare(QStringLiteral("geojson"), Qt::CaseInsensitive) == 0;
+    const qint64 maxBytes = (directImport ? 32 : 1) * 1024 * 1024;
+    if (!file.open(QIODevice::ReadOnly) || file.size() > maxBytes) {
+        QMessageBox::warning(this, tr("无法导入道路参照"),
+            tr("无法读取文件或文件超过 %1 MiB。较大的道路数据请先分块并使用评分清单。").arg(maxBytes / (1024 * 1024)));
+        return;
+    }
+    auto manifest = QJsonDocument::fromJson(file.read(maxBytes + 1)).object();
+    file.close();
+    if (directImport) {
+        if (manifest.value(QStringLiteral("type")).toString() != QLatin1String("FeatureCollection")
+            || !manifest.value(QStringLiteral("features")).isArray() || manifest.contains(QStringLiteral("crs"))) {
+            QMessageBox::warning(this, tr("无法导入道路参照"), tr("请选择 WGS84 道路线 GeoJSON FeatureCollection。"));
+            return;
+        }
+        bool accepted = false;
+        const auto bounds = QInputDialog::getText(this, tr("指定参照覆盖范围"),
+            tr("输入已确认的覆盖范围（西经度,南纬度,东经度,北纬度，使用英文逗号）。\n"
+               "按最大 0.5° × 0.5° 划分，可在下一步选全部或单块。"),
+            QLineEdit::Normal, {}, &accepted).split(QLatin1Char(','));
+        if (!accepted) return;
+        double box[4]{};
+        bool valid = bounds.size() == 4;
+        for (int i = 0; valid && i < 4; ++i) {
+            box[i] = bounds[i].trimmed().toDouble(&valid);
+            valid = valid && std::isfinite(box[i]);
+        }
+        if (!valid || box[0] < -180 || box[1] < -75 || box[2] > 180 || box[3] > 75
+            || box[0] >= box[2] || box[1] >= box[3]) {
+            QMessageBox::warning(this, tr("范围无效"), tr("请按西、南、东、北输入有效经纬度，纬度限于 ±75°。"));
+            return;
+        }
+        const int columns = static_cast<int>(std::ceil((box[2] - box[0]) * 2));
+        const int rows = static_cast<int>(std::ceil((box[3] - box[1]) * 2));
+        if (columns * rows > 512) {
+            QMessageBox::warning(this, tr("范围过大"), tr("单次最多核验 512 块，请缩小范围。"));
+            return;
+        }
+        const auto reference = QFileInfo(path);
+        path = QFileDialog::getSaveFileName(this, tr("保存道路参照配置"),
+            reference.dir().filePath(reference.completeBaseName() + QStringLiteral("-reference.json")),
+            tr("道路参照清单 (*.json)"));
+        if (path.isEmpty()) return;
+        if (QFileInfo(path).suffix().isEmpty()) path += QStringLiteral(".json");
+        if (QFileInfo(path).suffix().compare(QStringLiteral("json"), Qt::CaseInsensitive) != 0
+            || QFileInfo(path).canonicalFilePath() == reference.canonicalFilePath()
+            || (!QFileInfo(path).canonicalFilePath().isEmpty()
+                && QFileInfo(path).canonicalFilePath() == QFileInfo(m_ctrl->filePath()).canonicalFilePath())) {
+            QMessageBox::warning(this, tr("无法保存道路参照"), tr("请选择独立的 JSON 配置文件。"));
+            return;
+        }
+        const auto relative = QFileInfo(path).dir().relativeFilePath(reference.absoluteFilePath());
+        QJsonArray regions;
+        for (int row = 0; row < rows; ++row) {
+            const auto lat = [&](int index) { return box[1] + (box[3] - box[1]) * index / rows; };
+            for (int column = 0; column < columns; ++column) {
+                const auto lon = [&](int index) { return box[0] + (box[2] - box[0]) * index / columns; };
+                regions.append(QJsonObject{{"id", tr("第 %1 行第 %2 列").arg(row + 1).arg(column + 1)},
+                    {"path", relative}, {"coverage", QJsonArray{lon(column), lat(row), lon(column + 1), lat(row + 1)}}});
+            }
+        }
+        manifest = {{"format", "osm-quality-evidence"}, {"version", 1},
+            {"roadReference", QJsonObject{{"source", reference.fileName()}, {"observedAt", QJsonValue::Null},
+                {"observationDateStatus", "unknown"}, {"independent", false}, {"crs", "EPSG:4326"},
+                {"scoreAccuracy", true}, {"toleranceMeters", 100}, {"regions", regions}}}};
+    }
+    const auto road = manifest.value(QStringLiteral("roadReference")).toObject();
+    if (manifest.value(QStringLiteral("format")).toString() != QLatin1String("osm-quality-evidence")
+        || manifest.value(QStringLiteral("version")).toDouble() != 1
+        || !road.value(QStringLiteral("scoreAccuracy")).toBool()) {
+        QMessageBox::warning(this, tr("无法导入道路参照"),
+            tr("请选择启用了 roadReference.scoreAccuracy 的第 1 版评分清单。清单用于指定道路文件、核验范围和容差。"));
+        return;
+    }
+
+    const auto regions = road.value(QStringLiteral("regions")).toArray();
+    const double preparedTolerance = road.value(QStringLiteral("toleranceMeters")).toDouble(20);
+    QDialog parameters(this);
+    parameters.setWindowTitle(tr("道路参照评分参数"));
+    auto *form = new QFormLayout(&parameters);
+    auto *scope = new QComboBox(&parameters);
+    scope->addItem(tr("全部参照覆盖范围"), QString());
+    for (const auto &entry : regions) {
+        const auto id = entry.toObject().value(QStringLiteral("id")).toString();
+        if (!id.isEmpty()) scope->addItem(id, id);
+    }
+    auto *tolerance = new QComboBox(&parameters);
+    tolerance->addItem(tr("沿用清单（%1 米）").arg(preparedTolerance), 0.0);
+    for (const double meters : {2.0, 5.0, 10.0, 20.0, 50.0, 100.0}) {
+        if (meters != preparedTolerance && (regions.isEmpty() || meters < preparedTolerance))
+            tolerance->addItem(tr("%1 米").arg(meters), meters);
+    }
+    const QString absolutePath = QFileInfo(path).absoluteFilePath();
+    if (options.evidenceFile == absolutePath) {
+        scope->setCurrentIndex(std::max(0, scope->findData(options.roadRegion)));
+        tolerance->setCurrentIndex(std::max(0, tolerance->findData(options.roadToleranceMeters)));
+    }
+    form->addRow(tr("核验范围"), scope);
+    form->addRow(tr("匹配容差"), tolerance);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &parameters);
+    connect(buttons, &QDialogButtonBox::accepted, &parameters, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &parameters, &QDialog::reject);
+    form->addRow(buttons);
+    if (parameters.exec() != QDialog::Accepted) return;
+
+    if (directImport) {
+        QSaveFile output(absolutePath);
+        const auto bytes = QJsonDocument(manifest).toJson();
+        if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit()) {
+            QMessageBox::warning(this, tr("无法保存道路参照"), output.errorString());
+            return;
+        }
+    }
+    options.evidenceFile = absolutePath;
+    options.roadRegion = scope->currentData().toString();
+    options.roadToleranceMeters = tolerance->currentData().toDouble();
+    QString error;
+    if (!m_ctrl->setQualityOptions(options, &error))
+        QMessageBox::warning(this, tr("无法导入道路参照"), error);
 }
 
 void QualityDashboardDock::configureScoring()
@@ -263,7 +410,12 @@ void QualityDashboardDock::configureScoring()
         options.requiredTagGroups = required->text().trimmed().isEmpty() ? QStringList{} : required->text().split(QLatin1Char(';'));
         for (int i = 0; i < 4; ++i) options.weights[i] = weights[i]->value();
         options.freshnessHalfLifeDays = half->value(); options.recentDays = recent->value(); options.staleDays = stale->value();
-        options.evidenceFile = evidence->text().trimmed().isEmpty() ? QString() : QFileInfo(evidence->text().trimmed()).absoluteFilePath();
+        const auto path = evidence->text().trimmed().isEmpty() ? QString() : QFileInfo(evidence->text().trimmed()).absoluteFilePath();
+        if (path != options.evidenceFile) {
+            options.roadRegion.clear();
+            options.roadToleranceMeters = 0;
+            options.evidenceFile = path;
+        }
         QString error;
         if (!m_ctrl->setQualityOptions(options, &error)) { QMessageBox::warning(&dialog, tr("参数无效"), error); return; }
         dialog.accept();
@@ -321,6 +473,16 @@ void QualityDashboardDock::refresh()
 
     m_run->setText(quality.ok() ? tr("重新检查并评分") : tr("检查并生成评分"));
     m_run->setEnabled(!m_ctrl->busy() && m_ctrl->hasStats());
+    m_importReference->setEnabled(m_run->isEnabled());
+    const auto options = m_ctrl->qualityOptions();
+    const QString evidencePath = options.evidenceFile;
+    m_referenceStatus->setText(evidencePath.isEmpty()
+        ? tr("未配置外部参照，可先导入再检查")
+        : tr("已选择清单：%1").arg(QFileInfo(evidencePath).fileName()));
+    if (!options.roadRegion.isEmpty()) m_referenceStatus->setText(m_referenceStatus->text() + tr(" · %1").arg(options.roadRegion));
+    if (options.roadToleranceMeters > 0)
+        m_referenceStatus->setText(m_referenceStatus->text() + tr(" · %1 米").arg(options.roadToleranceMeters));
+    m_referenceStatus->setToolTip(evidencePath);
     m_repair->setEnabled(!m_ctrl->busy() && hasCurrent && current.totalIssues() > 0);
     m_focus->setEnabled(!m_ctrl->busy() && hasCurrent && current.totalIssues() > 0);
     m_export->setEnabled(!m_ctrl->busy() && hasCurrent && quality.ok());
@@ -361,6 +523,12 @@ void QualityDashboardDock::refresh()
         for (const auto &dimension : quality.dimensions) for (const auto &metric : dimension.metrics)
             explanation += tr("%1：%2 / %3 / %4\n").arg(metric.name).arg(metric.checked).arg(metric.failed)
                 .arg(metric.checked ? QString::number(metric.score(), 'f', 1) : tr("N/A"));
+        if (quality.referenceAccuracy) {
+            explanation += tr("保留的坐标与路径规则诊断（不混入参照准确性分数）：\n");
+            for (const auto &metric : quality.intrinsicAccuracy.metrics)
+                explanation += tr("%1：%2 / %3 / %4\n").arg(metric.name).arg(metric.checked).arg(metric.failed)
+                    .arg(metric.checked?QString::number(metric.score(),'f',1):tr("N/A"));
+        }
         explanation += tr("待确认悬挂、道路等级建议、单行方向待核实线索与孤立节点不直接扣分；问题数量仍保留供人工核查。首次评分基线保留至重新解析文件。");
     }
     m_explanation->setTextFormat(Qt::PlainText);
