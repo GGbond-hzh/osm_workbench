@@ -49,8 +49,39 @@
 #include <QtTest>
 #include <QUrl>
 #include <cmath>
+#include <functional>
 
 
+
+
+static QTreeWidgetItem *findCrsTreeItem(QTreeWidgetItem *parent, const QString &authId)
+{
+    if (parent->data(0, Qt::UserRole).toString().compare(authId, Qt::CaseInsensitive) == 0)
+        return parent;
+    for (int i = 0; i < parent->childCount(); ++i) {
+        auto *child = parent->child(i);
+        if (child->data(0, Qt::UserRole).toString().compare(authId, Qt::CaseInsensitive) == 0)
+            return child;
+        if (auto *nested = findCrsTreeItem(child, authId))
+            return nested;
+    }
+    return nullptr;
+}
+
+static QStringList crsTreeIds(QTreeWidget *tree)
+{
+    QStringList ids;
+    std::function<void(QTreeWidgetItem *)> walk = [&](QTreeWidgetItem *item) {
+        const QString id = item->data(0, Qt::UserRole).toString();
+        if (!id.isEmpty())
+            ids.append(id);
+        for (int i = 0; i < item->childCount(); ++i)
+            walk(item->child(i));
+    };
+    for (int i = 0; i < tree->topLevelItemCount(); ++i)
+        walk(tree->topLevelItem(i));
+    return ids;
+}
 
 class TestProjectWorkflow : public QObject {
     Q_OBJECT
@@ -446,16 +477,17 @@ private slots:
     void reprojectDialogFiltersTargetsByTool()
     {
         app::ReprojectDialog datum(app::ReprojectDialog::Tool::DatumConversion);
-        auto *datumCombo = datum.findChild<QComboBox *>(QStringLiteral("ReprojectTargetCombo"));
-        QVERIFY(datumCombo);
-        QVERIFY(datumCombo->count() >= 4);
-        for (int i = 0; i < datumCombo->count(); ++i) {
-            const core::CrsSpec *crs =
-                core::findCrs(datumCombo->itemData(i).toString());
+        auto *datumTree = datum.findChild<QTreeWidget *>(QStringLiteral("ReprojectTargetTree"));
+        QVERIFY(datumTree);
+        const QStringList datumIds = crsTreeIds(datumTree);
+        QVERIFY(datumIds.size() >= 4);
+        for (const auto &id : datumIds) {
+            const core::CrsSpec *crs = core::findCrs(id);
             QVERIFY(crs);
             QVERIFY(!crs->isProjected());   // 基准面工具不能出现投影坐标系
         }
-        QVERIFY(datumCombo->findData(QStringLiteral("GCJ02")) >= 0);
+        QVERIFY(datumIds.contains(QStringLiteral("GCJ02")));
+
         // 默认目标：WGS84 图层落到 GCJ02（而不是近似恒等的 CGCS2000）
         app::ReprojectDialog::LayerEntry entry;
         entry.id = QStringLiteral("demo");
@@ -463,21 +495,29 @@ private slots:
         entry.sourceDatum = int(core::GeoDatum::Wgs84);
         entry.sourceText = QStringLiteral("按 OSM 规范");
         datum.setLayers({ entry });
-        QCOMPARE(datumCombo->currentData().toString(), QStringLiteral("GCJ02"));
+        QCOMPARE(datumTree->currentItem()->data(0, Qt::UserRole).toString(),
+                 QStringLiteral("GCJ02"));
 
         app::ReprojectDialog projection(app::ReprojectDialog::Tool::Projection);
-        auto *projectionCombo = projection.findChild<QComboBox *>(QStringLiteral("ReprojectTargetCombo"));
-        QVERIFY(projectionCombo);
-        QVERIFY(projectionCombo->count() > 100);
-        for (int i = 0; i < projectionCombo->count(); ++i) {
-            const core::CrsSpec *crs =
-                core::findCrs(projectionCombo->itemData(i).toString());
+        auto *projectionTree = projection.findChild<QTreeWidget *>(QStringLiteral("ReprojectTargetTree"));
+        QVERIFY(projectionTree);
+        // 分组结构：WGS 84（Web/World Mercator、UTM 南北半球）与 CGCS2000（3° GK）
+        QCOMPARE(projectionTree->topLevelItemCount(), 2);
+        QCOMPARE(projectionTree->topLevelItem(0)->text(0), QStringLiteral("WGS 84"));
+        QCOMPARE(projectionTree->topLevelItem(1)->text(0), QStringLiteral("CGCS2000"));
+        const QStringList projectionIds = crsTreeIds(projectionTree);
+        QVERIFY(projectionIds.size() > 100);
+        for (const auto &id : projectionIds) {
+            const core::CrsSpec *crs = core::findCrs(id);
             QVERIFY(crs);
             QVERIFY(crs->isProjected());   // 投影工具不能出现经纬度坐标系
         }
-        QVERIFY(projectionCombo->findData(QStringLiteral("EPSG:3857")) >= 0);
-        QVERIFY(projectionCombo->findData(QStringLiteral("EPSG:32650")) >= 0);
-        QVERIFY(projectionCombo->findData(QStringLiteral("EPSG:4547")) >= 0);
+        QVERIFY(projectionIds.contains(QStringLiteral("EPSG:3857")));
+        QVERIFY(projectionIds.contains(QStringLiteral("EPSG:32650")));
+        QVERIFY(projectionIds.contains(QStringLiteral("EPSG:4547")));
+        // 默认选中第一个叶子（Web 墨卡托）
+        QCOMPARE(projectionTree->currentItem()->data(0, Qt::UserRole).toString(),
+                 QStringLiteral("EPSG:3857"));
     }
 
     // 坐标面板的「重投影图层」：与 QGIS 的 Reproject Layer 同语义——先得到
@@ -608,9 +648,10 @@ private slots:
             QTimer::singleShot(0, &window, [] {
                 auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
                 QVERIFY(dialog);
-                auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("ReprojectTargetCombo"));
-                QVERIFY(combo);
-                QCOMPARE(combo->currentData().toString(), QStringLiteral("EPSG:3857"));
+                auto *tree = dialog->findChild<QTreeWidget *>(QStringLiteral("ReprojectTargetTree"));
+                QVERIFY(tree);
+                QCOMPARE(tree->currentItem()->data(0, Qt::UserRole).toString(),
+                         QStringLiteral("EPSG:3857"));
                 QVERIFY(QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection));
             });
             projectionAction->trigger();
@@ -678,11 +719,15 @@ private:
         QTimer::singleShot(0, owner, [targetCrs] {
             auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
             QVERIFY(dialog);
-            auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("ReprojectTargetCombo"));
-            QVERIFY(combo);
-            const int index = combo->findData(targetCrs);
-            QVERIFY(index >= 0);
-            combo->setCurrentIndex(index);
+            auto *tree = dialog->findChild<QTreeWidget *>(QStringLiteral("ReprojectTargetTree"));
+            QVERIFY(tree);
+            QTreeWidgetItem *item = nullptr;
+            for (int i = 0; i < tree->topLevelItemCount() && !item; ++i)
+                item = findCrsTreeItem(tree->topLevelItem(i), targetCrs);
+            QVERIFY(item);
+            for (auto *parent = item->parent(); parent; parent = parent->parent())
+                parent->setExpanded(true);
+            tree->setCurrentItem(item);
             QVERIFY(QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection));
         });
         button->click();

@@ -352,7 +352,7 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
           tr("工具箱「坐标与投影 → 坐标转换」或右侧面板的「坐标转换（基准面）…」："
              "只列出地理坐标系（WGS84/CGCS2000/GCJ02/BD09），选输入图层与目标后"
              "生成一张完整的只读内存图层（不抽样），需要时在图层列表点「导出」"
-             "写盘；图层属性对话框也能查看/选择坐标系并触发重投影。"
+             "写盘；目标列表按 WGS 84 / CGCS2000 分组折叠。"
              "CLI --coord（点表，或 --input 对整个文件批量转换）+ 与 "
              "coordTransform_py / pyproj 对比的精度验证报告"),
           { QStringLiteral("src/core/data/geometry"), QStringLiteral("core") }));

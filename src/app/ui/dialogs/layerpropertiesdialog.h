@@ -61,8 +61,6 @@ struct LayerPropertiesInput
     QStringList fieldDetails;         ///< 与 fieldNames 对应的补充说明
     QString databaseText;             ///< 数据源页「数据库」一栏
     bool geographicCrs = true;
-    /** 该图层能否执行「重投影为新图层」（目前是已加载的 OSM 文件图层）。 */
-    bool canReproject = false;
 };
 
 /**
@@ -118,9 +116,6 @@ public:
 
     /** 当前对话框里的样式（确定/应用之前也可以取，供测试断言）。 */
     const LayerStyle &style() const { return m_style; }
-    /** 用户在「坐标系」一栏点了重投影，并且对话框已关闭。 */
-    bool crsReprojectRequested() const { return m_crsRequested; }
-    QString requestedCrs() const { return m_requestedCrs; }
 
 signals:
     /** 用户点了确定或应用：主窗口应把样式落到图层上。 */
@@ -145,7 +140,6 @@ private:
     StyleSymbol *currentSymbol();
     void chooseFillColor();
     void chooseStrokeColor();
-    void refreshCrsPreview();
 
     LayerPropertiesInput m_input;
     LayerStyle m_style;
@@ -175,11 +169,6 @@ private:
     QDoubleSpinBox *m_maxZoom = nullptr;
     StylePreviewMapWidget *m_preview = nullptr;
     QPushButton *m_apply = nullptr;
-    QComboBox *m_crsCombo = nullptr;
-    QLabel *m_crsSample = nullptr;
-    QPushButton *m_crsApply = nullptr;
-    bool m_crsRequested = false;
-    QString m_requestedCrs;
     bool m_refreshing = false;
     /** 用户是否真的改过东西：只是打开看看又点确定，不该把工程标记成未保存。 */
     bool m_changed = false;

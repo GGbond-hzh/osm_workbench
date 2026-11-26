@@ -1,6 +1,5 @@
 #include "layerpropertiesdialog.h"
 
-#include "data/geometry/CrsCatalog.h"
 #include "ui/theme.h"
 #include "ui/thememanager.h"
 
@@ -293,78 +292,14 @@ QWidget *LayerPropertiesDialog::buildGeneralPage()
     form->addRow(tr("数据源"), source);
     form->addRow(tr("几何类型"), new QLabel(m_input.geometryType.isEmpty() ? tr("未知")
                                                                          : m_input.geometryType, page));
-    form->addRow(tr("当前坐标系"),
-                 new QLabel(m_input.crsAuthId.isEmpty()
-                                ? tr("未声明")
-                                : core::crsDisplayName(m_input.crsAuthId), page));
+    form->addRow(tr("坐标系"), new QLabel(m_input.crsAuthId.isEmpty() ? tr("未声明")
+                                                                     : m_input.crsAuthId, page));
     form->addRow(tr("要素数"), new QLabel(m_input.featureCount < 0
                                               ? QStringLiteral("--")
                                               : QLocale().toString(m_input.featureCount), page));
     form->addRow(tr("地理范围"), new QLabel(boundsText(m_input.bounds), page));
     form->addRow(tr("显示的要素类型"), new QLabel(elementSummary(m_input.elements), page));
     layout->addLayout(form);
-
-    // ---- 坐标参考系统：像 QGIS 的图层属性一样显示当前 CRS，并允许换一个
-    //      坐标系查看坐标预览，或直接重投影成一张新图层
-    auto *crsBox = new QGroupBox(tr("坐标参考系统（CRS）"), page);
-    auto *crsForm = new QFormLayout(crsBox);
-    crsForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    crsForm->addRow(tr("当前"),
-                    new QLabel(m_input.crsAuthId.isEmpty()
-                                   ? tr("未声明（OSM 文件按 WGS84 处理）")
-                                   : core::crsDisplayName(m_input.crsAuthId), crsBox));
-    if (m_input.bounds.valid) {
-        crsForm->addRow(
-            tr("图层中心（经纬度）"),
-            new QLabel(QStringLiteral("%1°, %2°")
-                           .arg((m_input.bounds.minLon + m_input.bounds.maxLon) / 2.0, 0, 'f', 6)
-                           .arg((m_input.bounds.minLat + m_input.bounds.maxLat) / 2.0, 0, 'f', 6),
-                       crsBox));
-    }
-    m_crsCombo = new QComboBox(crsBox);
-    m_crsCombo->setObjectName(QStringLiteral("LayerCrsCombo"));
-    m_crsCombo->setToolTip(tr("选择用于预览和重投影的坐标系"));
-    int currentIndex = 0;
-    for (const auto &crs : core::crsCatalog()) {
-        const QString suffix = crs.isProjected() ? tr("（投影，米）") : tr("（经纬度，度）");
-        m_crsCombo->addItem(crs.name + suffix, crs.authId);
-        if (crs.authId.compare(m_input.crsAuthId, Qt::CaseInsensitive) == 0)
-            currentIndex = m_crsCombo->count() - 1;
-    }
-    if (m_crsCombo->count() > 0)
-        m_crsCombo->setCurrentIndex(currentIndex);
-    crsForm->addRow(tr("目标坐标系"), m_crsCombo);
-    m_crsSample = new QLabel(crsBox);
-    m_crsSample->setObjectName(QStringLiteral("LayerCrsPreview"));
-    m_crsSample->setWordWrap(true);
-    m_crsSample->setTextFormat(Qt::PlainText);
-    crsForm->addRow(tr("坐标预览"), m_crsSample);
-    m_crsApply = new QPushButton(tr("重投影为新图层…"), crsBox);
-    m_crsApply->setObjectName(QStringLiteral("ReprojectLayerFromProperties"));
-    m_crsApply->setToolTip(tr("按所选坐标系生成一张完整的只读内存图层；之后可用「导出」写盘"));
-    crsForm->addRow(QString(), m_crsApply);
-    auto *crsHint = new QLabel(
-        m_input.canReproject
-            ? tr("预览只换算图层中心点；点「重投影为新图层…」会对全部要素执行转换，"
-                 "原图层与源文件都不变。")
-            : tr("当前图层不能重投影（只有已加载的 OSM 文件图层可以）；"
-                 "这里仍可查看它在其它坐标系下的坐标。"),
-        crsBox);
-    crsHint->setWordWrap(true);
-    crsHint->setStyleSheet(QStringLiteral("color: palette(mid);"));
-    crsForm->addRow(crsHint);
-    layout->addWidget(crsBox);
-    connect(m_crsCombo, &QComboBox::currentIndexChanged, this,
-            &LayerPropertiesDialog::refreshCrsPreview);
-    connect(m_crsApply, &QPushButton::clicked, this, [this] {
-        // 若用户同时改了符号系统，先落样式再带着重投影请求关闭
-        if (m_changed)
-            applyNow();
-        m_requestedCrs = m_crsCombo->currentData().toString();
-        m_crsRequested = true;
-        accept();
-    });
-    refreshCrsPreview();
 
     auto *hint = new QLabel(tr("要素类型的显隐在左侧图层面板勾选（节点 / 路径 / 关系），"
                                "这里只显示当前状态。\n"
@@ -375,46 +310,6 @@ QWidget *LayerPropertiesDialog::buildGeneralPage()
     layout->addWidget(hint);
     layout->addStretch();
     return page;
-}
-
-void LayerPropertiesDialog::refreshCrsPreview()
-{
-    if (!m_crsCombo || !m_crsSample || !m_crsApply)
-        return;
-    const QString authId = m_crsCombo->currentData().toString();
-    const core::CrsSpec *crs = core::findCrs(authId);
-    if (!crs) {
-        m_crsSample->clear();
-        m_crsApply->setEnabled(false);
-        return;
-    }
-    const core::LonLat center = m_input.bounds.valid
-                                    ? core::LonLat{ (m_input.bounds.minLon + m_input.bounds.maxLon) / 2.0,
-                                                    (m_input.bounds.minLat + m_input.bounds.maxLat) / 2.0 }
-                                    : core::LonLat{ 116.3912757, 39.9062170 };
-    core::CrsPoint out;
-    QString text;
-    if (core::toCrs(*crs, center, &out)) {
-        text = crs->isProjected()
-                   ? tr("图层中心 %1：E %2 m，N %3 m")
-                         .arg(crs->name)
-                         .arg(out.x, 0, 'f', 3)
-                         .arg(out.y, 0, 'f', 3)
-                   : tr("图层中心 %1：经度 %2°，纬度 %3°")
-                         .arg(crs->name)
-                         .arg(out.x, 0, 'f', 8)
-                         .arg(out.y, 0, 'f', 8);
-    } else {
-        text = tr("无法把图层中心换算到 %1").arg(crs->name);
-    }
-    m_crsSample->setText(text);
-
-    const bool same = authId.compare(m_input.crsAuthId, Qt::CaseInsensitive) == 0;
-    m_crsApply->setEnabled(m_input.canReproject && !same);
-    m_crsApply->setToolTip(same ? tr("当前已使用该坐标系")
-                                : m_input.canReproject
-                                      ? tr("按所选坐标系生成一张完整的只读内存图层")
-                                      : tr("只有已加载的 OSM 文件图层可以重投影"));
 }
 
 QWidget *LayerPropertiesDialog::buildSourcePage()

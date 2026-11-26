@@ -1620,8 +1620,6 @@ void MainWindow::openLayerProperties(const QString &id)
             continue;
         input.kindText = tr("OSM 文件");
         input.sourceText = layer.path;
-        input.canReproject = true;
-        input.crsAuthId = QStringLiteral("EPSG:4326");
         input.elements = layer.elements;
         input.scene = layer.scene;
         input.geometryType = tr("点 / 线 / 面（按 OSM 标签分类绘制）");
@@ -1681,8 +1679,6 @@ void MainWindow::openLayerProperties(const QString &id)
                 setStatusText(tr("图层样式已应用"), QStringLiteral("green"));
             });
     dialog.exec();
-    if (dialog.crsReprojectRequested())
-        startReprojection(id, dialog.requestedCrs());
 }
 
 bool MainWindow::saveProjectTo(const QString &projectPath)

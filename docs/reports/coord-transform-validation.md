@@ -1,6 +1,6 @@
 # 坐标转换与投影转换精度验证
 
-验证日期：2026-11-11（北京时间）。图层批量模式与 GUI 面板的「重投影图层」于 2026-11-12 补充并实测。验证对象为分支 `feature/job3-coord-transform` 的工作区代码（提交前）。实现范围是 `core::CoordinateTransform` / `core::CrsCatalog`、`osm_cli` 的 `--coord` / `--project` 选项（点表模式与 `--input` 图层批量模式），以及 GUI 的两个独立坐标工具（基准面转换 / 投影转换）与图层属性里的坐标参考系统一栏：重投影先生成**完整的只读内存图层**（对应 QGIS 的 Reproject Layer，不抽样），需要时再从图层列表「导出图层…」写盘（CSV / OSMX / JSON）。可转换坐标系包括 WGS84、CGCS2000、GCJ02、BD09，以及 EPSG:3857、EPSG:3395、WGS84 UTM 1–60 带（南北半球）与 CGCS2000 3° 高斯-克吕格 CM 75E–135E。
+验证日期：2026-11-11（北京时间）。图层批量模式与 GUI 面板的「重投影图层」于 2026-11-12 补充并实测。验证对象为分支 `feature/job3-coord-transform` 的工作区代码（提交前）。实现范围是 `core::CoordinateTransform` / `core::CrsCatalog`、`osm_cli` 的 `--coord` / `--project` 选项（点表模式与 `--input` 图层批量模式），以及 GUI 的两个独立坐标工具（基准面转换 / 投影转换，投影目标按 WGS 84 / CGCS2000 分组折叠）：重投影先生成**完整的只读内存图层**（对应 QGIS 的 Reproject Layer，不抽样），需要时再从图层列表「导出图层…」写盘（CSV / OSMX / JSON）。可转换坐标系包括 WGS84、CGCS2000、GCJ02、BD09，以及 EPSG:3857、EPSG:3395、WGS84 UTM 1–60 带（南北半球）与 CGCS2000 3° 高斯-克吕格 CM 75E–135E。
 
 ## 一、口径与公式
 
@@ -152,7 +152,7 @@ GUI 路径由 `tst_projectworkflow::reprojectLayerFromDialogAndExport` 覆盖：
 - **完整内存图层**：`tst_layers::reprojectLayerBuildsFullSceneAndExports` 用 15 万节点 + 3 万路径断言场景点数/路径数与源数据完全一致（没有 12 万 / 2 万上限），目标坐标保留在 `OsmData` 里，导出 CSV 为全部 150,000 行；`tst_layers::mercatorLayerKeepsTargetValuesAndDisplaysInLonLat` 断言 3857 模式下数据是米制值、场景仍落在经纬度范围。
 - **真数据验收**：`tst_layers.reprojectRealPbfAcceptance`（设 `OSM_REPROJECT_PBF` 后运行）对湖北 9,020,637 节点做一次完整重投影，实测 32.0 s、峰值工作集 3.26 GB，场景点 9,020,637 / 路径 588,624；随后导出 CSV 用 26.0 s、313 MB，峰值 3.32 GB。
 
-扩展坐标系与工具入口另有专门断言：`tst_coordinate_transform::crsCatalogProjectionsMatchProj`（UTM / CGCS2000 GK / World Mercator 对照 pyproj，1 mm 容差）与 `crsCatalogRoundTrip`；`tst_layers::utmLayerKeepsMetersAndDisplaysInLonLat`（UTM 图层的目标数据与经纬度显示场景）；`tst_projectworkflow::reprojectDialogFiltersTargetsByTool`（基准面工具只列地理坐标系、投影工具只列投影坐标系）；`tst_layerstyle::dialogBuildsAndPreviews`（图层属性里的当前 CRS、目标坐标系预览与重投影请求）。
+扩展坐标系与工具入口另有专门断言：`tst_coordinate_transform::crsCatalogProjectionsMatchProj`（UTM / CGCS2000 GK / World Mercator 对照 pyproj，1 mm 容差）与 `crsCatalogRoundTrip`；`tst_layers::utmLayerKeepsMetersAndDisplaysInLonLat`（UTM 图层的目标数据与经纬度显示场景）；`tst_projectworkflow::reprojectDialogFiltersTargetsByTool`（基准面工具只列地理坐标系、投影工具只列投影坐标系，且投影目标分为 WGS 84 / CGCS2000 两组）。
 
 分层测试与各项实测数字汇总见 [coord-transform-test-summary.md](coord-transform-test-summary.md)。
 
