@@ -3276,10 +3276,14 @@ void MainWindow::arrangeComponentDocks()
     m_overviewDock->show();
     m_overviewDock->raise();
     addDockWidget(Qt::RightDockWidgetArea, m_toolboxDock);
+    // 坐标面板必须先加入停靠区再 tabify；否则 Qt 会把它当成一个没有父窗口的
+    // 浮窗放到屏幕左上角（就是「左上角多出来一个窗口」）。默认隐藏，用到时
+    // 由 actCoordinateTool() 显示。
+    addDockWidget(Qt::RightDockWidgetArea, m_coordinateDock);
     tabifyDockWidget(m_toolboxDock, m_coordinateDock);
     m_toolboxDock->show();
-    m_coordinateDock->show();
     m_toolboxDock->raise();
+    m_coordinateDock->hide();
 
     // Only result tables share the lower tray. They appear when a check is run.
     addDockWidget(Qt::BottomDockWidgetArea, m_allChecksDock);
@@ -3356,6 +3360,16 @@ void MainWindow::readSettings()
         }
     }
     settings.endGroup();
+
+    // 旧版本可能把「坐标转换」面板保存成屏幕左上角的浮窗（它当时没有先加入
+    // 停靠区就 tabify）。这个面板只是工具入口，统一收回右侧工具箱的标签页并
+    // 默认隐藏，等用户从工具箱/菜单调用时再显示。
+    if (m_coordinateDock) {
+        m_coordinateDock->setFloating(false);
+        addDockWidget(Qt::RightDockWidgetArea, m_coordinateDock);
+        tabifyDockWidget(m_toolboxDock, m_coordinateDock);
+        m_coordinateDock->hide();
+    }
 }
 
 void MainWindow::writeSettings()
