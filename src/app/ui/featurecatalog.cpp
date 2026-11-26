@@ -123,64 +123,87 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     add(D(F(QStringLiteral("file.close"), tr("关闭当前文件"), kFile, Impl, NoJob,
              QStringLiteral("close"), {}, 50, QKeySequence::Close),
           tr("关闭当前文件并清空统计与标签分布")));
-    // 工具栏上只有这一个「导出…」按钮：它弹出的保存对话框里同时列出两种格式，
-    // 由用户在对话框里挑。菜单里另有下面两条固定格式的条目——已经知道自己要哪种
-    // 格式时走菜单，可以少一次选择。
+    // 工具栏「导出…」同时列出 OSMX、JSON 与 .osmnav；菜单里另有固定格式条目。
     add(D(F(QStringLiteral("file.export.choose"), tr("导出…"), {}, Impl, NoJob,
              QStringLiteral("export"), QStringLiteral("file"), 60, QKeySequence(), tr("导出…")),
-          tr("导出当前解析结果，在保存对话框中选择输出格式（OSMX 二进制中间格式 / JSON）")));
+          tr("导出当前解析结果，在保存对话框中选择 OSMX、JSON 或标准化导航数据 .osmnav")));
     add(D(F(QStringLiteral("file.export.osmx"), tr("导出为 OSMX（二进制中间格式）…"), kFile, Impl, NoJob,
              QStringLiteral("export"), {}, 61, QKeySequence()),
           tr("把当前数据写成本工程的二进制中间格式 .osmx，含幻数、版本与要素数据")));
     add(D(F(QStringLiteral("file.export.json"), tr("导出为 JSON…"), kFile, Impl, NoJob,
              {}, {}, 70, QKeySequence(Qt::CTRL | Qt::Key_E)),
           tr("把当前数据导出为 JSON，采用流式写出以控制大文件的内存峰值")));
-    add(D(F(QStringLiteral("file.export.normalized"), tr("标准化导航数据导出…"), kFile, Plan, J3,
+    add(D(F(QStringLiteral("file.export.normalized"), tr("标准化导航数据导出…"), kFile, Impl, J3,
              QStringLiteral("export"), {}, 80),
-          tr("按标准化导航数据格式导出路网 / POI / 索引，供后续导航应用消费"),
-          tr("先写 .osmnav 中间格式（定长头 + 变长记录 + 偏移索引），再由各导出后端"
-             "读取该格式生成 GeoJSON / SQLite / 自定义文本。字段定义集中在 "
-             "src/core/format/navformat.h，保证「导出即所见」。"),
-          tr(".osmnav 文件 + 各格式导出产物"),
-          { QStringLiteral("src/core/format"), QStringLiteral("src/core/io") }));
+          tr("按 .osmnav v1 导出路网 / POI / ID 偏移索引和名称倒排索引"),
+          tr("后台合并左侧勾选的完整文件图层，先按 OSM way/node 规范化路网和 POI，"
+             "再写入 256 字节定长头、变长记录与持久化索引。包含已应用的编辑和自动清洗结果。"),
+          tr("标准化导航数据文件 .osmnav"),
+          { QStringLiteral("src/core/io/format"), QStringLiteral("src/app/exportworker.cpp") }));
     add(D(F(QStringLiteral("file.quit"), tr("退出"), kFile, Impl, NoJob,
              {}, {}, 90, QKeySequence::Quit),
           tr("退出程序；若正在解析或导出，会先请求取消并等待线程回收")));
 
     // ------------------------------------------------------------------
-    // 编辑（编辑会话已实现，撤销/重做和删除等能力仍保留规划入口）
+    // 编辑：会话、撤销/重做、剪贴板与删除。
+    // 这一组都有快捷键，也都会出现在地图右键菜单里（编辑会话期间），
+    // 菜单与右键菜单共用同一批 QAction，启用状态由画布选择与历史深度决定。
     // ------------------------------------------------------------------
     add(D(F(QStringLiteral("edit.session"), tr("开始编辑"), kEdit, Impl, Editor,
              QStringLiteral("select"), QStringLiteral("file"), 48, {}, tr("开始编辑")),
           tr("编辑当前文件的节点、路径与区域；修改会用于地图、重新检测及勾选图层导出，源文件不会被覆盖。")));
-    add(D(F(QStringLiteral("edit.undo"), tr("撤销"), kEdit, Plan, Editor, {}, {}, 10,
+    // 撤销栈存的是「被改动要素的前后状态」而不是整份数据快照：省级文件一份就是
+    // 几百 MB，逐步留快照会把内存吃光；栈深上限 64 步（AppController）。
+    add(D(F(QStringLiteral("edit.undo"), tr("撤销"), kEdit, Impl, Editor, {}, {}, 10,
              QKeySequence::Undo),
-          tr("撤销上一步编辑操作"),
-          tr("基于命令模式（QUndoStack）实现：每个编辑动作封装为 QUndoCommand，"
-             "记录反向操作所需的最小数据，支持撤销/重做与连续同类操作的合并。"),
-          tr("可撤销/重做的编辑历史"), { QStringLiteral("src/core/edit") }));
-    add(D(F(QStringLiteral("edit.redo"), tr("重做"), kEdit, Plan, Editor, {}, {}, 20,
+          tr("撤销上一步编辑（应用属性、粘贴、删除各算一步）；也可在地图上右键选择"),
+          tr("applyEdit 在改数据的同时记录每个被改动要素的前后状态，撤销即把"
+             "「改动前」写回、重做写回「改动后」，随后与普通编辑一样重建地图几何"
+             "并让旧检测结果失效。历史以编辑会话为范围，停止编辑即清空。"),
+          tr("工作区数据回到上一步，可继续重做"), { QStringLiteral("src/app/editmodel.cpp"),
+                                                    QStringLiteral("src/app/editing.cpp") }));
+    add(D(F(QStringLiteral("edit.redo"), tr("重做"), kEdit, Impl, Editor, {}, {}, 20,
              QKeySequence::Redo),
-          tr("重做被撤销的编辑操作"),
-          tr("与撤销共用 QUndoStack，无需额外算法。"),
-          tr("可撤销/重做的编辑历史"), { QStringLiteral("src/core/edit") }));
-    add(D(F(QStringLiteral("edit.delete"), tr("删除当前节点…"), kEdit, Impl, Editor, {}, {}, 30),
-          tr("删除编辑属性面板中已读取的节点"),
-          tr("确认后删除节点并更新引用路线，闭合路径保持闭合；拒绝使路径失效或仍被关系引用的删除。"),
-          tr("工作区节点及引用路线更新，导出左侧勾选文件保存"), { QStringLiteral("src/app/editmodel.cpp") }));
-    add(D(F(QStringLiteral("edit.selectall"), tr("全选"), kEdit, Plan, Editor, {}, {}, 40,
+          tr("重做被撤销的编辑操作（Ctrl+Shift+Z 亦可）"),
+          tr("与撤销共用同一份补丁栈，不需要额外算法。"),
+          tr("工作区数据前进到被撤销的那一步"), { QStringLiteral("src/app/editing.cpp") }));
+    add(D(F(QStringLiteral("edit.cut"), tr("剪切要素"), kEdit, Impl, Editor, {}, {}, 30,
+             QKeySequence::Cut),
+          tr("把选中要素复制到剪贴板并从工作区删除；删除前需要确认"),
+          tr("复制只取标签与经纬度，删除复用节点/路径/关系的删除规则：仍在被关系"
+             "引用、或会让引用路径失效的删除会被拒绝。"),
+          tr("剪贴板中的要素 + 工作区中的删除结果"), { QStringLiteral("src/app/editmodel.cpp") }));
+    add(D(F(QStringLiteral("edit.copy"), tr("复制要素"), kEdit, Impl, Editor, {}, {}, 40,
+             QKeySequence::Copy),
+          tr("复制选中的节点或路径（标签与几何）到程序内部剪贴板"),
+          tr("路径复制为「坐标串」而不是节点 ID：粘贴时新建节点，避免两个要素共用"
+             "同一批节点后，改动一个就把另一个也改了。关系暂不支持。"),
+          tr("内部剪贴板中的要素快照"), { QStringLiteral("src/app/editing.cpp") }));
+    add(D(F(QStringLiteral("edit.paste"), tr("粘贴要素"), kEdit, Impl, Editor, {}, {}, 50,
+             QKeySequence::Paste),
+          tr("把剪贴板中的要素粘贴为新建要素；右键粘贴落在鼠标位置"),
+          tr("右键菜单粘贴把几何中心平移到点击处；Ctrl+V 按粘贴次数错开固定步长，"
+             "连续粘贴不会叠在一起。面状要素保持 area=yes 与闭合环，新 ID 自动分配。"),
+          tr("工作区中的新节点/路径"), { QStringLiteral("src/app/editmodel.cpp") }));
+    add(D(F(QStringLiteral("edit.delete"), tr("删除选中要素…"), kEdit, Impl, Editor, {}, {}, 60,
+             QKeySequence::Delete),
+          tr("删除地图上选中的节点、路径或关系；没有选中时删除编辑面板中已读取的节点"),
+          tr("确认后执行：节点会从引用路径中摘掉（闭合路径保持闭合、拒绝使路径失效）；"
+             "路径会连带清掉只属于它且无标签的节点；仍被关系引用的要素拒绝删除。"),
+          tr("工作区要素删除，导出左侧勾选文件保存"), { QStringLiteral("src/app/editmodel.cpp") }));
+    add(D(F(QStringLiteral("edit.selectall"), tr("全选"), kEdit, Plan, Editor, {}, {}, 70,
              QKeySequence::SelectAll),
           tr("选中当前图层内的全部要素"),
           tr("按当前图层过滤与查询条件生成选择集，选择集以要素 ID 集合表示，"
              "与画布高亮联动。"),
           tr("当前选择集"), { QStringLiteral("src/core/edit") }));
-    add(D(F(QStringLiteral("edit.find"), tr("查找要素…"), kEdit, Plan, Editor, {}, {}, 50,
+    add(D(F(QStringLiteral("edit.find"), tr("查找要素…"), kEdit, Plan, Editor, {}, {}, 80,
              QKeySequence::Find),
           tr("按 ID 或标签键值查找要素"),
           tr("支持两类查询：精确 ID 查询走 QHash 直取 O(1)；标签查询走倒排索引"
              "（标签键 → 要素 ID 集合）再做交集运算。结果列表与画布联动居中高亮。"),
           tr("查询结果列表 + 画布高亮"), { QStringLiteral("src/core/query") }));
-    add(D(F(QStringLiteral("edit.preferences"), tr("首选项…"), kEdit, Plan, J4, {}, {}, 60,
+    add(D(F(QStringLiteral("edit.preferences"), tr("首选项…"), kEdit, Plan, J4, {}, {}, 90,
              QKeySequence(Qt::CTRL | Qt::Key_Comma)),
           tr("配置默认坐标系、主题、语言、自动化等全局偏好"),
           tr("用 QSettings 分组持久化；界面用 QTabWidget 分页（通用 / 解析 / 导出 / "
@@ -319,38 +342,50 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     // ------------------------------------------------------------------
     // 工具 / 坐标与投影（第3次作业）
     // ------------------------------------------------------------------
-    add(D(F(QStringLiteral("job3.coord.convert"), tr("坐标转换工具（WGS84 / GCJ02 / BD09）…"),
-             g3a, Plan, J3, {}, {}, 10),
-          tr("在 WGS84、火星坐标 GCJ02、百度坐标 BD09 之间互转"),
+    add(D(F(QStringLiteral("job3.coord.convert"), tr("坐标转换工具（WGS84 / GCJ02 / BD09）"),
+             g3a, Impl, J3, {}, {}, 10),
+          tr("在 WGS84、CGCS2000、火星坐标 GCJ02、百度坐标 BD09 之间互转"),
           tr("WGS84→GCJ02 采用公开的偏移量解析式：先由纬度算出多项式系数，再叠加"
              "长周期正弦项得到 dLat / dLon，并对中国境外坐标直接返回原值。"
-             "GCJ02↔BD09 为两系之间的固定极坐标变换。往返一致性用逆变换加一次"
-             "迭代校正保证，目标误差小于 1 米。"),
-          tr("转换结果表 + 与在线工具对比的精度验证报告"),
-          { QStringLiteral("src/core/geo"), QStringLiteral("osm::geo") }));
-    add(D(F(QStringLiteral("job3.coord.projection"), tr("投影转换（Web 墨卡托 EPSG:3857）…"),
-             g3a, Plan, J3, {}, {}, 20),
+             "GCJ02→WGS84 没有闭式逆解，用不动点迭代（通常 2–3 次收敛）；"
+             "GCJ02↔BD09 为固定极坐标变换。精度验证见 docs/reports/"
+             "coord-transform-validation.md。"),
+          tr("工具箱「坐标与投影 → 坐标转换」或右侧面板的「坐标转换（基准面）…」："
+             "只列出地理坐标系（WGS84/CGCS2000/GCJ02/BD09），选输入图层与目标后"
+             "生成一张完整的只读内存图层（不抽样），需要时在图层列表点「导出」"
+             "写盘；目标列表按 WGS 84 / CGCS2000 分组折叠。"
+             "CLI --coord（点表，或 --input 对整个文件批量转换）+ 与 "
+             "coordTransform_py / pyproj 对比的精度验证报告"),
+          { QStringLiteral("src/core/data/geometry"), QStringLiteral("core") }));
+    add(D(F(QStringLiteral("job3.coord.projection"), tr("投影转换（Web 墨卡托 EPSG:3857）"),
+             g3a, Impl, J3, {}, {}, 20),
           tr("在经纬度与 Web 墨卡托平面坐标之间转换"),
           tr("正投影 x = R·λ，y = R·ln(tan(π/4 + φ/2))，R 取 WGS84 赤道半径 "
-             "6378137 m；反投影用 y/R 的双曲正切恢复纬度。对 |φ| > 85.05112878° "
-             "做截断（该纬度以外投影发散）并在界面给出截断提示。结果与 pyproj "
-             "抽取样本比对验证。"),
-          tr("投影坐标结果 + 与 pyproj / EPSG 定义的一致性验证数据"),
-          { QStringLiteral("src/core/geo"), QStringLiteral("osm::geo") }));
+             "6378137 m；反投影 λ = x/R，φ = atan(sinh(y/R))。对 |φ| > "
+             "85.05112878° 做截断（该纬度以外投影发散）；CLI 在备注列写完整提示，"
+             "重投影图层的数据里是截断后的米制值。结果与 pyproj EPSG:3857 "
+             "抽样比对验证。"),
+          tr("工具箱「坐标与投影 → 投影转换」或面板的「投影转换…」：只列出投影"
+             "坐标系（EPSG:3857、EPSG:3395、WGS84 UTM 1–60 带、CGCS2000 3° 高斯-"
+             "克吕格 CM 75E–135E），生成完整内存图层（画布按经纬度绘制，米制值在"
+             "数据与导出文件里），再按需导出 CSV / OSMX / JSON + "
+             "CLI --project（含 --input 图层批量，to4326 仅限点表）+ 与 pyproj / "
+             "EPSG 定义的一致性验证数据"),
+          { QStringLiteral("src/core/data/geometry"), QStringLiteral("core") }));
 
     // ------------------------------------------------------------------
     // 工具 / 标准化与导出（第3次作业）
     // ------------------------------------------------------------------
-    add(D(F(QStringLiteral("job3.format.spec"), tr("标准化导航数据格式…"), g3b, Plan, J3,
+    add(D(F(QStringLiteral("job3.format.spec"), tr("标准化导航数据格式…"), g3b, Impl, J3,
              {}, {}, 10),
-          tr("设计并生成统一的路网 / POI / 索引中间格式 .osmnav"),
+          tr("查看已实现的 .osmnav v1 统一路网 / POI / 索引格式及其导出入口"),
           tr("文件结构为「定长头 + 变长记录 + 偏移索引」：头部记录坐标系、投影参"
              "数、生成时间、数据来源与版本号；主体分三段——路网段（等级、名称、"
              "单双向、限速、拓扑连接）、POI 段（分类、名称、地址、坐标）、索引段"
              "（要素 ID → 记录偏移、名称倒排索引）。可流式顺序读，也可按 ID 随机"
              "读。"),
           tr("格式规范文档 + 读写实现 + 往返一致性测试"),
-          { QStringLiteral("src/core/format"), QStringLiteral("src/core/io") }));
+          { QStringLiteral("src/core/io/format"), QStringLiteral("docs/design/navigation-data-format.md") }));
     add(D(F(QStringLiteral("job3.export.geojson"), tr("导出为 GeoJSON…"), g3b, Plan, J3,
              {}, {}, 20),
           tr("按 RFC 7946 导出为通用 GeoJSON"),

@@ -10,6 +10,8 @@
 #include <QTableView>
 #include <QTabWidget>
 #include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QToolButton>
 
 namespace app {
 class AttributeResultModel : public QAbstractTableModel
@@ -83,6 +85,7 @@ AttributeDock::AttributeDock(QWidget *parent) : QDockWidget(tr("道路属性分�
         view->setSelectionMode(QAbstractItemView::SingleSelection);
         view->setEditTriggers(QAbstractItemView::NoEditTriggers);
         view->setWordWrap(false); view->verticalHeader()->hide();
+        view->verticalHeader()->setDefaultSectionSize(qMax(24, view->fontMetrics().height() + 10));
         view->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
         view->setColumnWidth(0, 100); view->setColumnWidth(1, 64);
         view->setColumnWidth(2, 130); view->setColumnWidth(3, 180); view->setColumnWidth(5, 400);
@@ -91,10 +94,11 @@ AttributeDock::AttributeDock(QWidget *parent) : QDockWidget(tr("道路属性分�
         connect(view->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
                 [this, model](const QModelIndex &index) {
             const auto *item = model->issue(index.row());
-            if (!item) { m_detail->clear(); return; }
+            if (!item) { m_detail->clear(); updateSelectionActions(); return; }
             m_detail->setPlainText(tr("路径 %1 · %2\n当前：%3\n建议：%4\n依据：%5%6")
                 .arg(item->wayId).arg(osm::qa::attributeSeverityName(item->severity), item->current, item->suggestion, item->reason,
                      item->locationValid ? tr("\n双击此行可在地图定位。") : tr("\n坐标缺失，无法定位。")));
+            updateSelectionActions();
         });
         connect(view, &QTableView::doubleClicked, this, [this, model](const QModelIndex &index) {
             const auto *item = model->issue(index.row());
@@ -103,12 +107,24 @@ AttributeDock::AttributeDock(QWidget *parent) : QDockWidget(tr("道路属性分�
     }
     layout->addWidget(m_tabs, 1);
     m_detail = new QPlainTextEdit(body); m_detail->setObjectName(QStringLiteral("AttributeDetail"));
-    m_detail->setReadOnly(true); m_detail->setMinimumHeight(100); m_detail->setMaximumHeight(180);
+    m_detail->setReadOnly(true); m_detail->setMinimumHeight(64); m_detail->setMaximumHeight(110);
     m_detail->setPlaceholderText(tr("选中一行查看完整建议与分析依据；双击可定位。"));
     layout->addWidget(m_detail);
-    auto *hint = new QLabel(tr("针对当前文件的工作区数据分析；选中问题后可编辑属性，建议需核实后填写，应用修改后请重新检测。"), body);
-    hint->setWordWrap(true); layout->addWidget(hint);
-    auto *edit = new QPushButton(tr("编辑选中问题要素"),body);edit->setObjectName("EditAttributeIssue");layout->addWidget(edit);
+    auto *actions = new QHBoxLayout;
+    m_locate = new QToolButton(body); m_locate->setText(tr("定位")); m_locate->setObjectName(QStringLiteral("LocateAttributeIssue"));
+    actions->addWidget(m_locate);
+    connect(m_locate, &QToolButton::clicked, this, [this] {
+        const int type = m_tabs->currentIndex(); if (type < 0) return;
+        const auto *issue = m_models[type]->issue(m_views[type]->currentIndex().row());
+        if (issue && issue->locationValid) emit issueActivated(issue->lon, issue->lat, tr("属性分析：路径 %1").arg(issue->wayId));
+    });
+    auto *edit = new QPushButton(tr("编辑选中问题"),body);edit->setObjectName("EditAttributeIssue");actions->addWidget(edit);
+    m_edit = edit;
+    actions->addStretch();
+    m_recheck = new QToolButton(body); m_recheck->setText(tr("重新检查"));
+    m_recheck->setObjectName(QStringLiteral("RecheckAttributeIssues")); actions->addWidget(m_recheck);
+    connect(m_recheck, &QToolButton::clicked, this, &AttributeDock::recheckRequested);
+    layout->addLayout(actions);
     connect(edit,&QPushButton::clicked,this,[this] {
         const int type=m_tabs->currentIndex(); if(type<0)return;
         const auto index=m_views[type]->currentIndex();if(!index.isValid())return;
@@ -121,6 +137,7 @@ AttributeDock::AttributeDock(QWidget *parent) : QDockWidget(tr("道路属性分�
             m_views[index]->setCurrentIndex(QModelIndex());
             m_views[index]->selectRow(0);
         }
+        updateSelectionActions();
     });
     setReport({}, {});
 }
@@ -132,7 +149,7 @@ void AttributeDock::setReport(std::shared_ptr<const osm::qa::AttributeReport> re
         m_models[i]->setReport(report);
         m_tabs->setTabText(i, report ? tr("%1 (%2)").arg(titles[i]).arg(report->counts[i]) : titles[i]);
     }
-    if (!report) { m_summary->setText(tr("尚无属性分析结果。选中文件后，使用“工具 → 数据清洗与质检”中的三个道路属性分析命令。")); return; }
+    if (!report) { m_summary->setToolTip(QString()); m_summary->setText(tr("尚无属性分析结果。选中文件后，可从工具箱运行检查。")); updateSelectionActions(); return; }
     QString summary = tr("文件：%1\n名称问题 %2 · 等级建议 %3 · 单行待核实 %4\n扫描路径 %5；名称检查 %6 / 单行检查 %7；总耗时 %8 ms。")
         .arg(QFileInfo(source).fileName()).arg(report->counts[0]).arg(report->counts[1]).arg(report->counts[2])
         .arg(report->scannedWays).arg(report->nameChecked).arg(report->onewayChecked).arg(elapsed, 0, 'f', 0);
@@ -140,9 +157,30 @@ void AttributeDock::setReport(std::shared_ptr<const osm::qa::AttributeReport> re
         summary += tr("\n%1 明细仅保留前 %2 条，计数仍为全量。").arg(titles[i]).arg(report->details[i].size());
     if (report->counts[0] + report->counts[1] + report->counts[2] == 0)
         summary += tr("\n未发现符合规则的问题或需要推断的对象。");
-    m_summary->setText(summary);
+    m_summary->setToolTip(summary);
+    m_summary->setText(tr("%1\n名称问题 %2 · 等级建议 %3 · 单行待核实 %4%5")
+        .arg(QFileInfo(source).fileName()).arg(report->counts[0]).arg(report->counts[1]).arg(report->counts[2])
+        .arg((report->truncated[0] || report->truncated[1] || report->truncated[2]) ? tr("（明细已截断）") : QString()));
     const int current = m_tabs->currentIndex();
     if (current >= 0 && m_models[current]->rowCount()) m_views[current]->selectRow(0);
+    updateSelectionActions();
+}
+void AttributeDock::setWorkflowState(bool busy, bool canCheck)
+{
+    m_busy = busy; m_canCheck = canCheck; updateSelectionActions();
+}
+void AttributeDock::updateSelectionActions()
+{
+    if (!m_edit) return;
+    const int type = m_tabs->currentIndex();
+    const auto *issue = type < 0 ? nullptr : m_models[type]->issue(m_views[type]->currentIndex().row());
+    m_edit->setEnabled(!m_busy && issue); m_locate->setEnabled(!m_busy && issue && issue->locationValid);
+    m_recheck->setEnabled(!m_busy && m_canCheck);
+}
+void AttributeDock::markStale()
+{
+    setReport({}, {});
+    m_summary->setText(tr("工作区已修改，旧检查结果已失效。点击“重新检查”刷新结果。"));
 }
 void AttributeDock::showType(osm::qa::AttributeType type) { m_tabs->setCurrentIndex(int(type)); }
 void AttributeDock::showRunning(const QString &source)

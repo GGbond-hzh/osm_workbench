@@ -1,6 +1,9 @@
 #pragma once
 
 #include "data/osm/osmdata.h"
+#include "labelmodel.h"
+#include "layerstyle.h"
+
 #include <QPainterPath>
 #include <QVector>
 #include <atomic>
@@ -42,16 +45,39 @@ struct MapScene {
     QVector<int> overviewFeatures;
     std::array<double, 2> overviewTolerances{};
 
+    // 标注候选：prepareMapScene 阶段一次性抽好（见 labelmodel.h）。
+    // 候选按 source 下标引用上面的 features / points，不复制几何。
+    QVector<LabelCandidate> labels;
+    QVector<QVector<int>> labelCells;
+    QVector<int> labelLarge;
+
     QVector<int> queryFeatures(const QRectF &viewport) const;
     QVector<int> queryPoints(const QRectF &viewport) const;
+    QVector<int> queryLabels(const QRectF &viewport) const;
+
+    // 世界坐标矩形落在哪些网格单元里。featureCells / labelCells 共用同一口径，
+    // 抽成静态函数避免两处各写一份索引规则后逐渐不一致。
+    static QRect cellsFor(const osm::Bounds &bounds, const QRectF &rect);
 };
 
 struct MapSceneLayer {
     QString id;
     std::shared_ptr<const MapScene> scene;
     int elements = 7;
+    /**
+     * 该图层的符号系统。为空表示「内置默认样式」——由渲染线程按当前主题解析，
+     * 因此主题切换不需要重建图层列表。指向不可变对象，可跨线程共享。
+     */
+    LayerStylePtr style;
+    bool sameStyle(const MapSceneLayer &other) const
+    {
+        if (!style || !other.style)
+            return style == other.style;
+        return *style == *other.style;
+    }
     bool operator==(const MapSceneLayer &other) const
-    { return id == other.id && scene == other.scene && elements == other.elements; }
+    { return id == other.id && scene == other.scene && elements == other.elements
+          && sameStyle(other); }
 };
 
 // A selection shares immutable geometry, without retaining a second full OSM model.
@@ -73,10 +99,20 @@ struct MapSelection {
 bool prepareMapScene(MapScene &scene, std::atomic_bool *cancel = nullptr,
                      std::function<void(double)> progress = {});
 
+/**
+ * 一次坐标映射：输入数据里的 (lon, lat)，输出画布坐标（经纬度）。
+ * 重投影图层把目标坐标存在 OsmData 里：EPSG:3857 是米制值，必须先反算回
+ * 经纬度才能画在只有经纬度概念的画布上；基准面转换（GCJ02/BD09）的坐标
+ * 本身就是度，传空即直通。必须是无状态、可并发调用的函数。
+ */
+using MapPointMapper = std::function<QPointF(double lon, double lat)>;
+
 // Returns null on cancellation. Missing references break lines rather than
 // inventing connections; incomplete multipolygon rings are never filled.
 std::shared_ptr<const MapScene> buildMapScene(const osm::OsmData &data,
                                              std::atomic_bool *cancel = nullptr,
-                                             std::function<void(double)> progress = {}, int maxWorkers = 0);
+                                             std::function<void(double)> progress = {},
+                                             int maxWorkers = 0,
+                                             const MapPointMapper &mapPoint = {});
 
 } // namespace app

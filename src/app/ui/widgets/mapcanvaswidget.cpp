@@ -39,7 +39,6 @@ constexpr double kPad = 46.0;       // 范围矩形四周留白（像素）
 
 // 问题点标注
 constexpr int kMaxMarkers = 8000;   // 上限，见 setIssueMarkers() 注释
-constexpr int kIssueKindCount = 7;
 constexpr double kMarkerRadius = 4.0;
 constexpr double kFocusZoom = 16.0; // 双击定位时至少放大到该倍数
 constexpr int kFocusRingRadius = 16;
@@ -323,7 +322,8 @@ bool MapCanvasWidget::isLayerVisible(int layer) const
 
 // ---------------------------------------------------------------- 问题点标注
 
-void MapCanvasWidget::setIssueMarkers(const QVector<IssueMarker> &markers)
+void MapCanvasWidget::setIssueMarkers(const QVector<IssueMarker> &markers,
+                                      const QVector<int> &totals)
 {
     // 超出上限的尾巴直接丢掉。这里不做「均匀抽样」之类的挑选：调用方按 id 升序
     // 传进来，取前 kMaxMarkers 条是确定性的，同一个文件每次都是同一批点，
@@ -332,15 +332,17 @@ void MapCanvasWidget::setIssueMarkers(const QVector<IssueMarker> &markers)
         m_markers = markers.mid(0, kMaxMarkers);
     else
         m_markers = markers;
+    m_markerTotals = totals;
     m_focusValid = false; // 换了一批点，旧的高亮环不再有意义
     update();
 }
 
 void MapCanvasWidget::clearIssueMarkers()
 {
-    if (m_markers.isEmpty() && !m_focusValid)
+    if (m_markers.isEmpty() && m_markerTotals.isEmpty() && !m_focusValid)
         return;
     m_markers.clear();
+    m_markerTotals.clear();
     m_focusValid = false;
     update();
 }
@@ -820,25 +822,42 @@ void MapCanvasWidget::paintOverlay(QPainter &p)
     }
 
     // 右上角：问题点图例。颜色是唯一的语义载体，没有图例就只能猜
-    if (!m_markers.isEmpty()) {
+    {
         const IssueKind kinds[] = { IssueKind::DanglingConfirmed,
                                     IssueKind::DanglingUnconfirmed, IssueKind::IsolatedNode,
                                     IssueKind::DuplicateNode, IssueKind::MissingRoadName,
                                     IssueKind::RoadClassSuggestion, IssueKind::OnewayIssue };
-        int counts[kIssueKindCount] = {};
+        // 画出来的点数
+        int drawn[IssueKindCount] = {};
         for (const IssueMarker &marker : m_markers)
-            ++counts[int(marker.kind)];
+            ++drawn[int(marker.kind)];
+        // 图例要报的是「一共多少」，有权威计数时以它为准；画布只画得下前若干个
+        int totals[IssueKindCount] = {};
+        for (int i = 0; i < IssueKindCount; ++i)
+            totals[i] = i < m_markerTotals.size() ? m_markerTotals.at(i) : drawn[i];
+
+        bool any = false;
+        for (int i = 0; i < IssueKindCount; ++i)
+            any = any || totals[i] > 0;
+        if (!any)
+            return;   // 没有任何标注也没有计数，不画空图例
 
         const QFontMetrics fm(meta);
         const int rowH = fm.height() + 4;
+        const QLocale locale;
         int textWidth = 0;
         QStringList labels;
-        for (int i = 0; i < kIssueKindCount; ++i) {
-            labels << QStringLiteral("%1 %2").arg(markerLegend(kinds[i])).arg(counts[i]);
+        for (int i = 0; i < IssueKindCount; ++i) {
+            const QString total = locale.toString(totals[i]);
+            labels << (drawn[i] < totals[i]
+                           // 截断时把「一共多少」和「画了多少」一起说清楚
+                           ? tr("%1 %2（画布显示 %3）")
+                                 .arg(markerLegend(kinds[i]), total, locale.toString(drawn[i]))
+                           : QStringLiteral("%1 %2").arg(markerLegend(kinds[i]), total));
             textWidth = qMax(textWidth, fm.horizontalAdvance(labels.last()));
         }
         const int boxW = textWidth + 34;
-        const int boxH = rowH * kIssueKindCount + 10;
+        const int boxH = rowH * IssueKindCount + 10;
         const QRectF box(width() - boxW - 12, 10, boxW, boxH);
 
         p.setPen(Qt::NoPen);
@@ -848,7 +867,7 @@ void MapCanvasWidget::paintOverlay(QPainter &p)
         p.setBrush(Qt::NoBrush);
         p.drawRoundedRect(box, 4, 4);
 
-        for (int i = 0; i < kIssueKindCount; ++i) {
+        for (int i = 0; i < IssueKindCount; ++i) {
             const double cy = box.top() + 5 + rowH * i + rowH / 2.0;
             p.setPen(QPen(markerColor(t, kinds[i]), 1.6));
             p.setBrush(markerColor(t, kinds[i]));
@@ -925,6 +944,22 @@ void MapCanvasWidget::selectCandidate(int index)
     if (hit.scene == m_selected.scene && hit.layer == m_selected.layer &&
         hit.index == m_selected.index && hit.fileId == m_selected.fileId) return;
     m_selected = hit; emit selectionChanged(); update();
+}
+
+bool MapCanvasWidget::cursorGeo(double *lon, double *lat) const
+{
+    if (!m_cursorValid || !m_hasBounds) return false;
+    if (lon) *lon = m_cursorLon;
+    if (lat) *lat = m_cursorLat;
+    return true;
+}
+
+bool MapCanvasWidget::rightClickGeo(double *lon, double *lat) const
+{
+    if (!m_rightClickValid) return false;
+    if (lon) *lon = m_rightClickLon;
+    if (lat) *lat = m_rightClickLat;
+    return true;
 }
 
 void MapCanvasWidget::pickElement(const QPointF &pixel)
@@ -1038,10 +1073,27 @@ void MapCanvasWidget::keyPressEvent(QKeyEvent *event)
     QWidget::keyPressEvent(event);
 }
 
+void MapCanvasWidget::contextMenuEvent(QContextMenuEvent *event)
+{
+    // 右键刚刚用来结束绘制的那一次点击不再弹菜单：两个动作挤在同一次按键上，
+    // 弹出来的菜单必然挡住用户正要看的草稿结果。
+    if (m_suppressContextMenu) { m_suppressContextMenu = false; event->accept(); return; }
+    if (!m_hasBounds) return; // 空画布上只有缩放类命令，弹出菜单只是干扰
+    // 记下右键点击处的经纬度：菜单里的「粘贴」要落在鼠标指的地方
+    m_rightClickValid = toGeo(event->pos(), &m_rightClickLon, &m_rightClickLat);
+    // 选择工具下先选中鼠标下的要素：右键菜单里的复制/删除作用于「我点的那一个」，
+    // 而不是上一次选择的某一个。点空白处即清空选择，菜单项随之禁用。
+    if (m_editingEnabled && m_tool == Tool::Select)
+        pickElement(event->pos());
+    emit contextMenuRequested(event->globalPos());
+    event->accept();
+}
+
 void MapCanvasWidget::mousePressEvent(QMouseEvent *event)
 {
     setFocus();
     if (m_editingEnabled && event->button()==Qt::RightButton && (m_tool==Tool::Road||m_tool==Tool::Area)) {
+        m_suppressContextMenu = true; // 这次右键属于「完成草稿」，不弹菜单
         finishDrawing();event->accept();return;
     }
     if (!m_hasBounds) { QWidget::mousePressEvent(event); return; }

@@ -12,7 +12,11 @@
 # 调用：顶层启用 enable_testing() 后引入；运行 `ctest --test-dir build`。
 # ============================================================================
 
-foreach(test_name tst_qualityscore tst_pbfparser tst_model tst_xmlparser tst_io tst_stats tst_topology tst_cleaner tst_attributeclean tst_featureid tst_fields tst_feature tst_crs tst_datasourceuri tst_memoryprovider tst_providerregistry tst_postgresprovider tst_projectfile)
+# 样式模型（app::LayerStyle）：mapscene/maprenderer 都引用它，凡是直接编译
+# 这两个文件的测试目标都得带上同一份实现，否则链接期才会报缺符号。
+set(OSM_APP_LAYERSTYLE ${CMAKE_SOURCE_DIR}/src/app/layerstyle.cpp)
+
+foreach(test_name tst_qualityscore tst_pbfparser tst_model tst_xmlparser tst_io tst_navformat tst_stats tst_topology tst_cleaner tst_attributeclean tst_featureid tst_fields tst_feature tst_crs tst_coordinate_transform tst_datasourceuri tst_memoryprovider tst_providerregistry tst_postgresprovider tst_projectfile)
     qt_add_executable(${test_name} ${test_name}.cpp)
     target_link_libraries(${test_name} PRIVATE osm_core Qt6::Test)
     add_test(NAME ${test_name} COMMAND ${test_name})
@@ -40,6 +44,25 @@ set_tests_properties(cli_topology_smoke PROPERTIES
     PASS_REGULAR_EXPRESSION
         "悬挂边 2、孤立节点 1、重复节点组 1;其中确认断链 1、待确认 1;涉及 2 个节点;扫描要素: 节点 15、路径 4、关系 1")
 
+# 坐标转换冒烟：天安门 WGS84 → GCJ02 的参考值由独立实现算出，
+# 同时校验偏移量量级（约 554.7 m）；投影冒烟校验 EPSG:3857 的已知值
+add_test(NAME cli_coord_smoke
+         COMMAND osm_cli --coord wgs84:gcj02 --point 116.3912757,39.9062170)
+set_tests_properties(cli_coord_smoke PROPERTIES
+    PASS_REGULAR_EXPRESSION "116.39751671,39.90761821;554.66")
+add_test(NAME cli_projection_smoke
+         COMMAND osm_cli --project to3857 --point 116.3912757,39.9062170)
+set_tests_properties(cli_projection_smoke PROPERTIES
+    PASS_REGULAR_EXPRESSION "12956617.5437,4852323.3338")
+
+# 图层批量冒烟：--input 走的是解析器 + 全节点遍历，与点表模式是两条代码路径。
+# 样例文件 4 个节点全在北京，偏移量应落在 554.9–555.0 m
+add_test(NAME cli_coord_layer_smoke
+         COMMAND osm_cli --input ${CMAKE_SOURCE_DIR}/data/sample/sample.osm
+                 --coord wgs84:gcj02 --csv ${CMAKE_BINARY_DIR}/coord_layer_smoke.csv)
+set_tests_properties(cli_coord_layer_smoke PROPERTIES
+    PASS_REGULAR_EXPRESSION "节点 4 个，偏移 554.9–555.0 m")
+
 # 自动清洗冒烟：样例数据的三类问题各一处（确认断链 1、孤立节点 1、重复组 1），
 # 清洗后应当全部消失，只留下「待确认」的合法尽头路——这些数字是照着几何关系
 # 手工核对过的硬指标，任何一项对不上都说明清洗或检查的口径被改动了
@@ -48,6 +71,14 @@ add_test(NAME cli_clean_smoke
 set_tests_properties(cli_clean_smoke PROPERTIES
     PASS_REGULAR_EXPRESSION
         "自动清洗: 孤立节点 -1、重复节点 -1（1 组）、悬挂端点接上 1（并入既有节点 0）、删除退化路径 0;清洗后复检: 悬挂边 1（确认断链 0）、孤立节点 0、重复节点组 0")
+
+# 导航格式冒烟：样例含 1 条 highway way 与 1 个 amenity POI，验证 CLI
+# 与核心格式读取器连接后输出的计数和 .osmnav 文件都真实存在。
+set(CLI_NAV_SMOKE_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/cli_nav_smoke.osmnav")
+add_test(NAME cli_nav_smoke
+         COMMAND osm_cli ${CMAKE_SOURCE_DIR}/data/sample/sample.osm --nav ${CLI_NAV_SMOKE_OUTPUT})
+set_tests_properties(cli_nav_smoke PROPERTIES
+    PASS_REGULAR_EXPRESSION "导航数据已写入:.*路网 1、POI 1")
 
 # tst_exportworker 直接编译 app 侧的 ExportWorker 实现
 qt_add_executable(tst_exportworker
@@ -58,6 +89,30 @@ target_include_directories(tst_exportworker PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
 target_link_libraries(tst_exportworker PRIVATE osm_core Qt6::Test)
 target_compile_definitions(tst_exportworker PRIVATE
     SAMPLE_OSM_PATH="${CMAKE_SOURCE_DIR}/data/sample/sample.osm")
+
+# 编辑模型：撤销补丁、粘贴请求与三类删除都是纯函数，直接编译 app 侧实现，
+# 不需要控制器或界面（右键菜单背后就是这几个函数）。
+qt_add_executable(tst_editmodel
+    tst_editmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/editmodel.cpp
+)
+target_include_directories(tst_editmodel PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_editmodel PRIVATE osm_core Qt6::Test)
+add_test(NAME tst_editmodel COMMAND tst_editmodel)
+
+# 标注引擎：直接编译 app 侧实现。字体度量需要 QGuiApplication，测试 main 里
+# 设 QT_QPA_PLATFORM=offscreen，因此不需要真实显示环境。
+qt_add_executable(tst_labelengine
+    tst_labelengine.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelplacer.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${OSM_APP_LAYERSTYLE}
+    ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
+)
+target_include_directories(tst_labelengine PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_labelengine PRIVATE osm_core Qt6::Test Qt6::Gui)
+add_test(NAME tst_labelengine COMMAND tst_labelengine)
 add_test(NAME tst_exportworker COMMAND tst_exportworker)
 
 qt_add_executable(tst_mapcanvas
@@ -65,9 +120,12 @@ qt_add_executable(tst_mapcanvas
     tst_mapcanvas.cpp
     ${CMAKE_SOURCE_DIR}/src/app/parseworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${OSM_APP_LAYERSTYLE}
     ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
     ${CMAKE_SOURCE_DIR}/src/app/maprenderer.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapoverview.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelplacer.cpp
     ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/widgets/mapcanvaswidget.cpp
     ${CMAKE_SOURCE_DIR}/src/app/browser/browserdrag.cpp
@@ -95,15 +153,20 @@ qt_add_executable(tst_layers
     ${CMAKE_SOURCE_DIR}/src/app/ui/docks/allchecksdock.cpp
     ${CMAKE_SOURCE_DIR}/src/app/parseworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/exportworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/reprojectworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/layerexportworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/topologyworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/cleanworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/tagcountmodel.cpp
     ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
     ${CMAKE_SOURCE_DIR}/src/app/vectorlayers.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${OSM_APP_LAYERSTYLE}
     ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
     ${CMAKE_SOURCE_DIR}/src/app/maprenderer.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapoverview.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelplacer.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/widgets/mapcanvaswidget.cpp
     ${CMAKE_SOURCE_DIR}/src/app/browser/browserdrag.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/docks/layersdock.cpp
@@ -117,6 +180,23 @@ if(WIN32)
     target_link_libraries(tst_layers PRIVATE psapi dwmapi)
 endif()
 add_test(NAME tst_layers COMMAND tst_layers -platform offscreen)
+
+# 图层样式：核心是样式模型与工程持久化（不需要界面），最后一条用例离屏构建
+# 属性对话框并截图，因此一并编译主题与对话框实现。
+qt_add_executable(tst_layerstyle
+    tst_layerstyle.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/layerstyle.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/dialogs/layerpropertiesdialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/theme.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/thememanager.cpp
+)
+target_include_directories(tst_layerstyle PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_layerstyle PRIVATE osm_core Qt6::Test Qt6::Widgets)
+if(WIN32)
+    # thememanager 会用 DwmSetWindowAttribute 给标题栏着深色，测试同样要链接
+    target_link_libraries(tst_layerstyle PRIVATE dwmapi)
+endif()
+add_test(NAME tst_layerstyle COMMAND tst_layerstyle -platform offscreen)
 
 # Exercise project restoration and real window actions with the same GUI sources.
 # Omit main.cpp and generated resource/translation sources; tests own QApplication.
@@ -170,7 +250,9 @@ qt_add_executable(tst_browser
     ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
     ${CMAKE_SOURCE_DIR}/src/app/vectorlayers.cpp
     ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${OSM_APP_LAYERSTYLE}
     ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/docks/browserdock.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/dialogs/postgresconnectiondialog.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/dialogs/sqlconsoledialog.cpp
@@ -217,7 +299,9 @@ if(OSM_WB_WITH_SQLITE)
         ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
         ${CMAKE_SOURCE_DIR}/src/app/vectorlayers.cpp
         ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
-        ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp)
+        ${OSM_APP_LAYERSTYLE}
+        ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
+        ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp)
     target_include_directories(tst_browserworker PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
     target_link_libraries(tst_browserworker PRIVATE osm_core Qt6::Test Qt6::Gui SQLite3::SQLite3)
     add_test(NAME tst_browserworker COMMAND tst_browserworker)
@@ -233,7 +317,9 @@ if(OSM_WB_WITH_SQLITE)
         ${CMAKE_SOURCE_DIR}/src/app/databasetable.cpp
         ${CMAKE_SOURCE_DIR}/src/app/vectorlayers.cpp
         ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
-        ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp)
+        ${OSM_APP_LAYERSTYLE}
+        ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
+        ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp)
     target_include_directories(tst_vectorlayers PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
     target_link_libraries(tst_vectorlayers PRIVATE osm_core Qt6::Test Qt6::Gui SQLite3::SQLite3)
     add_test(NAME tst_vectorlayers COMMAND tst_vectorlayers)
@@ -276,3 +362,17 @@ if(WIN32)
     set_tests_properties(${_osm_all_tests} PROPERTIES
         ENVIRONMENT "PATH=${_osm_path_escaped}")
 endif()
+
+# 临时开发工具：把地图渲染成 PNG，目视检查标注效果。
+qt_add_executable(label_preview
+    labelpreview.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelplacer.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${OSM_APP_LAYERSTYLE}
+    ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/maprenderer.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapoverview.cpp
+)
+target_include_directories(label_preview PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(label_preview PRIVATE osm_core Qt6::Gui)

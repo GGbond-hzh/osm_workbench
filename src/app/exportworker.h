@@ -2,7 +2,7 @@
 // exportworker.h —— GUI 后台导出任务 ExportWorker
 // 所属：src/app（osm_workbench 可执行目标）
 //
-// 作用：声明 run()（读取源数据并按输出后缀写出 .osmx/.json）与 cancel()；
+// 作用：声明 run()（读取源数据并按输出后缀写出 .osmx/.json/.osmnav）与 cancel()；
 //       exportFinished/exportFailed 信号回报结果、耗时与失败原因。
 // 思路：与 ParseWorker 同样的工作对象模式；导出在后台全量解析 + 原子写，
 //       GUI 不冻结、可取消。
@@ -19,7 +19,7 @@
 #include "data/osm/osmdata.h"
 #include <memory>
 
-// 导出工作对象：在后台线程全量解析源文件，并导出为 .osmx 或 .json。
+// 导出工作对象：在后台线程全量解析源文件，并导出为 .osmx、.json 或 .osmnav。
 // 与 ParseWorker 的区别：不做 summaryOnly——导出需要完整要素数据。
 // 生命周期：由 AppController 经 moveToThread 使用；测试中可直接同步调用 run()。
 class ExportWorker : public QObject

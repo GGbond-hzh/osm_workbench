@@ -19,6 +19,7 @@ class QLabel;
 class QPushButton;
 class QStackedWidget;
 class QTableWidget;
+class QBoxLayout;
 QT_END_NAMESPACE
 
 class AppController;
@@ -37,6 +38,9 @@ class QualityDashboardDock : public QDockWidget
 public:
     explicit QualityDashboardDock(AppController *ctrl, QWidget *parent = nullptr);
     void refresh();
+
+protected:
+    void resizeEvent(QResizeEvent *event) override;
 
 signals:
     void runChecksRequested();
@@ -72,6 +76,8 @@ private:
     QPushButton *m_export = nullptr;
     QPushButton *m_settings = nullptr;
     QLabel *m_coverage = nullptr;
+    QLabel *m_nextStep = nullptr;
+    QBoxLayout *m_chartsRow = nullptr;
 };
 
 } // namespace app

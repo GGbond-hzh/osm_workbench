@@ -2,6 +2,8 @@
 #include "io/format/osmbinaryreader.h"
 #include "io/format/osmbinarywriter.h"
 #include "io/format/osmjsonexporter.h"
+#include "io/format/navdata.h"
+#include "io/format/navwriter.h"
 #include "data/osm/osmdata.h"
 #include "io/parser/osmparser.h"
 #include <QElapsedTimer>
@@ -135,8 +137,9 @@ void ExportWorker::run()
     if (m_cancel.load()) { fail({}); return; }
     if (m_sourcePaths.isEmpty()) { fail(tr("请先勾选左侧需要导出的文件图层。")); return; }
     const QString suffix = QFileInfo(m_outputPath).suffix().toLower();
-    if (suffix != QLatin1String("osmx") && suffix != QLatin1String("json")) {
-        fail(tr("不支持的导出格式（支持 .osmx 与 .json）")); return;
+    if (suffix != QLatin1String("osmx") && suffix != QLatin1String("json")
+        && suffix != QLatin1String("osmnav")) {
+        fail(tr("不支持的导出格式（支持 .osmx、.json 与 .osmnav）")); return;
     }
     const QFileInfo outputInfo(m_outputPath);
     for (const auto &path : m_sourcePaths) {
@@ -150,6 +153,8 @@ void ExportWorker::run()
         osm::OsmData data;
         QString error;
         int fromWorkspace = 0;
+        const bool navigationExport = suffix == QLatin1String("osmnav");
+        const int readBudget = navigationExport ? 55 : 70;
         for (qsizetype i = 0; i < m_sourcePaths.size(); ++i) {
             if (m_cancel.load()) { fail({}); return; }
             const auto &path = m_sourcePaths[i];
@@ -163,8 +168,8 @@ void ExportWorker::run()
                 QFile file(path);
                 if (!file.open(QIODevice::ReadOnly)) { fail(tr("无法打开源文件 %1：%2").arg(path, file.errorString())); return; }
                 auto &destination = i == 0 ? data : incoming;
-                const auto progress = [this, i](double p) {
-                    emit progressChanged(int(70.0 * (i + std::clamp(p, 0.0, 1.0) * 0.9) / m_sourcePaths.size()));
+                const auto progress = [this, i, readBudget](double p) {
+                    emit progressChanged(int(readBudget * (i + std::clamp(p, 0.0, 1.0) * 0.9) / m_sourcePaths.size()));
                 };
                 bool read = false;
                 if (QFileInfo(path).suffix().compare(QLatin1String("osmx"), Qt::CaseInsensitive) == 0) {
@@ -178,7 +183,7 @@ void ExportWorker::run()
                 if (!read) { fail(tr("读取 %1 失败：%2").arg(path, error)); return; }
             }
             if (i && !merge(data, incoming, m_cancel)) { fail({}); return; }
-            emit progressChanged(int(70 * (i + 1) / m_sourcePaths.size()));
+            emit progressChanged(int(readBudget * (i + 1) / m_sourcePaths.size()));
         }
         data.sourceFile = m_sourcePaths.join(QLatin1Char('\n'));
         if (m_cancel.load()) { fail({}); return; }
@@ -190,8 +195,20 @@ void ExportWorker::run()
                     "或另存为新的文件名）").arg(output.errorString()));
             return;
         }
-        bool written;
-        if (suffix == QLatin1String("osmx")) {
+        bool written = false;
+        if (suffix == QLatin1String("osmnav")) {
+            osm::nav::NavDataset navigation;
+            osm::nav::NavBuildReport report;
+            if (!osm::nav::buildNavDataset(data, navigation, &report, &error)) {
+                fail(tr("导航数据规范化失败：%1").arg(error)); return;
+            }
+            if (m_cancel.load()) { fail({}); return; }
+            emit progressChanged(60);
+            osm::nav::NavWriter writer;
+            written = writer.write(output, navigation, &error, [this](double p) {
+                emit progressChanged(60 + int(std::clamp(p, 0.0, 1.0) * 39));
+            }, &m_cancel);
+        } else if (suffix == QLatin1String("osmx")) {
             osm::io::OsmBinaryWriter writer;
             written = writer.write(output, data, &error);
         } else {

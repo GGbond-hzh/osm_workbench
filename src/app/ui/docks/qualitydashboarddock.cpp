@@ -7,6 +7,10 @@
 
 #include "appcontroller.h"
 #include "ui/widgets/qualitycharts.h"
+#include "ui/widgets/collapsiblesection.h"
+#include <QBoxLayout>
+#include <QGridLayout>
+#include <QResizeEvent>
 #include "algo/qa/qualityreport.h"
 #include "algo/qa/qualityevidence.h"
 
@@ -71,7 +75,7 @@ QualityDashboardDock::QualityDashboardDock(AppController *ctrl, QWidget *parent)
 {
     setObjectName(QStringLiteral("QualityDashboardDock"));
     setAllowedAreas(Qt::AllDockWidgetAreas);
-    setMinimumWidth(420);
+    setMinimumWidth(360);
 
     m_empty = new QLabel(tr("尚无检查数据\n打开并检查一个文件后，仪表盘会显示问题分布和修复前后问题数量。"), this);
     m_empty->setAlignment(Qt::AlignCenter);
@@ -88,7 +92,8 @@ QualityDashboardDock::QualityDashboardDock(AppController *ctrl, QWidget *parent)
     m_header->setTextInteractionFlags(Qt::TextSelectableByMouse);
     contentLayout->addWidget(m_header);
 
-    auto *chartsRow = new QHBoxLayout;
+    auto *chartsRow = new QBoxLayout(QBoxLayout::LeftToRight);
+    m_chartsRow = chartsRow;
     chartsRow->setSpacing(7);
     m_ring = new QualityScoreRing(m_content);
     m_radar = new QualityRadarChart(m_content);
@@ -105,11 +110,23 @@ QualityDashboardDock::QualityDashboardDock(AppController *ctrl, QWidget *parent)
     m_scoreTable->setMinimumHeight(185);
     contentLayout->addWidget(m_scoreTable);
 
-    m_issues = new IssueDistributionChart(m_content);
-    contentLayout->addWidget(m_issues);
+    m_nextStep = new QLabel(m_content);
+    m_nextStep->setObjectName(QStringLiteral("QualityNextStep"));
+    m_nextStep->setWordWrap(true); contentLayout->addWidget(m_nextStep);
+    auto *notice = new QLabel(tr("规则参考评分 · 实地准确性未核验；N/A 表示缺少适用数据。"), m_content);
+    notice->setWordWrap(true); notice->setObjectName(QStringLiteral("QualityAssessmentNotice"));
+    contentLayout->addWidget(notice);
+    auto *comparisonContent = new QWidget(m_content);
+    auto *comparisonLayout = new QVBoxLayout(comparisonContent);
+    comparisonLayout->setContentsMargins(0, 0, 0, 0);
+    auto *evidenceContent = new QWidget(m_content);
+    auto *evidenceLayout = new QVBoxLayout(evidenceContent);
+    evidenceLayout->setContentsMargins(0, 0, 0, 0);
+    m_issues = new IssueDistributionChart(comparisonContent);
+    comparisonLayout->addWidget(m_issues);
 
     m_comparison = new BeforeAfterChart(m_content);
-    contentLayout->addWidget(m_comparison);
+    comparisonLayout->addWidget(m_comparison);
 
     m_table = new QTableWidget(7, 4, m_content);
     m_table->setObjectName(QStringLiteral("QualityComparisonTable"));
@@ -130,14 +147,15 @@ QualityDashboardDock::QualityDashboardDock(AppController *ctrl, QWidget *parent)
     m_table->setColumnWidth(2, 64);
     m_table->setColumnWidth(3, 64);
     m_table->setMinimumHeight(200);
-    contentLayout->addWidget(m_table);
+    comparisonLayout->addWidget(m_table);
 
+    contentLayout->addWidget(collapsibleSection(tr("问题分布与修复对比"), QStringLiteral("QualityComparisonDetails"), comparisonContent, m_content));
     m_explanation = new QLabel(m_content);
     m_explanation->setTextFormat(Qt::PlainText);
     m_explanation->setWordWrap(true);
     m_explanation->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_explanation->setObjectName(QStringLiteral("QualityScoreExplanation"));
-    contentLayout->addWidget(m_explanation);
+    evidenceLayout->addWidget(m_explanation);
 
     m_lastRepair = new QLabel(m_content);
     m_lastRepair->setObjectName(QStringLiteral("QualityRepairSummary"));
@@ -156,7 +174,7 @@ QualityDashboardDock::QualityDashboardDock(AppController *ctrl, QWidget *parent)
     referenceRow->addWidget(m_importReference);
     referenceRow->addWidget(m_referenceStatus, 1);
     contentLayout->insertLayout(1, referenceRow);
-    auto *buttons = new QHBoxLayout;
+    auto *buttons = new QGridLayout;
     m_run = new QPushButton(tr("运行六项检查"), m_content);
     m_run->setObjectName(QStringLiteral("RunQualityChecks"));
     connect(m_run, &QPushButton::clicked, this, &QualityDashboardDock::runChecksRequested);
@@ -167,10 +185,9 @@ QualityDashboardDock::QualityDashboardDock(AppController *ctrl, QWidget *parent)
     m_focus = new QPushButton(tr("定位首个问题"), m_content);
     m_focus->setObjectName(QStringLiteral("FocusFirstQualityIssue"));
     connect(m_focus, &QPushButton::clicked, this, &QualityDashboardDock::focusFirstIssueRequested);
-    buttons->addWidget(m_run);
-    buttons->addWidget(m_repair);
-    buttons->addWidget(m_focus);
-    buttons->addStretch(1);
+    buttons->addWidget(m_run, 0, 0);
+    buttons->addWidget(m_repair, 0, 1);
+    buttons->addWidget(m_focus, 1, 0);
     contentLayout->insertLayout(2, buttons);
     m_export = new QPushButton(tr("导出评分报告…"), m_content);
     m_export->setObjectName(QStringLiteral("ExportQualityReport"));
@@ -191,13 +208,13 @@ QualityDashboardDock::QualityDashboardDock(AppController *ctrl, QWidget *parent)
     m_settings = new QPushButton(tr("评分方案与参数…"), m_content);
     m_settings->setObjectName(QStringLiteral("ConfigureQualityScoring"));
     connect(m_settings, &QPushButton::clicked, this, &QualityDashboardDock::configureScoring);
-    auto *reportButtons = new QHBoxLayout;
-    reportButtons->addWidget(m_export); reportButtons->addWidget(m_settings); reportButtons->addStretch();
-    contentLayout->insertLayout(3, reportButtons);
+    buttons->addWidget(m_export, 1, 1);
+    evidenceLayout->addWidget(m_settings);
     m_coverage = new QLabel(m_content);
     m_coverage->setObjectName(QStringLiteral("QualityCoverage"));
     m_coverage->setWordWrap(true); m_coverage->setTextFormat(Qt::PlainText);
-    contentLayout->insertWidget(4, m_coverage);
+    evidenceLayout->insertWidget(0, m_coverage);
+    contentLayout->addWidget(collapsibleSection(tr("评分依据、参数与参照证据"), QStringLiteral("QualityEvidenceDetails"), evidenceContent, m_content));
     contentLayout->addStretch(1);
 
     auto *scroll = new QScrollArea(this);
@@ -354,6 +371,13 @@ void QualityDashboardDock::importRoadReference()
         QMessageBox::warning(this, tr("无法导入道路参照"), error);
 }
 
+void QualityDashboardDock::resizeEvent(QResizeEvent *event)
+{
+    QDockWidget::resizeEvent(event);
+    // Stack charts on narrow screens; the existing scroll area handles height.
+    if (m_chartsRow) m_chartsRow->setDirection(width() < 480 ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+}
+
 void QualityDashboardDock::configureScoring()
 {
     if (m_ctrl->busy() || !m_ctrl->hasStats()) return;
@@ -467,6 +491,15 @@ void QualityDashboardDock::refresh()
         m_scoreTable->setItem(row, 3, centeredItem(comparable
             ? (delta > .05 ? QStringLiteral("+") : QString()) + QString::number(delta, 'f', 1) : QStringLiteral("—")));
     }
+    QStringList major;
+    const auto append = [&](qint64 value, const QString &name) { if (value) major.append(tr("%1 %2").arg(name).arg(value)); };
+    append(current.confirmedDangling, tr("确认断链")); append(current.duplicateGroups, tr("重复节点组"));
+    append(current.missingRoadNames, tr("道路缺名")); append(current.isolatedNodes, tr("孤立节点"));
+    append(current.onewayIssues, tr("单行待核实")); append(current.roadClassSuggestions, tr("等级建议"));
+    append(current.unconfirmedDangling, tr("待确认悬挂"));
+    m_nextStep->setText(!hasCurrent ? tr("下一步：完成六项检查后查看评分及主要问题；已修改数据需重新检查。")
+        : major.isEmpty() ? tr("本轮规则检查未发现问题，可展开评分依据查看覆盖范围。")
+        : tr("主要问题：%1。\n建议定位问题、核实后编辑，再运行复检。").arg(major.mid(0, 3).join(tr(" · "))));
     m_issues->setIssues(current);
     m_comparison->setCounts(before, current, hasBefore, hasCurrent);
     updateComparisonTable(before, hasBefore, current, hasCurrent);

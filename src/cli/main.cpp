@@ -2,8 +2,10 @@
 // main.cpp（CLI）—— 命令行程序 osm_cli 的入口
 // 所属：src/cli（osm_cli 可执行目标）
 //
-// 作用：解析命令行参数（-o 写 .osmx、--json 写 JSON、--stats 打印统计、
-//       --topology 跑拓扑检查、--topology-csv 导出问题清单、--clean 自动清洗）；
+// 作用：解析命令行参数（-o 写 .osmx、--json 写 JSON、--nav 写 .osmnav、
+//       --stats 打印统计、--topology 跑拓扑检查、--topology-csv 导出问题清单、
+//       --clean 自动清洗、
+//       --coord/--project 做坐标与投影转换（点表模式，或 --input 图层批量模式））；
 //       读取 .osm/.pbf（经解析器）或 .osmx（经读取器）；QSaveFile 原子写产物；
 //       打印元素计数、标签分布 Top20、拓扑问题清单、清洗统计、处理耗时与峰值内存；
 //       退出码 0/1/2。
@@ -16,6 +18,8 @@
 #include "io/format/osmbinaryreader.h"
 #include "io/format/osmbinarywriter.h"
 #include "io/format/osmjsonexporter.h"
+#include "io/format/navdata.h"
+#include "io/format/navwriter.h"
 #include "data/osm/osmdata.h"
 #include "io/parser/osmparser.h"
 #include "algo/qa/topologycheck.h"
@@ -24,6 +28,7 @@
 #include "algo/qa/qualityevidence.h"
 #include "algo/cleaner/topologyclean.h"
 #include "algo/stats/osmstats.h"
+#include "data/geometry/CoordinateTransform.h"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -34,9 +39,13 @@
 #include <QSaveFile>
 #include <QStringList>
 #include <QTextStream>
+#include <QVector>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <functional>
+#include <limits>
 
 #ifdef Q_OS_WIN
 #include <windows.h> // 必须先于 psapi.h（后者依赖 WINAPI/BOOL 定义）
@@ -74,6 +83,9 @@ static void printStats(QTextStream &out, const osm::OsmStats &stats, qint64 elap
 // 每类问题在终端里最多列几条明细。命令行是给人看的，几十万条真刷出来也读不
 // 了；完整清单走 --topology-csv（CSV 里带的是报告保存的全部明细）
 static constexpr int kMaxPrintedPerType = 30;
+
+// 图层批量转换时终端预览的行数；完整结果在 --csv 里，这里只够看出量级和口径
+static constexpr int kLayerPreviewRows = 5;
 
 static QString issuePositionText(const osm::qa::TopologyIssue &issue)
 {
@@ -186,6 +198,516 @@ static void printClean(QTextStream &out, const osm::cleaner::CleanReport &report
         out << "提示: 问题明细超过上限被截断，本次只处理了清单内的部分，再运行一次可继续\n";
 }
 
+// ============================================================================
+// 坐标 / 投影转换模式
+//
+// 点表模式：输入是 --point（可重复）与 --points 文本文件里的坐标。
+// 图层模式（--input）另见本节末尾 runLayerConversion。
+// 复用 core::CoordinateTransform，与图形界面的「坐标转换」面板是同一份实现。
+// ============================================================================
+
+namespace {
+
+using core::GeoDatum;
+using core::LonLat;
+
+bool parseDatum(const QString &text, GeoDatum *datum)
+{
+    const QString key = text.trimmed().toLower();
+    if (key == QLatin1String("wgs84") || key == QLatin1String("4326")) {
+        *datum = GeoDatum::Wgs84;
+        return true;
+    }
+    if (key == QLatin1String("gcj02")) {
+        *datum = GeoDatum::Gcj02;
+        return true;
+    }
+    if (key == QLatin1String("bd09")) {
+        *datum = GeoDatum::Bd09;
+        return true;
+    }
+    return false;
+}
+
+bool parsePointPair(const QString &text, LonLat *point)
+{
+    const QStringList parts =
+        text.split(QRegularExpression(QStringLiteral("[,\\s;]+")), Qt::SkipEmptyParts);
+    if (parts.size() != 2)
+        return false;
+    bool okLon = false;
+    bool okLat = false;
+    const double lon = parts.at(0).toDouble(&okLon);
+    const double lat = parts.at(1).toDouble(&okLat);
+    if (!okLon || !okLat || !std::isfinite(lon) || !std::isfinite(lat))
+        return false;
+    point->lon = lon;
+    point->lat = lat;
+    return true;
+}
+
+bool collectPoints(const QCommandLineParser &parser,
+                   const QCommandLineOption &pointOpt,
+                   const QCommandLineOption &pointsOpt,
+                   QVector<LonLat> *points, QString *error)
+{
+    const QStringList inlinePoints = parser.values(pointOpt);
+    for (const QString &value : inlinePoints) {
+        LonLat point;
+        if (!parsePointPair(value, &point)) {
+            *error = QStringLiteral("--point 的坐标格式无效: %1（应为 a,b）").arg(value);
+            return false;
+        }
+        points->append(point);
+    }
+
+    if (parser.isSet(pointsOpt)) {
+        const QString path = parser.value(pointsOpt);
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            *error = QStringLiteral("无法打开坐标文件: %1").arg(path);
+            return false;
+        }
+        QTextStream in(&file);
+        int lineNumber = 0;
+        while (!in.atEnd()) {
+            ++lineNumber;
+            const QString line = in.readLine().trimmed();
+            if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
+                continue;
+            LonLat point;
+            if (!parsePointPair(line, &point)) {
+                *error = QStringLiteral("%1 第 %2 行的坐标格式无效: %3")
+                             .arg(path)
+                             .arg(lineNumber)
+                             .arg(line);
+                return false;
+            }
+            points->append(point);
+        }
+    }
+
+    if (points->isEmpty()) {
+        *error = QStringLiteral("没有可转换的坐标：请给出 --point 或 --points");
+        return false;
+    }
+    return true;
+}
+
+bool writeConversionCsv(const QString &path, const QString &header,
+                        const QStringList &rows, QString *error)
+{
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        *error = QStringLiteral("无法写入 CSV 文件: %1").arg(path);
+        return false;
+    }
+    QByteArray payload("\xEF\xBB\xBF", 3);   // UTF-8 BOM，Excel 打开中文不乱码
+    payload += header.toUtf8();
+    payload += '\n';
+    for (const QString &row : rows) {
+        payload += row.toUtf8();
+        payload += '\n';
+    }
+    if (file.write(payload) != payload.size() || !file.commit()) {
+        *error = QStringLiteral("写出 CSV 文件失败: %1").arg(path);
+        return false;
+    }
+    return true;
+}
+
+int runCoordinateConversion(const QCommandLineParser &parser,
+                            const QCommandLineOption &coordOpt,
+                            const QCommandLineOption &projectOpt,
+                            const QCommandLineOption &pointOpt,
+                            const QCommandLineOption &pointsOpt,
+                            const QCommandLineOption &csvOpt)
+{
+    if (parser.isSet(coordOpt) && parser.isSet(projectOpt)) {
+        QTextStream(stderr) << "不能同时使用 --coord 与 --project\n";
+        return 2;
+    }
+
+    QVector<LonLat> points;
+    QString error;
+    if (!collectPoints(parser, pointOpt, pointsOpt, &points, &error)) {
+        QTextStream(stderr) << error << '\n';
+        return 2;
+    }
+
+    QTextStream out(stdout);
+    QStringList csvRows;
+
+    if (parser.isSet(coordOpt)) {
+        const QStringList spec = parser.value(coordOpt).split(QLatin1Char(':'));
+        GeoDatum from = GeoDatum::Wgs84;
+        GeoDatum to = GeoDatum::Gcj02;
+        if (spec.size() != 2 || !parseDatum(spec.at(0), &from) || !parseDatum(spec.at(1), &to)) {
+            QTextStream(stderr)
+                << "无效的 --coord: " << parser.value(coordOpt)
+                << "（用法：wgs84:gcj02，取值 wgs84/gcj02/bd09）\n";
+            return 2;
+        }
+
+        out << "坐标转换 " << core::CoordinateTransform::datumName(from) << " → "
+            << core::CoordinateTransform::datumName(to) << "，共 " << points.size()
+            << " 个点\n";
+        out << "序号\t输入(经度,纬度)\t输出(经度,纬度)\t偏移(m)\n";
+
+        for (int i = 0; i < points.size(); ++i) {
+            const LonLat source = points.at(i);
+            const LonLat target =
+                core::CoordinateTransform::convert(source, from, to);
+            const double offset = core::CoordinateTransform::distanceMeters(source, target);
+            out << i + 1 << '\t'
+                << QStringLiteral("%1,%2").arg(source.lon, 0, 'f', 8).arg(source.lat, 0, 'f', 8)
+                << '\t'
+                << QStringLiteral("%1,%2").arg(target.lon, 0, 'f', 8).arg(target.lat, 0, 'f', 8)
+                << '\t' << QString::number(offset, 'f', 3) << '\n';
+            csvRows << QStringLiteral("%1,%2,%3,%4,%5,%6")
+                           .arg(i + 1)
+                           .arg(source.lon, 0, 'f', 8)
+                           .arg(source.lat, 0, 'f', 8)
+                           .arg(target.lon, 0, 'f', 8)
+                           .arg(target.lat, 0, 'f', 8)
+                           .arg(offset, 0, 'f', 3);
+        }
+        if (parser.isSet(csvOpt)) {
+            const QString header = QStringLiteral("序号,输入%1经度,输入%1纬度,输出%2经度,输出%2纬度,偏移米")
+                                       .arg(core::CoordinateTransform::datumName(from),
+                                            core::CoordinateTransform::datumName(to));
+            if (!writeConversionCsv(parser.value(csvOpt), header, csvRows, &error)) {
+                QTextStream(stderr) << error << '\n';
+                return 1;
+            }
+            out << "结果已写入: " << parser.value(csvOpt) << '\n';
+        }
+        return 0;
+    }
+
+    const QString direction = parser.value(projectOpt).trimmed().toLower();
+    const bool toMercator = direction == QLatin1String("to3857")
+                            || direction == QLatin1String("3857");
+    const bool toGeographic = direction == QLatin1String("to4326")
+                              || direction == QLatin1String("4326");
+    if (!toMercator && !toGeographic) {
+        QTextStream(stderr) << "无效的 --project: " << parser.value(projectOpt)
+                            << "（用法：to3857 或 to4326）\n";
+        return 2;
+    }
+
+    out << "投影转换 " << (toMercator ? QStringLiteral("经纬度 → EPSG:3857")
+                                     : QStringLiteral("EPSG:3857 → 经纬度"))
+        << "，共 " << points.size() << " 个点\n";
+    out << "序号\t输入\t输出\t备注\n";
+
+    for (int i = 0; i < points.size(); ++i) {
+        const LonLat source = points.at(i);
+        QString inputText;
+        QString outputText;
+        QString note;
+        QString csvRow;
+        if (toMercator) {
+            bool clamped = false;
+            const core::WebMercatorPoint target =
+                core::CoordinateTransform::toWebMercator(source, &clamped);
+            inputText = QStringLiteral("%1,%2").arg(source.lon, 0, 'f', 8).arg(source.lat, 0, 'f', 8);
+            outputText = QStringLiteral("%1,%2").arg(target.x, 0, 'f', 4).arg(target.y, 0, 'f', 4);
+            if (clamped)
+                note = QStringLiteral("纬度超限，已截断到 ±85.05112878°");
+            // CSV 按表头拆成六列，终端表格仍用 a,b 组合形式
+            csvRow = QStringLiteral("%1,%2,%3,%4,%5,%6")
+                         .arg(i + 1)
+                         .arg(source.lon, 0, 'f', 8)
+                         .arg(source.lat, 0, 'f', 8)
+                         .arg(target.x, 0, 'f', 4)
+                         .arg(target.y, 0, 'f', 4)
+                         .arg(note);
+        } else {
+            const core::WebMercatorPoint sourceMercator{ source.lon, source.lat };
+            const LonLat target =
+                core::CoordinateTransform::fromWebMercator(sourceMercator);
+            inputText = QStringLiteral("%1,%2").arg(source.lon, 0, 'f', 4).arg(source.lat, 0, 'f', 4);
+            outputText = QStringLiteral("%1,%2").arg(target.lon, 0, 'f', 8).arg(target.lat, 0, 'f', 8);
+            csvRow = QStringLiteral("%1,%2,%3,%4,%5,%6")
+                         .arg(i + 1)
+                         .arg(source.lon, 0, 'f', 4)
+                         .arg(source.lat, 0, 'f', 4)
+                         .arg(target.lon, 0, 'f', 8)
+                         .arg(target.lat, 0, 'f', 8)
+                         .arg(note);
+        }
+        out << i + 1 << '\t' << inputText << '\t' << outputText << '\t' << note << '\n';
+        csvRows << csvRow;
+    }
+
+    if (parser.isSet(csvOpt)) {
+        const QString header = toMercator
+            ? QStringLiteral("序号,输入经度,输入纬度,输出E,输出N,备注")
+            : QStringLiteral("序号,输入E,输入N,输出经度,输出纬度,备注");
+        if (!writeConversionCsv(parser.value(csvOpt), header, csvRows, &error)) {
+            QTextStream(stderr) << error << '\n';
+            return 1;
+        }
+        out << "结果已写入: " << parser.value(csvOpt) << '\n';
+    }
+    return 0;
+}
+
+// CSV 字段转义：文件路径里可能有逗号；含逗号/引号/换行时按 RFC 4180 加引号。
+QString csvField(const QString &text)
+{
+    if (!text.contains(QLatin1Char(',')) && !text.contains(QLatin1Char('"'))
+        && !text.contains(QLatin1Char('\n'))) {
+        return text;
+    }
+    QString escaped = text;
+    escaped.replace(QLatin1Char('"'), QLatin1String("\"\""));
+    return QLatin1Char('"') + escaped + QLatin1Char('"');
+}
+
+// ============================================================================
+// 图层级批量转换（--input）
+//
+// 输入是完整的 .osm/.pbf/.osmx，遍历全部节点做转换，边算边写 CSV——省级文件
+// 动辄百万节点，先攒成 QStringList 再写会把内存翻倍，也和 CLI 其余部分「大文件
+// 不炸内存」的取向相悖。终端只打印前几行预览与汇总，完整结果看 --csv。
+//
+// 口径：
+//   · 节点坐标按 OSM 语义一律是 WGS84 经纬度，所以 --project to4326 在图层模式
+//     下没有可反算的输入，直接拒绝，不把经纬度当米读；
+//   · 只产出新的点表文件，不改写源数据——OSM 的 lat/lon 语义固定是 WGS84，把
+//     GCJ02 灌回去会让下游静默用错坐标；
+//   · 节点按 id 升序输出，保证同一输入多次运行得到逐字节相同的 CSV。
+// ============================================================================
+int runLayerConversion(const QCommandLineParser &parser,
+                       const QCommandLineOption &inputOpt,
+                       const QCommandLineOption &coordOpt,
+                       const QCommandLineOption &projectOpt,
+                       const QCommandLineOption &csvOpt)
+{
+    if (parser.isSet(coordOpt) && parser.isSet(projectOpt)) {
+        QTextStream(stderr) << "不能同时使用 --coord 与 --project\n";
+        return 2;
+    }
+
+    GeoDatum from = GeoDatum::Wgs84;
+    GeoDatum to = GeoDatum::Gcj02;
+    bool toMercator = false;
+    QString directionText;
+
+    if (parser.isSet(coordOpt)) {
+        const QStringList spec = parser.value(coordOpt).split(QLatin1Char(':'));
+        if (spec.size() != 2 || !parseDatum(spec.at(0), &from) || !parseDatum(spec.at(1), &to)) {
+            QTextStream(stderr)
+                << "无效的 --coord: " << parser.value(coordOpt)
+                << "（用法：wgs84:gcj02，取值 wgs84/gcj02/bd09）\n";
+            return 2;
+        }
+        directionText = QStringLiteral("%1 → %2").arg(core::CoordinateTransform::datumName(from),
+                                                      core::CoordinateTransform::datumName(to));
+    } else {
+        const QString direction = parser.value(projectOpt).trimmed().toLower();
+        if (direction == QLatin1String("to4326") || direction == QLatin1String("4326")) {
+            QTextStream(stderr)
+                << "图层模式不支持 --project to4326：OSM 文件里的坐标本身就是 WGS84 经纬度，"
+                   "没有 EPSG:3857 坐标可反算。反算请用 --points 给出 E,N 点表\n";
+            return 2;
+        }
+        if (direction != QLatin1String("to3857") && direction != QLatin1String("3857")) {
+            QTextStream(stderr) << "无效的 --project: " << parser.value(projectOpt)
+                                << "（用法：to3857）\n";
+            return 2;
+        }
+        toMercator = true;
+        directionText = QStringLiteral("经纬度 → EPSG:3857");
+    }
+
+    QSaveFile csvFile;
+    const bool csvWanted = parser.isSet(csvOpt);
+    if (csvWanted) {
+        csvFile.setFileName(parser.value(csvOpt));
+        if (!csvFile.open(QIODevice::WriteOnly)) {
+            QTextStream(stderr) << "无法写入 CSV 文件: " << parser.value(csvOpt) << '\n';
+            return 1;
+        }
+        QByteArray head("\xEF\xBB\xBF", 3);   // UTF-8 BOM，Excel 打开中文不乱码
+        head += (toMercator
+                     ? QStringLiteral("文件,序号,节点ID,原经度,原纬度,输出E,输出N,备注")
+                     : QStringLiteral("文件,序号,节点ID,原经度,原纬度,新经度,新纬度,偏移(m)"))
+                    .toUtf8();
+        head += '\n';
+        if (csvFile.write(head) != head.size()) {
+            QTextStream(stderr) << "写出 CSV 文件失败: " << parser.value(csvOpt) << '\n';
+            return 1;
+        }
+    }
+
+    // 计时口径与 GUI 面板一致：从「拿到数据」开始，包含解析/读取、转换与写 CSV；
+    // 不含参数校验与建文件。峰值内存取进程历史峰值（含解析器与 Qt 开销）
+    QElapsedTimer layerTimer;
+    layerTimer.start();
+
+    QTextStream out(stdout);
+    const QStringList inputs = parser.values(inputOpt);
+    out << "图层批量转换 " << directionText << "，输入 " << inputs.size() << " 个文件\n";
+    out << "前 " << kLayerPreviewRows << " 行预览（节点ID\t原坐标\t转换后\t偏移）：\n";
+
+    qint64 totalNodes = 0;
+    qint64 totalClamped = 0;
+    // 用 inf 而不是 numeric_limits<double>::max()：后者会被 windows.h 的 max 宏吃掉
+    double minOffset = std::numeric_limits<double>::infinity();
+    double maxOffset = 0.0;
+    double sumOffset = 0.0;
+    int printedRows = 0;
+    QString error;
+
+    // 逐行写盘；中途失败时 QSaveFile 不会提交，目标文件保持原样。
+    // 拼行用 snprintf 而不是 QString::arg：省级文件上千万节点，arg 每次都要新建
+    // 并整串拷贝，实测调试构建下光拼字符串就能把 13 s 的解析拖成 8 min
+    const auto writeRow = [&](const char *data, int size) {
+        return size > 0 && csvFile.write(data, size) == size;
+    };
+
+    for (const QString &path : inputs) {
+        QFile in(path);
+        if (!in.open(QIODevice::ReadOnly)) {
+            QTextStream(stderr) << "无法打开输入文件: " << path << '\n';
+            return 1;
+        }
+        osm::OsmData data;
+        if (QFileInfo(path).suffix().compare(QL1S("osmx"), Qt::CaseInsensitive) == 0) {
+            osm::io::OsmBinaryReader reader;
+            if (!reader.read(in, data, &error)) {
+                QTextStream(stderr) << "读取中间格式失败: " << path << "：" << error << '\n';
+                return 1;
+            }
+        } else {
+            auto osmParser = osm::OsmParser::createForPath(path);
+            if (!osmParser) {
+                QTextStream(stderr) << "不支持的文件格式: " << path
+                                    << "（支持 .osm、.pbf 与 .osmx）\n";
+                return 1;
+            }
+            if (!osmParser->parse(in, data, &error)) {
+                QTextStream(stderr) << "解析失败: " << path << "：" << error << '\n';
+                return 1;
+            }
+        }
+
+        // QHash 的遍历顺序不稳定，先按 id 排序再输出，CSV 才能逐字节复现
+        QVector<qint64> ids;
+        ids.reserve(data.nodes.size());
+        for (auto it = data.nodes.cbegin(); it != data.nodes.cend(); ++it)
+            ids.append(it.key());
+        std::sort(ids.begin(), ids.end());
+
+        const QByteArray fileName = csvField(QFileInfo(path).fileName()).toUtf8();
+        qint64 fileNodes = 0;
+        char line[512];
+        for (qint64 id : ids) {
+            const auto found = data.nodes.constFind(id);
+            if (found == data.nodes.cend())
+                continue;
+            const osm::Node &node = found.value();   // 取引用，不拷贝 Node
+            const LonLat source{ node.lon, node.lat };
+            ++fileNodes;
+            ++totalNodes;
+
+            if (toMercator) {
+                bool clamped = false;
+                const core::WebMercatorPoint target =
+                    core::CoordinateTransform::toWebMercator(source, &clamped);
+                if (clamped)
+                    ++totalClamped;
+                if (printedRows < kLayerPreviewRows) {
+                    const int n = std::snprintf(
+                        line, sizeof(line), "%lld\t%.8f,%.8f\t%.4f,%.4f\t%s",
+                        static_cast<long long>(id), source.lon, source.lat,
+                        target.x, target.y, clamped ? "已截断" : "");
+                    out << "  " << QString::fromUtf8(line, n) << '\n';
+                    ++printedRows;
+                }
+                if (csvWanted) {
+                    const int n = std::snprintf(
+                        line, sizeof(line), "%s,%lld,%lld,%.8f,%.8f,%.4f,%.4f,%s\n",
+                        fileName.constData(), static_cast<long long>(totalNodes),
+                        static_cast<long long>(id), source.lon, source.lat,
+                        target.x, target.y,
+                        clamped ? "纬度超限，已截断到 ±85.05112878°" : "");
+                    if (!writeRow(line, n)) {
+                        QTextStream(stderr) << "写出 CSV 文件失败: " << parser.value(csvOpt) << '\n';
+                        return 1;
+                    }
+                }
+            } else {
+                const LonLat target = core::CoordinateTransform::convert(source, from, to);
+                const double offset = core::CoordinateTransform::distanceMeters(source, target);
+                // windows.h 把 min/max 定义成宏，这里必须写不带函数调用语法的形式
+                minOffset = (std::min)(minOffset, offset);
+                maxOffset = (std::max)(maxOffset, offset);
+                sumOffset += offset;
+                if (printedRows < kLayerPreviewRows) {
+                    const int n = std::snprintf(
+                        line, sizeof(line), "%lld\t%.8f,%.8f\t%.8f,%.8f\t%.3f m",
+                        static_cast<long long>(id), source.lon, source.lat,
+                        target.lon, target.lat, offset);
+                    out << "  " << QString::fromUtf8(line, n) << '\n';
+                    ++printedRows;
+                }
+                if (csvWanted) {
+                    const int n = std::snprintf(
+                        line, sizeof(line), "%s,%lld,%lld,%.8f,%.8f,%.8f,%.8f,%.3f\n",
+                        fileName.constData(), static_cast<long long>(totalNodes),
+                        static_cast<long long>(id), source.lon, source.lat,
+                        target.lon, target.lat, offset);
+                    if (!writeRow(line, n)) {
+                        QTextStream(stderr) << "写出 CSV 文件失败: " << parser.value(csvOpt) << '\n';
+                        return 1;
+                    }
+                }
+            }
+        }
+        out << path << "：节点 " << fileNodes << " 个\n";
+    }
+
+    out << "汇总: 节点 " << totalNodes << " 个";
+    if (toMercator) {
+        out << "，纬度截断 " << totalClamped << " 个\n";
+    } else if (totalNodes > 0) {
+        // 全在境外时所有偏移都是 0，min 会停在初值上，用 max 兜住显示
+        const double lo = minOffset > maxOffset ? maxOffset : minOffset;
+        // 多字节字符不能写成 char 字面量（'–' 会被截断成乱码并吞掉后续排版），
+        // 一律走 QStringLiteral
+        out << "，偏移 " << QString::number(lo, 'f', 1) << QStringLiteral("–")
+            << QString::number(maxOffset, 'f', 1) << " m（平均 "
+            << QString::number(sumOffset / totalNodes, 'f', 1) << " m）\n";
+    } else {
+        out << '\n';
+    }
+
+    if (csvWanted) {
+        if (!csvFile.commit()) {
+            QTextStream(stderr) << "写出 CSV 文件失败: " << parser.value(csvOpt) << '\n';
+            return 1;
+        }
+        out << "结果已写入: " << parser.value(csvOpt) << '\n';
+    } else {
+        out << "未指定 --csv，本次只做了统计，没有保存转换结果\n";
+    }
+
+    // 性能口径：耗时含解析/读取 + 转换 + 写 CSV + 提交；峰值内存为进程历史峰值
+    out << "转换耗时: " << layerTimer.elapsed() << " ms\n";
+    const qint64 peak = peakMemoryBytes();
+    if (peak >= 0)
+        out << "峰值内存: " << QString::number(peak / 1048576.0, 'f', 2) << " MB\n";
+    else
+        out << "峰值内存: 不可用\n";
+    return 0;
+}
+
+} // namespace
+
 int main(int argc, char *argv[])
 {
 #ifdef Q_OS_WIN
@@ -209,6 +731,10 @@ int main(int argc, char *argv[])
                                      QStringLiteral("同时导出 JSON 调试文件"), QStringLiteral("file"));
     const QCommandLineOption statsOpt(QStringLiteral("stats"),
                                       QStringLiteral("打印统计信息（节点/路径/关系数、标签分布、耗时、峰值内存）"));
+    const QCommandLineOption navOpt(
+        QStringLiteral("nav"),
+        QStringLiteral("导出标准化导航数据 .osmnav（路网 / POI / ID 与名称索引）"),
+        QStringLiteral("file"));
     const QCommandLineOption topologyOpt(
         QStringLiteral("topology"),
         QStringLiteral("执行拓扑检查（悬挂边 / 孤立节点 / 重复节点）并打印问题清单"));
@@ -219,12 +745,41 @@ int main(int argc, char *argv[])
         QStringLiteral("clean"),
         QStringLiteral("自动清洗拓扑问题（删除孤立节点 / 合并重复节点 / 吸附确认断链的悬挂端点），"
                        "结果用于后续 -o、--json 与 --stats 的输出"));
+    const QCommandLineOption coordOpt(
+        QStringLiteral("coord"),
+        QStringLiteral("坐标转换：from:to，取值 wgs84/gcj02/bd09，如 wgs84:gcj02；"
+                       "配 --input 时转换图层里的全部节点"),
+        QStringLiteral("spec"));
+    const QCommandLineOption projectOpt(
+        QStringLiteral("project"),
+        QStringLiteral("投影转换：to3857 经纬度→Web 墨卡托，to4326 反向"
+                       "（to4326 只用于 --point/--points 点表）"),
+        QStringLiteral("direction"));
+    const QCommandLineOption inputOpt(
+        QStringLiteral("input"),
+        QStringLiteral("图层级批量转换的输入文件（.osm/.pbf/.osmx），可重复；"
+                       "配合 --coord 或 --project 使用，结果用 --csv 保存"),
+        QStringLiteral("file"));
+    const QCommandLineOption pointOpt(
+        QStringLiteral("point"),
+        QStringLiteral("待转换坐标，可重复；--coord 与 --project to3857 时是经度,纬度，"
+                       "to4326 时是 E,N"),
+        QStringLiteral("a,b"));
+    const QCommandLineOption pointsOpt(
+        QStringLiteral("points"),
+        QStringLiteral("批量坐标文件：每行 a,b，空行与 # 注释跳过"),
+        QStringLiteral("file"));
+    const QCommandLineOption convertCsvOpt(
+        QStringLiteral("csv"),
+        QStringLiteral("把转换结果写成 CSV（UTF-8 BOM）"), QStringLiteral("file"));
     parser.addOption(outputOpt);
     parser.addOption(jsonOpt);
+    parser.addOption(navOpt);
     parser.addOption(statsOpt);
     parser.addOption(topologyOpt);
     parser.addOption(topologyCsvOpt);
     parser.addOption(cleanOpt);
+    parser.addOptions({coordOpt, projectOpt, inputOpt, pointOpt, pointsOpt, convertCsvOpt});
     const QCommandLineOption qualityOpt(QStringLiteral("quality"), QStringLiteral("输出四维质量评分与时间覆盖率"));
     parser.addOption(qualityOpt);
     const QCommandLineOption qualityReportOpt(QStringLiteral("quality-report"),
@@ -246,7 +801,41 @@ int main(int argc, char *argv[])
     const QCommandLineOption evidenceOpt(QStringLiteral("quality-evidence"),
         QStringLiteral("离线参照与提取证据清单 JSON（不改变全量规则总分）"), QStringLiteral("file"));
     parser.addOption(evidenceOpt);
+    // 帮助文本自己打印：QCommandLineParser::showHelp() 在 Windows 控制台上按本地
+    // 代码页（GBK）输出，本程序其它输出都是 UTF-8，两边混着看就是乱码
+    const QStringList rawArgs = app.arguments();
+    if (rawArgs.contains(QStringLiteral("--help")) || rawArgs.contains(QStringLiteral("-h"))
+        || rawArgs.contains(QStringLiteral("-?"))
+        || rawArgs.contains(QStringLiteral("--help-all"))) {
+        QTextStream(stdout) << parser.helpText();
+        return 0;
+    }
     parser.process(app);
+
+    if (parser.isSet(inputOpt)) {
+        // 图层模式与点表模式互斥：一个读文件里的全部节点，一个只读显式给出的坐标，
+        // 混在一起「到底转换了哪些点」就说不清了
+        if (parser.isSet(pointOpt) || parser.isSet(pointsOpt)) {
+            QTextStream(stderr) << "--input 与 --point / --points 不能同时使用\n";
+            return 2;
+        }
+        if (!parser.isSet(coordOpt) && !parser.isSet(projectOpt)) {
+            QTextStream(stderr) << "--input 需要配合 --coord 或 --project 使用\n";
+            return 2;
+        }
+        if (!parser.positionalArguments().isEmpty()) {
+            QTextStream(stderr) << "图层模式请用 --input 指定文件，不要同时给位置参数\n";
+            return 2;
+        }
+        return runLayerConversion(parser, inputOpt, coordOpt, projectOpt, convertCsvOpt);
+    }
+    if (parser.isSet(coordOpt) || parser.isSet(projectOpt))
+        return runCoordinateConversion(parser, coordOpt, projectOpt, pointOpt,
+                                       pointsOpt, convertCsvOpt);
+    if (parser.isSet(pointOpt) || parser.isSet(pointsOpt) || parser.isSet(convertCsvOpt)) {
+        QTextStream(stderr) << "--point / --points / --csv 只能与 --coord 或 --project 一起使用\n";
+        return 2;
+    }
 
     const QStringList args = parser.positionalArguments();
     if (args.size() != 1) {
@@ -393,6 +982,32 @@ int main(int argc, char *argv[])
             return 1;
         }
         jsonFile.commit();
+    }
+
+    if (parser.isSet(navOpt)) {
+        osm::nav::NavDataset navData;
+        osm::nav::NavBuildReport navReport;
+        if (!osm::nav::buildNavDataset(data, navData, &navReport, &error)) {
+            QTextStream(stderr) << "导航数据构建失败: " << error << '\n';
+            return 1;
+        }
+        QSaveFile navFile(parser.value(navOpt));
+        if (!navFile.open(QIODevice::WriteOnly)) {
+            QTextStream(stderr) << "无法写入导航数据文件: " << parser.value(navOpt) << '\n';
+            return 1;
+        }
+        osm::nav::NavWriter navWriter;
+        if (!navWriter.write(navFile, navData, &error)) {
+            QTextStream(stderr) << "导航数据导出失败: " << error << '\n';
+            return 1;
+        }
+        if (!navFile.commit()) {
+            QTextStream(stderr) << "导航数据保存失败: " << navFile.errorString() << '\n';
+            return 1;
+        }
+        QTextStream(stdout) << "导航数据已写入: " << parser.value(navOpt)
+                              << "（路网 " << navReport.emittedRoads
+                              << "、POI " << navReport.emittedPois << "）\n";
     }
 
     if (parser.isSet(statsOpt)) {

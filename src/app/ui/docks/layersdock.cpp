@@ -63,9 +63,14 @@ LayersDock::LayersDock(AppController *ctrl, QWidget *parent)
     m_fit = new QToolButton(container);
     m_fit->setText(tr("定位"));
     m_fit->setToolTip(tr("缩放到选中文件的范围（也可双击文件名）"));
+    m_export = new QToolButton(container);
+    m_export->setText(tr("导出"));
+    m_export->setToolTip(tr("把选中的重投影图层导出为 CSV / OSMX / JSON"));
+    m_export->setObjectName(QStringLiteral("ExportLayer"));
     buttons->addWidget(m_add);
     buttons->addWidget(m_remove);
     buttons->addWidget(m_fit);
+    buttons->addWidget(m_export);
     buttons->addStretch();
     layout->addLayout(buttons);
     m_tree = new QTreeWidget(container);
@@ -96,6 +101,12 @@ LayersDock::LayersDock(AppController *ctrl, QWidget *parent)
         if (m_ctrl->editing()||m_ctrl->hasUnsavedEdits(id)) emit removeLayerRequested(id);
         else m_ctrl->removeFileLayer(id);
     });
+    connect(m_export, &QToolButton::clicked, this, [this] {
+        auto *current = m_tree->currentItem();
+        const auto id = itemId(current);
+        if (isVectorItem(current) && m_ctrl->vectorLayerHasData(id))
+            emit exportLayerRequested(id);
+    });
     connect(m_fit, &QToolButton::clicked, this, [this] {
         emit fitLayerRequested(itemId(m_tree->currentItem()));
     });
@@ -123,17 +134,25 @@ LayersDock::LayersDock(AppController *ctrl, QWidget *parent)
         const auto id = itemId(item);
         m_tree->setCurrentItem(item);
         QMenu menu(this);
+        auto *properties = menu.addAction(tr("属性…"));
+        menu.addSeparator();
         auto *fit = menu.addAction(tr("缩放到此图层"));
+        auto *exportLayer = menu.addAction(tr("导出图层…"));
         auto *up = menu.addAction(tr("上移图层"));
         auto *down = menu.addAction(tr("下移图层"));
         menu.addSeparator();
         auto *remove = menu.addAction(tr("移除图层"));
         const bool vector = isVectorItem(item);
+        const bool exportable = vector && m_ctrl->vectorLayerHasData(id);
+        exportLayer->setVisible(vector);
+        exportLayer->setEnabled(exportable && !m_ctrl->busy());
         up->setEnabled(!m_ctrl->busy());
         down->setEnabled(!m_ctrl->busy());
         remove->setEnabled(!m_ctrl->busy());
         const auto *selected = menu.exec(m_tree->viewport()->mapToGlobal(position));
+        if (selected == properties) emit layerPropertiesRequested(id);
         if (selected == fit) emit fitLayerRequested(id);
+        if (selected == exportLayer) emit exportLayerRequested(id);
         if (selected == up) {
             if (vector) m_ctrl->moveVectorLayer(id, 1);
             else m_ctrl->moveFileLayer(id, 1);
@@ -207,7 +226,9 @@ void LayersDock::refreshTree()
         if (!layer.crsAuthId.isEmpty())
             tip += "\n" + tr("坐标系：%1").arg(layer.crsAuthId);
         tip += "\n" + tr("要素数：%1").arg(formatCount(layer.featureCount));
-        tip += "\n" + tr("数据库图层为只读快照，重新导入即可刷新");
+        tip += "\n"
+               + (layer.derived ? tr("重投影生成的只读内存图层；右键「导出图层…」可写盘，关闭即移除")
+                                : tr("数据库图层为只读快照，重新导入即可刷新"));
         root->setToolTip(0, tip);
         root->setCheckState(0, layer.visible ? Qt::Checked : Qt::Unchecked);
         const QColor color = layer.geometryType.contains(QLatin1String("Point")) ? theme.blue
@@ -270,6 +291,8 @@ void LayersDock::updateButtons()
     m_add->setEnabled(!m_ctrl->busy());
     m_remove->setEnabled(!m_ctrl->busy() && hasId);
     m_fit->setEnabled(hasId);
+    const bool exportable = isVectorItem(current) && m_ctrl->vectorLayerHasData(itemId(current));
+    m_export->setEnabled(exportable && !m_ctrl->busy());
 }
 
 void LayersDock::dragEnterEvent(QDragEnterEvent *event)

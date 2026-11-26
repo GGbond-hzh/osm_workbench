@@ -215,7 +215,7 @@ QMenu::separator { height: 1px; background: @lineSoft@; margin: 4px 8px; }
 
 QToolBar { background: @bg2@; border: none; border-bottom: 1px solid @line@; spacing: 1px; padding: 3px; }
 QToolBar::separator { background: @line@; width: 1px; margin: 4px 5px; }
-QToolButton { background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 3px 6px; color: @text0@; }
+QToolButton { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 3px 6px; color: @text0@; }
 QToolButton:hover { background: @bg4@; border-color: @line@; }
 QToolButton:pressed { background: @bg3@; }
 QToolButton:checked { background: @accentSoft@; border-color: @accent@; color: @accent@; }
@@ -256,14 +256,14 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 
 QToolTip { background: @bg3@; color: @text0@; border: 1px solid @line@; padding: 4px 7px; }
 
-QGroupBox { border: 1px solid @line@; border-radius: 4px; margin-top: 12px; padding-top: 8px; }
+QGroupBox { border: 1px solid @line@; border-radius: 7px; margin-top: 12px; padding-top: 8px; }
 QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 10px; padding: 0 4px; color: @text2@; }
 
 QLineEdit, QPlainTextEdit, QTextEdit {
     background: @bg2@;
     color: @text0@;
     border: 1px solid @line@;
-    border-radius: 4px;
+    border-radius: 6px;
     padding: 3px 6px;
     selection-background-color: @accent@;
     selection-color: #ffffff;
@@ -285,6 +285,24 @@ QPushButton:disabled { color: @text3@; background: @bg2@; }
 
 QProgressBar { background: @bg3@; border: none; border-radius: 3px; min-height: 6px; max-height: 6px; }
 QProgressBar::chunk { background: @accent@; border-radius: 3px; }
+
+/* Workspace components: readable hierarchy without consuming map space. */
+QDockWidget#ToolboxDock::title { background: @bg2@; color: @text0@; padding: 8px 10px; }
+QLabel#ToolboxSectionTitle { color: @text1@; font-weight: bold; }
+QLabel#ToolboxCountBadge { color: @accent@; background: @accentSoft@; border-radius: 8px; padding: 3px 7px; font-size: 11px; }
+QTreeWidget#ToolboxTree::item { min-height: 28px; padding: 3px 4px; border-radius: 6px; }
+QTreeWidget#ToolboxTree::item:hover { background: @bg4@; }
+QLabel#ToolboxDescription { color: @text2@; background: @bg2@; border: 1px solid @lineSoft@; border-radius: 8px; padding: 8px; }
+QLabel#ToolboxEmpty { color: @text2@; padding: 16px 4px; }
+QLabel#QualityNextStep { background: @bg2@; border: 1px solid @lineSoft@; border-radius: 7px; padding: 8px; color: @text1@; }
+QLabel#QualityAssessmentNotice, QLabel#EditValidationHint { color: @text2@; }
+QFrame#TaskProgressCard { background: @bg2@; border: 1px solid @lineSoft@; border-left: 3px solid @accent@; border-radius: 7px; }
+QLabel#TaskProgressTitle { color: @text0@; font-weight: bold; font-size: 12px; }
+QLabel#TaskProgressPercent { color: @accent@; font-size: 14px; font-weight: bold; }
+QLabel#TaskProgressDetail { color: @text2@; font-size: 11px; }
+QProgressBar#TaskProgressBar { background: @bg4@; min-height: 8px; max-height: 8px; border-radius: 4px; }
+QProgressBar#TaskProgressBar::chunk { background: @accent@; border-radius: 4px; }
+QToolButton#TaskCancelButton { border: 1px solid @line@; padding: 3px 8px; border-radius: 6px; }
 
 QCheckBox, QRadioButton { color: @text0@; spacing: 6px; }
 QCheckBox::indicator, QRadioButton::indicator { width: 14px; height: 14px; }

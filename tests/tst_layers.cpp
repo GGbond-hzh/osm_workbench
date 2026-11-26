@@ -1,4 +1,7 @@
 #include "appcontroller.h"
+#include "reprojectworker.h"
+#include "layerexportworker.h"
+#include "data/geometry/CoordinateTransform.h"
 #include "io/datacache.h"
 #include "support/cacheenvironment.h"
 #include "ui/docks/allchecksdock.h"
@@ -69,6 +72,13 @@ private slots:
     void autoCleanWritesWorkspaceAndExportsCleanedData();
     void autoCleanSurvivesLayerSwitchAndMultiLayerExport();
     void autoCleanRealPbfAcceptance();
+    // 撤销/重做、复制粘贴与按类型删除走的是同一套后台任务，这里端到端验证
+    // 历史深度与数据是否真的回到了上一步
+    void undoRedoPasteAndDelete();
+    void reprojectRealPbfAcceptance();
+    void reprojectLayerBuildsFullSceneAndExports();
+    void mercatorLayerKeepsTargetValuesAndDisplaysInLonLat();
+    void utmLayerKeepsMetersAndDisplaysInLonLat();
 };
 
 static QString writeSquare(const QString &path, double lon, bool water = false)
@@ -128,7 +138,7 @@ void TstLayers::deleteNodeReferencesAndAtomicity()
     source.addWay({10,{1,2,3,4,1},{{"building","yes"}}});
     source.addWay({11,{2,1,3},{{"highway","residential"}}});
     source.finalizeBounds();
-    app::EditRequest request;request.id=1;request.deleteNode=true;
+    app::EditRequest request;request.id=1;request.remove=true;
     auto result=app::applyEdit(source,request);
     QVERIFY2(result.data,qPrintable(result.error));
     QVERIFY(!result.data->nodes.contains(1));
@@ -146,7 +156,12 @@ void TstLayers::deleteNodeReferencesAndAtomicity()
     QVERIFY(!referenced.data);QVERIFY(referenced.error.contains("20"));
     request.id=999;QVERIFY(!app::applyEdit(source,request).data);
     request.id=0;QVERIFY(!app::applyEdit(source,request).data);
-    request.type=1;request.id=10;QVERIFY(!app::applyEdit(source,request).data);
+    request.type=1;request.id=10;auto wayRemoved=app::applyEdit(source,request);
+    QVERIFY2(wayRemoved.data,qPrintable(wayRemoved.error));
+    QVERIFY(!wayRemoved.data->ways.contains(10));
+    QVERIFY(wayRemoved.data->ways.contains(11));
+    QVERIFY(!wayRemoved.data->nodes.contains(4)); // 仅被路径 10 引用的节点一并清理
+    QVERIFY(wayRemoved.data->nodes.contains(2));  // 路径 11 也在用，保留
     osm::OsmData single;single.addNode({-1,30,110,{}});single.finalizeBounds();
     request.type=0;request.id=-1;result=app::applyEdit(single,request);
     QVERIFY(result.data);QVERIFY(result.data->nodes.isEmpty());QVERIFY(!result.data->bounds.valid);
@@ -161,7 +176,7 @@ void TstLayers::deletedNodeExport()
     AppController controller;QVERIFY(controller.addFiles({path}));QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);
     QVERIFY(controller.beginEditing());QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),10000);
     QSignalSpy applied(&controller,&AppController::editApplied),errors(&controller,&AppController::editFailed);
-    app::EditRequest request;request.id=1;request.deleteNode=true;
+    app::EditRequest request;request.id=1;request.remove=true;
     controller.submitEdit(request);QTRY_COMPARE_WITH_TIMEOUT(applied.size(),1,10000);
     QVERIFY(errors.isEmpty());QVERIFY(!controller.editableData()->nodes.contains(1));QVERIFY(controller.hasUnsavedEdits());
     const auto snapshot=controller.editableData();request.id=2;controller.submitEdit(request);
@@ -884,6 +899,323 @@ void TstLayers::autoCleanRealPbfAcceptance()
     QVERIFY(qint64(written.nodes.size()) != sourceNodes);
     // 工作区数据来源必须是这份被清洗的图层
     QCOMPARE(exported.first().at(5).toInt(), 1);
+}
+
+void TstLayers::undoRedoPasteAndDelete()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = writeSquare(dir.filePath("edit_history.osm"), 110);
+    AppController controller;
+    QVERIFY(controller.addFiles({path}));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    QVERIFY(controller.beginEditing());
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
+    QVERIFY(!controller.canUndo()); // 刚进入编辑时没有历史
+
+    QSignalSpy applied(&controller, &AppController::editApplied);
+    QSignalSpy reverted(&controller, &AppController::editReverted);
+    app::EditRequest request;
+    request.type = 0;
+    request.lon = 115.0;
+    request.lat = 33.0;
+    request.tags = {{QStringLiteral("amenity"), QStringLiteral("bench")}};
+    controller.submitEdit(request);
+    QTRY_COMPARE_WITH_TIMEOUT(applied.size(), 1, 10000);
+    const qint64 newId = applied.at(0).at(1).toLongLong();
+    QVERIFY(newId < 0);
+    QVERIFY(controller.editableData()->nodes.contains(newId));
+    QVERIFY(controller.canUndo());
+
+    // 撤销：节点消失，栈顶移到重做栈
+    controller.undoEdit();
+    QTRY_COMPARE_WITH_TIMEOUT(reverted.size(), 1, 10000);
+    QVERIFY(!controller.editableData()->nodes.contains(newId));
+    QVERIFY(reverted.at(0).at(1).toBool());
+    QVERIFY(controller.canRedo());
+    QVERIFY(!controller.canUndo());
+
+    // 重做：节点回到工作区
+    controller.redoEdit();
+    QTRY_COMPARE_WITH_TIMEOUT(reverted.size(), 2, 10000);
+    QVERIFY(controller.editableData()->nodes.contains(newId));
+    QVERIFY(!reverted.at(1).at(1).toBool());
+    QVERIFY(controller.canUndo());
+
+    // 复制 + 粘贴到锚点：新要素落在锚点，被复制的节点不受影响
+    QVERIFY(controller.copyFeature(0, newId));
+    QVERIFY(controller.hasEditClipboard());
+    QVERIFY(controller.pasteFeature(true, 118.0, 34.0));
+    QTRY_COMPARE_WITH_TIMEOUT(applied.size(), 2, 10000);
+    const qint64 pastedId = applied.at(1).at(1).toLongLong();
+    QVERIFY(pastedId != newId);
+    auto data = controller.editableData();
+    QCOMPARE(data->nodes[pastedId].lon, 118.0);
+    QCOMPARE(data->nodes[pastedId].lat, 34.0);
+    QCOMPARE(data->nodes[pastedId].tags.size(), 1);
+    QCOMPARE(data->nodes[newId].lon, 115.0);
+
+    // 删除路径 10：它的节点只被自己引用且无标签，应一并清理
+    controller.removeFeature(1, 10);
+    QTRY_COMPARE_WITH_TIMEOUT(applied.size(), 3, 10000);
+    QVERIFY(!controller.editableData()->ways.contains(10));
+    QVERIFY(!controller.editableData()->nodes.contains(1));
+
+    // 撤销删除：路径和它的节点一起回来（4 个原始节点 + 新增 + 粘贴）
+    controller.undoEdit();
+    QTRY_COMPARE_WITH_TIMEOUT(reverted.size(), 3, 10000);
+    data = controller.editableData();
+    QVERIFY(data->ways.contains(10));
+    QVERIFY(data->nodes.contains(1));
+    QCOMPARE(data->nodes.size(), 6);
+
+    // 停止编辑后历史清空：避免下次进入编辑时误撤销到上个会话的动作
+    controller.stopEditing();
+    QVERIFY(!controller.canUndo());
+    QVERIFY(!controller.canRedo());
+}
+
+// 重投影真数据验收：同样用环境变量指定省级 .pbf，确认「千万节点能一次重投影
+// 成完整内存图层」并且数值、规模、峰值内存都有落点。手工跑：
+//   set OSM_REPROJECT_PBF=D:\...\hubei-260926.osm.pbf
+//   tst_layers.exe reprojectRealPbfAcceptance
+void TstLayers::reprojectRealPbfAcceptance()
+{
+    const QString path = qEnvironmentVariable("OSM_REPROJECT_PBF");
+    if (path.isEmpty() || !QFile::exists(path))
+        QSKIP("未设置 OSM_REPROJECT_PBF，跳过真实数据验收");
+
+    qRegisterMetaType<app::ReprojectResult>("app::ReprojectResult");
+    ReprojectWorker worker;
+    worker.setSourceFile(path);
+    worker.setTargetCrs(QStringLiteral("BD09"));
+    QSignalSpy finishedSpy(&worker, &ReprojectWorker::finished);
+    QSignalSpy failSpy(&worker, &ReprojectWorker::failed);
+    worker.run();
+    QVERIFY2(failSpy.isEmpty(), qPrintable(failSpy.isEmpty()
+                                               ? QString()
+                                               : failSpy.first().at(0).toString()));
+    QCOMPARE(finishedSpy.count(), 1);
+    const auto result = finishedSpy.first().at(0).value<app::ReprojectResult>();
+    QVERIFY(result.scene && result.data);
+    QCOMPARE(result.nodeCount, qint64(result.data->nodes.size()));
+    QCOMPARE(qint64(result.scene->points.size()), result.nodeCount);   // 完整，不抽样
+    QVERIFY(result.scene->bounds.valid);
+    QVERIFY(result.peakMemoryBytes >= 0);
+    qInfo() << "重投影耗时(ms)" << result.elapsedMs
+            << "峰值内存(MB)" << double(result.peakMemoryBytes) / 1048576.0
+            << "节点" << result.nodeCount << "路径" << result.wayCount
+            << "场景点" << result.scene->points.size()
+            << "场景路径" << result.scene->features.size();
+
+    // 导出是独立的一步：把同一张内存图层写成 CSV 点表，记录写盘开销
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString csv = temp.filePath(QStringLiteral("reprojected.csv"));
+    LayerExportWorker exporter;
+    exporter.setData(result.data);
+    exporter.setCrsText(result.crsAuthId);
+    exporter.setProjected(result.projected);
+    exporter.setOutputFile(csv);
+    QSignalSpy exportFinished(&exporter, &LayerExportWorker::finished);
+    QSignalSpy exportFailed(&exporter, &LayerExportWorker::failed);
+    exporter.run();
+    QVERIFY2(exportFailed.isEmpty(),
+             qPrintable(exportFailed.isEmpty() ? QString() : exportFailed.first().at(0).toString()));
+    QCOMPARE(exportFinished.count(), 1);
+    QCOMPARE(exportFinished.first().at(1).toLongLong(), result.nodeCount);
+    QVERIFY(QFileInfo(csv).size() > 0);
+    qInfo() << "导出耗时(ms)" << exportFinished.first().at(4).toDouble()
+            << "峰值内存(MB)" << exportFinished.first().at(5).toLongLong() / 1048576.0
+            << "CSV(MB)" << QFileInfo(csv).size() / 1048576.0;
+}
+
+// 重投影图层：结果必须是完整的（不抽样）内存图层——QGIS「重投影图层」的
+// 语义就是得到一张新图层，而不是一份抽取过的显示快照。这里用 15 万节点 +
+// 3 万路径验证：场景点数/路径数与源数据一致，目标坐标数据保留，导出 CSV
+// 仍是全量；顺带覆盖峰值内存回报。
+void TstLayers::reprojectLayerBuildsFullSceneAndExports()
+{
+    constexpr qint64 kNodes = 150000;
+    constexpr qint64 kWays = 30000;
+
+    osm::OsmData data;
+    data.nodes.reserve(kNodes);
+    for (qint64 i = 0; i < kNodes; ++i) {
+        osm::Node node;
+        node.id = i + 1;
+        node.lon = 114.0 + double(i) * 1e-5;
+        node.lat = 30.5 + double(i % 1000) * 1e-5;
+        data.nodes.insert(node.id, node);
+    }
+    data.ways.reserve(kWays);
+    for (qint64 i = 0; i < kWays; ++i) {
+        osm::Way way;
+        way.id = 1000000 + i;
+        way.nodeIds = { i + 1, i + 2 };
+        way.tags = { { QStringLiteral("highway"), QStringLiteral("residential") } };
+        data.ways.insert(way.id, way);
+    }
+
+    qRegisterMetaType<app::ReprojectResult>("app::ReprojectResult");
+    ReprojectWorker worker;
+    worker.setSnapshot(std::make_shared<const osm::OsmData>(std::move(data)));
+    worker.setTargetCrs(QStringLiteral("GCJ02"));
+    QSignalSpy finishedSpy(&worker, &ReprojectWorker::finished);
+    QSignalSpy failSpy(&worker, &ReprojectWorker::failed);
+    worker.run();
+
+    QVERIFY2(failSpy.isEmpty(), qPrintable(failSpy.isEmpty()
+                                               ? QString()
+                                               : failSpy.first().at(0).toString()));
+    QCOMPARE(finishedSpy.count(), 1);
+    const auto result = finishedSpy.first().at(0).value<app::ReprojectResult>();
+    QVERIFY(result.scene);
+    QVERIFY(result.data);
+    QCOMPARE(result.nodeCount, kNodes);
+    QCOMPARE(result.wayCount, kWays);
+    QCOMPARE(result.crsAuthId, QStringLiteral("GCJ02"));
+    QVERIFY(!result.projected);
+    // 完整场景：15 万点 / 3 万条，没有任何抽样
+    QCOMPARE(qint64(result.scene->points.size()), kNodes);
+    QCOMPARE(qint64(result.scene->features.size()), kWays);
+    QVERIFY(result.scene->bounds.valid);
+    // 目标坐标留在数据里：节点 1 的坐标应等于 WGS84→GCJ02 的结果
+    const auto node = result.data->nodes.constFind(1);
+    QVERIFY(node != result.data->nodes.cend());
+    const auto expected = core::CoordinateTransform::convert(
+        core::LonLat{ 114.0, 30.5 }, core::GeoDatum::Wgs84, core::GeoDatum::Gcj02);
+    QVERIFY(qAbs(node->lon - expected.lon) < 1e-9);
+    QVERIFY(qAbs(node->lat - expected.lat) < 1e-9);
+    QVERIFY(result.peakMemoryBytes >= 0);
+
+    // 「导出图层」写盘：默认 CSV 包含全部节点
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString csv = temp.filePath(QStringLiteral("layer.csv"));
+    LayerExportWorker exporter;
+    exporter.setData(result.data);
+    exporter.setCrsText(result.crsAuthId);
+    exporter.setProjected(result.projected);
+    exporter.setOutputFile(csv);
+    QSignalSpy exportSpy(&exporter, &LayerExportWorker::finished);
+    QSignalSpy exportFailSpy(&exporter, &LayerExportWorker::failed);
+    exporter.run();
+    QVERIFY2(exportFailSpy.isEmpty(), qPrintable(exportFailSpy.isEmpty()
+                                                     ? QString()
+                                                     : exportFailSpy.first().at(0).toString()));
+    QCOMPARE(exportSpy.count(), 1);
+
+    QFile file(csv);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto bytes = file.readAll();
+    QCOMPARE(bytes.count('\n'), int(kNodes) + 1);
+    const auto lines = QString::fromUtf8(bytes).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    QCOMPARE(lines.first(), QStringLiteral("节点ID,经度,纬度"));
+    const auto fields = lines.at(1).split(QLatin1Char(','));
+    QCOMPARE(fields.size(), 3);
+    QCOMPARE(fields.at(0).toLongLong(), qint64(1));
+    QVERIFY(qAbs(fields.at(1).toDouble() - expected.lon) < 1e-7);
+    QVERIFY(qAbs(fields.at(2).toDouble() - expected.lat) < 1e-7);
+}
+
+// EPSG:3857：数据里存米制值，显示场景要反算回经纬度（画布只有经纬度概念），
+// 否则整张图层会画到坐标轴外。两条都要成立，缺一就是「图层看得见但导出不对」
+// 或「导出对了但看不见」。
+void TstLayers::mercatorLayerKeepsTargetValuesAndDisplaysInLonLat()
+{
+    osm::OsmData data;
+    for (qint64 i = 0; i < 4; ++i) {
+        osm::Node node;
+        node.id = i + 1;
+        node.lon = 114.0 + double(i) * 0.5;
+        node.lat = 30.0 + double(i) * 0.5;
+        node.tags = { { QStringLiteral("name"), QStringLiteral("p%1").arg(i) } };
+        data.nodes.insert(node.id, node);
+    }
+    osm::Way way;
+    way.id = 100;
+    way.nodeIds = { 1, 2 };
+    way.tags = { { QStringLiteral("highway"), QStringLiteral("primary") } };
+    data.ways.insert(way.id, way);
+
+    qRegisterMetaType<app::ReprojectResult>("app::ReprojectResult");
+    ReprojectWorker worker;
+    worker.setSnapshot(std::make_shared<const osm::OsmData>(std::move(data)));
+    worker.setTargetCrs(QStringLiteral("EPSG:3857"));
+    QSignalSpy finishedSpy(&worker, &ReprojectWorker::finished);
+    QSignalSpy failSpy(&worker, &ReprojectWorker::failed);
+    worker.run();
+
+    QVERIFY2(failSpy.isEmpty(), qPrintable(failSpy.isEmpty()
+                                               ? QString()
+                                               : failSpy.first().at(0).toString()));
+    QCOMPARE(finishedSpy.count(), 1);
+    const auto result = finishedSpy.first().at(0).value<app::ReprojectResult>();
+    QCOMPARE(result.crsAuthId, QStringLiteral("EPSG:3857"));
+    QVERIFY(result.projected);
+    QVERIFY(result.scene);
+    QVERIFY(result.data);
+    QCOMPARE(result.scene->points.size(), result.data->nodes.size());
+    QCOMPARE(qint64(result.scene->features.size()), 1);
+
+    // 数据里是米制值
+    const auto node = result.data->nodes.constFind(1);
+    QVERIFY(node != result.data->nodes.cend());
+    bool clamped = false;
+    const auto projected = core::CoordinateTransform::toWebMercator(
+        core::LonLat{ 114.0, 30.0 }, &clamped);
+    QVERIFY(qAbs(node->lon - projected.x) < 1e-6);
+    QVERIFY(qAbs(node->lat - projected.y) < 1e-6);
+
+    // 场景画回经纬度：范围落在源数据附近
+    QVERIFY(result.scene->bounds.valid);
+    QVERIFY(result.scene->bounds.maxLon < 180.0);
+    QVERIFY(result.scene->bounds.maxLat < 90.0);
+    QVERIFY(qAbs(result.scene->bounds.minLon - 114.0) < 1e-6);
+    QVERIFY(qAbs(result.scene->bounds.minLat - 30.0) < 1e-6);
+}
+
+
+
+// 新增投影坐标系（WGS84 / UTM 50N）走同一条链路：数据里是 E/N，场景回到
+// 经纬度。参考值来自 pyproj 3.7.2，容差 1 mm。
+void TstLayers::utmLayerKeepsMetersAndDisplaysInLonLat()
+{
+    osm::OsmData data;
+    for (qint64 i = 0; i < 4; ++i) {
+        osm::Node node;
+        node.id = i + 1;
+        node.lon = 114.0 + double(i) * 0.5;
+        node.lat = 30.0 + double(i) * 0.5;
+        data.nodes.insert(node.id, node);
+    }
+
+    qRegisterMetaType<app::ReprojectResult>("app::ReprojectResult");
+    ReprojectWorker worker;
+    worker.setSnapshot(std::make_shared<const osm::OsmData>(std::move(data)));
+    worker.setTargetCrs(QStringLiteral("EPSG:32650"));
+    QSignalSpy finishedSpy(&worker, &ReprojectWorker::finished);
+    QSignalSpy failSpy(&worker, &ReprojectWorker::failed);
+    worker.run();
+
+    QVERIFY2(failSpy.isEmpty(), qPrintable(failSpy.isEmpty()
+                                               ? QString()
+                                               : failSpy.first().at(0).toString()));
+    QCOMPARE(finishedSpy.count(), 1);
+    const auto result = finishedSpy.first().at(0).value<app::ReprojectResult>();
+    QCOMPARE(result.crsAuthId, QStringLiteral("EPSG:32650"));
+    QVERIFY(result.projected);
+    QVERIFY(result.scene && result.data);
+
+    const auto node = result.data->nodes.constFind(1);
+    QVERIFY(node != result.data->nodes.cend());
+    QVERIFY(qAbs(node->lon - 210590.346764) < 1e-3);
+    QVERIFY(qAbs(node->lat - 3322575.904385) < 1e-3);
+
+    QVERIFY(result.scene->bounds.valid);
+    QVERIFY(qAbs(result.scene->bounds.minLon - 114.0) < 1e-6);
+    QVERIFY(qAbs(result.scene->bounds.minLat - 30.0) < 1e-6);
 }
 
 QTEST_MAIN(TstLayers)

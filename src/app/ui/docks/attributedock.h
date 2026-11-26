@@ -6,6 +6,8 @@ class QLabel;
 class QTabWidget;
 class QPlainTextEdit;
 class QTableView;
+class QPushButton;
+class QToolButton;
 namespace app {
 class AttributeResultModel;
 class AttributeDock : public QDockWidget
@@ -17,10 +19,17 @@ public:
                    const QString &sourceFile, double elapsedMs = 0);
     void showType(osm::qa::AttributeType type);
     void showRunning(const QString &sourceFile);
+    void markStale();
+    void setWorkflowState(bool busy, bool canCheck);
 signals:
     void editFeatureRequested(int type, qint64 id);
+    void recheckRequested();
     void issueActivated(double lon, double lat, const QString &label);
 private:
+    void updateSelectionActions();
+    bool m_busy = false, m_canCheck = false;
+    QPushButton *m_edit = nullptr;
+    QToolButton *m_locate = nullptr, *m_recheck = nullptr;
     QLabel *m_summary;
     QTabWidget *m_tabs;
     QPlainTextEdit *m_detail;

@@ -18,6 +18,7 @@
 #include "algo/qa/topologycheck.h"
 #include "algo/cleaner/topologyclean.h"
 #include "mapscene.h"
+#include "reprojectworker.h"
 #include "filelayer.h"
 #include "editmodel.h"
 #include "vectorlayers.h"
@@ -38,6 +39,7 @@ class QThread;
 QT_END_NAMESPACE
 
 class ExportWorker;
+class LayerExportWorker;
 class AttributeWorker;
 class AllChecksWorker;
 class ParseWorker;
@@ -84,6 +86,18 @@ public:
     void moveVectorLayer(const QString &id, int offset);
     bool hasVectorLayer(const QString &id) const;
 
+    // ---- 图层样式（符号系统）----
+    // 文件图层与数据库图层共用同一套样式对象：右键「属性…」读它、改它。
+    // 返回的是当前生效值（没有设置过就是内置默认样式）。
+    app::LayerStyle layerStyle(const QString &id) const;
+    /** 应用新样式；样式未变化时返回 false（不触发重绘）。 */
+    bool setLayerStyle(const QString &id, const app::LayerStyle &style);
+    bool hasLayer(const QString &id) const;
+    /** 图层显示名：文件图层用文件名，数据库图层用 schema.table。 */
+    QString layerDisplayName(const QString &id) const;
+    /** 图层要素数（未解析返回 -1）。 */
+    qint64 layerFeatureCount(const QString &id) const;
+
     QString activeLayerId() const { return m_activeLayerId; }
     bool filesLoading() const { return m_batchLoading; }
     bool addFiles(const QStringList &paths);
@@ -111,6 +125,26 @@ public:
     void stopEditing();
     void submitEdit(const app::EditRequest &request);
 
+    // ---- 编辑剪贴板与撤销历史 ----
+    // 剪贴板与历史都只在内存里、以「当前编辑会话」为范围：复制的是坐标与标签，
+    // 粘贴一律新建要素与节点，不会改动被复制要素本身。
+    bool hasEditClipboard() const { return m_editClipboard.valid; }
+    const app::EditClipboard &editClipboard() const { return m_editClipboard; }
+    // 复制节点/路径到内部剪贴板；关系暂不支持（成员语义无法靠坐标重建）
+    bool copyFeature(int type, qint64 id);
+    // 剪切 = 复制 + 删除。删除的确认框由界面层负责（控制器不弹窗）
+    bool cutFeature(int type, qint64 id);
+    // 粘贴为新建要素：hasAnchor 为真时几何中心落在 (lon, lat)，否则按固定步长错开
+    bool pasteFeature(bool hasAnchor, double lon, double lat);
+    // 删除 type/id 指定的要素；节点会同步从引用路径中摘掉
+    void removeFeature(int type, qint64 id);
+    bool canUndo() const { return m_editing && !m_undoSteps.isEmpty(); }
+    bool canRedo() const { return m_editing && !m_redoSteps.isEmpty(); }
+    int undoDepth() const { return m_undoSteps.size(); }
+    int redoDepth() const { return m_redoSteps.size(); }
+    void undoEdit();
+    void redoEdit();
+
     QString statsText() const { return m_statsText; }
     QAbstractItemModel *tagModel() const;
     qint64 fileSizeBytes() const { return m_fileSizeBytes; }
@@ -137,8 +171,27 @@ public:
     Q_INVOKABLE void parse();
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void clearStatistics();
-    // 合并导出左侧勾选的完整文件到目标路径（格式由目标扩展名决定：.osmx / .json）
+    // 合并导出左侧勾选的完整文件到目标路径（.osmx / .json / .osmnav）
     Q_INVOKABLE void exportTo(const QUrl &saveUrl);
+    // 重投影图层（对应 QGIS 的 Reproject Layer）：把 layerId 这一层的全部数据
+    // 换算到目标坐标系（core::crsCatalog 的 authId），结果作为一张完整的只读
+    // 内存图层加入左侧列表；这一步不写盘。有工作区编辑/清洗结果时转的是那份
+    // 数据，源文件始终不动。
+    Q_INVOKABLE void reprojectLayer(const QString &layerId, const QString &crsAuthId);
+    // 把重投影图层（或其它带 data 的派生图层）导出到磁盘：.csv 点表 / .osmx / .json
+    Q_INVOKABLE void exportVectorLayer(const QString &layerId, const QUrl &saveUrl);
+    // 该图层是否有可导出/可显示的内存数据（对话框与菜单据此启用动作）
+    bool vectorLayerHasData(const QString &layerId) const;
+    /**
+     * 识别图层的源坐标基准面，返回 core::GeoDatum 的整数值；-1 表示「不是
+     * 经纬度坐标，不能按基准面转换」。reason 给出判定依据，直接显示在面板上。
+     *
+     * 判定口径：OSM 的 lat/lon 在规范上恒为 WGS84，因此默认结论是 WGS84；
+     * 唯一例外是图层范围明显不是经纬度（|经度| > 180 或 |纬度| > 90），
+     * 那多半是有人把 EPSG:3857 之类的米制值塞进了 .osm。数值上无法区分
+     * WGS84 / GCJ02 / BD09（三者只差几百米），所以不做「猜偏移」。
+     */
+    int detectLayerDatum(const QString &layerId, QString *reason = nullptr) const;
     // 关闭当前文件：清空数据、统计、标签分布与进度（忙碌时不做任何事）
     Q_INVOKABLE void clearFile();
 
@@ -185,6 +238,11 @@ signals:
     void qualityOptionsChanged();
     void editingChanged();
     void editApplied(int type, qint64 id);
+    // 撤销/重做完成：label 是那一步的动作描述，undone 区分方向
+    void editReverted(const QString &label, bool undone);
+    // 撤销/重做栈或剪贴板发生变化（菜单与快捷键据此刷新可用状态）
+    void editHistoryChanged();
+    void editClipboardChanged();
     void editedFeatureReady(const app::MapSelection &selection);
     void editFailed(const QString &message);
     void progressChanged();
@@ -205,6 +263,16 @@ signals:
     void exportFinished(const QString &path, double elapsedMs, qint64 nodes, qint64 ways,
                         qint64 relations, int workspaceLayers);
     void exportFailed(const QString &message);
+    // 重投影图层：进度、完成、失败或取消
+    void reprojectProgress(int percent);
+    void reprojectFinished(const QString &layerId, const QString &name, qint64 nodes,
+                           qint64 ways, double elapsedMs, qint64 peakMemoryBytes);
+    void reprojectFailed(const QString &message);
+    // 内存图层导出：进度、完成、失败或取消
+    void vectorLayerExportProgress(int percent);
+    void vectorLayerExportFinished(const QString &path, qint64 nodes, qint64 ways,
+                                   qint64 relations, double elapsedMs, qint64 peakMemoryBytes);
+    void vectorLayerExportFailed(const QString &message);
     // 拓扑检查完成（报告可由 topologyReport() 取得）/ 失败
     void allChecksFinished();
     void allChecksFailed(const QString &message);
@@ -225,6 +293,13 @@ private slots:
                           qint64 relations, int workspaceLayers);
     void onExportFailed(const QString &message);
     void onExportProgress(int percent);
+    void onReprojectProgress(int percent);
+    void onReprojectFinished(const app::ReprojectResult &result);
+    void onReprojectFailed(const QString &message);
+    void onVectorLayerExportProgress(int percent);
+    void onVectorLayerExportFinished(const QString &path, qint64 nodes, qint64 ways,
+                                     qint64 relations, double elapsedMs, qint64 peakMemoryBytes);
+    void onVectorLayerExportFailed(const QString &message);
     void onTopologyProgress(int percent);
     void onTopologyFinished(std::shared_ptr<osm::qa::TopologyReport> report, double elapsedMs,
                             qint64 peakMemoryBytes);
@@ -242,6 +317,8 @@ private slots:
 private:
     void finishThread();
     void finishExportThread();
+    void finishReprojectThread();
+    void finishLayerExportThread();
     void finishTopologyThread();
     void finishAttributesThread();
     void finishAllChecksThread();
@@ -262,8 +339,22 @@ private:
     // 否则界面会拿上一个文件的问题点去标新文件
     void resetTopology();
 
-    void startEditTask(bool prepare, const app::EditRequest &request = {});
+    // 编辑任务只有四种：准备完整数据、应用一次编辑、撤销、重做。
+    // 撤销/重做走同一个后台线程，因为三者都要重建地图几何。
+    enum class EditTask { Prepare, Apply, Undo, Redo };
+    struct EditStep {
+        std::shared_ptr<const app::EditPatch> patch;
+        QString label;
+    };
+    void startEditTask(EditTask task, const app::EditRequest &request = {});
     void finishEditThread();
+    void pushEditStep(const std::shared_ptr<const app::EditPatch> &patch, const QString &label);
+    void clearEditHistory();
+    static constexpr int kMaxEditHistory = 64;
+    QVector<EditStep> m_undoSteps;
+    QVector<EditStep> m_redoSteps;
+    app::EditClipboard m_editClipboard;
+    int m_pasteCount = 0;
     QThread *m_editThread = nullptr;
     std::shared_ptr<std::atomic_bool> m_editCancel;
     bool m_editing = false;
@@ -294,6 +385,11 @@ private:
     QThread *m_exportThread = nullptr;
     ExportWorker *m_exportWorker = nullptr;
     QStringList m_exportLayerIds;
+    QThread *m_reprojectThread = nullptr;
+    ReprojectWorker *m_reprojectWorker = nullptr;
+    QString m_reprojectLayerId;   ///< 触发重投影的源图层（派生图层 id 的前缀）
+    QThread *m_layerExportThread = nullptr;
+    LayerExportWorker *m_layerExportWorker = nullptr;
 
     std::shared_ptr<osm::qa::TopologyReport> m_topologyReport;
     osm::qa::QualityReport m_qualityReport;

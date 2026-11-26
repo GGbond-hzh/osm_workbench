@@ -13,11 +13,7 @@ int cell(double value, double minimum, double span)
 }
 QRect cells(const MapScene &scene, const QRectF &rect)
 {
-    const auto &b = scene.bounds;
-    return QRect(QPoint(cell(rect.left(), b.minLon, b.maxLon - b.minLon),
-                        cell(rect.top(), b.minLat, b.maxLat - b.minLat)),
-                 QPoint(cell(rect.right(), b.minLon, b.maxLon - b.minLon),
-                        cell(rect.bottom(), b.minLat, b.maxLat - b.minLat)));
+    return MapScene::cellsFor(scene.bounds, rect);
 }
 bool outside(const MapScene &scene, const QRectF &rect)
 {
@@ -113,6 +109,46 @@ QVector<int> MapScene::queryPoints(const QRectF &viewport) const
     return query(*this, viewport, pointCells, false);
 }
 
+QRect MapScene::cellsFor(const osm::Bounds &bounds, const QRectF &rect)
+{
+    return QRect(QPoint(cell(rect.left(), bounds.minLon, bounds.maxLon - bounds.minLon),
+                        cell(rect.top(), bounds.minLat, bounds.maxLat - bounds.minLat)),
+                 QPoint(cell(rect.right(), bounds.minLon, bounds.maxLon - bounds.minLon),
+                        cell(rect.bottom(), bounds.minLat, bounds.maxLat - bounds.minLat)));
+}
+
+QVector<int> MapScene::queryLabels(const QRectF &viewport) const
+{
+    if (labels.isEmpty() || outside(*this, viewport))
+        return {};
+    // 没有索引（客户端自行构造的轻量场景）时退化为全量，由放置阶段再做裁剪。
+    if (labelCells.isEmpty()) {
+        QVector<int> all;
+        all.reserve(labels.size());
+        for (int i = 0; i < labels.size(); ++i)
+            all.append(i);
+        return all;
+    }
+    const auto &b = bounds;
+    // 整幅可见：直接全给。展开网格再排序去重的代价比原绘制还高。
+    if (viewport.left() <= b.minLon && viewport.right() >= b.maxLon
+        && viewport.top() <= b.minLat && viewport.bottom() >= b.maxLat) {
+        QVector<int> all;
+        all.reserve(labels.size());
+        for (int i = 0; i < labels.size(); ++i)
+            all.append(i);
+        return all;
+    }
+    QVector<int> result = labelLarge;
+    const auto range = cellsFor(b, viewport);
+    for (int y = range.top(); y <= range.bottom(); ++y)
+        for (int x = range.left(); x <= range.right(); ++x)
+            result += labelCells[y * GridSize + x];
+    std::sort(result.begin(), result.end());
+    result.erase(std::unique(result.begin(), result.end()), result.end());
+    return result;
+}
+
 bool prepareMapScene(MapScene &scene, std::atomic_bool *cancel, std::function<void(double)> progress)
 {
     scene.featureCells.clear();
@@ -163,6 +199,8 @@ bool prepareMapScene(MapScene &scene, std::atomic_bool *cancel, std::function<vo
         const int y = cell(point.y(), b.minLat, b.maxLat - b.minLat);
         scene.pointCells[y * MapScene::GridSize + x].append(i);
     }
-    return true;
+    // 标注候选最后建：它按 features 下标引用几何，必须在特征重排（buildMapScene
+    // 里的分组排序）和网格索引都稳定之后。失败只可能是取消。
+    return buildLabels(scene, cancel);
 }
 } // namespace app

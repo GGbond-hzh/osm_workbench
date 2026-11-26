@@ -178,7 +178,12 @@ void TstAttributes::parsedCacheInvalidation()
     QTemporaryDir dir;
     const auto path = dir.filePath("cache.osmx");
     auto data = nodes();
-    const auto write = [&] { QFile file(path); file.open(QIODevice::WriteOnly); osm::io::OsmBinaryWriter writer; return writer.write(file, data); };
+    const auto write = [&] {
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly)) return false;
+        osm::io::OsmBinaryWriter writer;
+        return writer.write(file, data);
+    };
     QVERIFY(write());
     osm::io::discardParsedData();
     QString error; bool reused = true;

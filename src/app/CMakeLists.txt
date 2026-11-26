@@ -21,10 +21,18 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     mapoverview.cpp
     mapscene.h
 
+    # ---- 标注引擎（候选抽取 + 屏幕空间放置） ----
+    labelmodel.cpp
+    labelmodel.h
+    labelplacer.cpp
+    labelplacer.h
+
     # ---- 非界面部分 ----
     editing.cpp
     editmodel.cpp
     editmodel.h
+    layerstyle.cpp
+    layerstyle.h
     appcontroller.cpp
     databasetable.cpp
     databasetable.h
@@ -37,6 +45,10 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     appcontroller.h
     exportworker.cpp
     exportworker.h
+    reprojectworker.cpp
+    reprojectworker.h
+    layerexportworker.cpp
+    layerexportworker.h
     tagcountmodel.cpp
     tagcountmodel.h
     parseworker.cpp
@@ -82,6 +94,10 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/dialogs/sqlconsoledialog.h
     ui/dialogs/newtabledialog.cpp
     ui/dialogs/newtabledialog.h
+    ui/dialogs/layerpropertiesdialog.cpp
+    ui/dialogs/layerpropertiesdialog.h
+    ui/dialogs/reprojectdialog.cpp
+    ui/dialogs/reprojectdialog.h
 
     # ---- 自绘控件 ----
     ui/widgets/mapcanvaswidget.cpp
@@ -90,12 +106,17 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/widgets/statcardwidget.h
     ui/widgets/qualitycharts.cpp
     ui/widgets/qualitycharts.h
+    ui/widgets/taskprogresswidget.cpp
+    ui/widgets/taskprogresswidget.h
+    ui/widgets/collapsiblesection.h
     ui/widgets/tagbardelegate.cpp
     ui/widgets/tagbardelegate.h
 
     # ---- 停靠面板 ----
     ui/docks/overviewdock.cpp
     ui/docks/overviewdock.h
+    ui/docks/toolboxdock.cpp
+    ui/docks/toolboxdock.h
     ui/docks/tagdistributiondock.cpp
     ui/docks/tagdistributiondock.h
     ui/docks/propertiesdock.cpp
@@ -108,6 +129,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/docks/editordock.h
     ui/docks/featureinfodock.cpp
     ui/docks/featureinfodock.h
+    ui/docks/coordinatedock.cpp
+    ui/docks/coordinatedock.h
     ui/docks/layersdock.cpp
     ui/docks/layersdock.h
     ui/docks/browserdock.cpp

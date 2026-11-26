@@ -49,6 +49,7 @@ class FeatureInfoDock;
 class AttributeDock;
 class AllChecksDock;
 class BrowserDock;
+class CoordinateDock;
 class LayersDock;
 class MapCanvasWidget;
 class OverviewDock;
@@ -57,6 +58,8 @@ class QualityDashboardDock;
 class RoadmapDock;
 class TagDistributionDock;
 class TopologyDock;
+class ToolboxDock;
+class TaskProgressWidget;
 
 class MainWindow : public QMainWindow
 {
@@ -98,6 +101,16 @@ private slots:
     void onAutoCleanFailed(const QString &message);
     // 双击问题清单某一行：把画布定位到该问题点
     void onIssueActivated(double lon, double lat, const QString &label);
+    // 重投影图层：进度/完成/失败由控制器回报，转发给坐标面板并记日志
+    void onReprojectProgress(int percent);
+    void onReprojectFinished(const QString &layerId, const QString &name, qint64 nodes,
+                             qint64 ways, double elapsedMs, qint64 peakMemoryBytes);
+    void onReprojectFailed(const QString &message);
+    // 内存图层导出（CSV / OSMX / JSON）
+    void onVectorLayerExportProgress(int percent);
+    void onVectorLayerExportFinished(const QString &path, qint64 nodes, qint64 ways,
+                                     qint64 relations, double elapsedMs, qint64 peakMemoryBytes);
+    void onVectorLayerExportFailed(const QString &message);
 
     // ---- 功能分发 ----
     void triggerFeature(const QString &id);
@@ -113,6 +126,7 @@ private:
     void buildMenus();
     void buildToolBars();
     void buildDocks();
+    void arrangeComponentDocks();
     void buildStatusBar();
     void connectController();
     void refreshIcons();
@@ -128,6 +142,9 @@ private:
     bool actSaveProjectAs();
     void actRegisterProjectAssociation();
     bool saveProjectTo(const QString &projectPath);
+    // ---- 图层属性（符号系统）----
+    // 组装对话框需要的信息 → 显示属性对话框 → 用户确认后把样式交给控制器。
+    void openLayerProperties(const QString &id);
     // 工程有未保存改动时问「保存/不保存/取消」；返回 false 表示用户取消了当前操作
     bool maybeSaveProject();
     void markProjectDirty();
@@ -144,6 +161,7 @@ private:
         QString id;            ///< VectorLayer 的 id（DatabaseTable::layerId）
         QString name;          ///< schema.table，仅用于状态提示
         bool visible = true;
+        QJsonObject styleJson; ///< 工程里保存的样式（可能为空 = 默认样式）
     };
 
     /**
@@ -168,16 +186,28 @@ private:
     void actCloseFile();
     void actParse();
     void actCancel();
-    void actExport(const QString &format); // "osmx" | "json" | "auto"
+    void actExport(const QString &format); // "osmx" | "json" | "osmnav" | 空=对话框选择
+    // ---- 地图编辑（菜单 / 快捷键 / 画布右键菜单共用的处理器）----
+    void actCopyFeature();
+    void actCutFeature();
+    void actPasteFeature();
+    void actDeleteFeature();
+    // 删除前确认：文案按要素类型说明实际影响；返回 false 表示用户取消
+    bool confirmDeleteFeature(int type, qint64 id);
+    // 画布右键菜单：编辑动作 + 缩放动作，QAction 直接取自菜单栏那一批
+    void showMapContextMenu(const QPoint &globalPos);
     void actToggleTheme();
     void actZoomIn();
     void actZoomOut();
     void actZoomFit();
     void actShowRoadmap();
+    void actShowNavigationFormatInfo();
     void actShowManual();
     // 拓扑检查：which = "dangling" | "isolated" | "duplicate"。有缓存则直接切
     // 标签页，无缓存才起后台任务（三项一次算完并缓存，见 AppController::runTopology）
     void actTopology(const QString &which);
+    // 坐标工具：kind 0 = 基准面转换，1 = 投影转换（工具箱两个独立工具）
+    void actCoordinateTool(int kind = 0);
     void actAttributes(int type);
     void actAllChecks();
     // 一键自动清洗：确认策略后起后台任务（检查 → 清洗 → 复检），结果写进工作区
@@ -201,6 +231,13 @@ private:
     void refreshTopologyView();
     osm::Bounds m_workspaceBounds;
     void addEvent(const QString &message, EventKind kind);
+    // 「重投影图层…」：选输入图层与目标坐标系，结果作为内存图层加入左侧列表。
+    // preferredCrs 用于工具箱两个入口预选目标（GCJ02 / EPSG:3857）
+    void actReprojectLayer(int kind = 0, const QString &preferredCrs = QString());
+    // 直接对某图层执行重投影（图层属性对话框的「重投影为新图层」也走这里）
+    void startReprojection(const QString &layerId, const QString &crsAuthId);
+    // 图层列表右键「导出图层…」：选目标文件后交给控制器的后台任务
+    void actExportVectorLayer(const QString &layerId);
     void setStatusText(const QString &text, const QString &colorName);
     void addRecentFile(const QString &path);
     void rebuildRecentMenu();
@@ -230,18 +267,25 @@ private:
     EventLogDock *m_eventDock = nullptr;
     BrowserDock *m_browserDock = nullptr;
     LayersDock *m_layersDock = nullptr;
+    CoordinateDock *m_coordinateDock = nullptr;
     RoadmapDock *m_roadmapDock = nullptr;
     TopologyDock *m_topologyDock = nullptr;
+    ToolboxDock *m_toolboxDock = nullptr;
+    TaskProgressWidget *m_taskProgress = nullptr;
 
     // 状态栏
     QWidget *m_statusDot = nullptr; // StatusDot，具体类型定义在 .cpp 内
     QLabel *m_statusLabel = nullptr;
-    QProgressBar *m_progressBar = nullptr;
     QLabel *m_fileLabel = nullptr;
 
     QMenu *m_recentMenu = nullptr;
     QStringList m_recentFiles;
     static constexpr int kMaxRecentFiles = 8;
+    // 右键菜单打开期间的粘贴落点：菜单里的「粘贴」落在右键处，而不是菜单
+    // 弹出后鼠标所在的面板位置；菜单关闭即失效。
+    bool m_contextPasteAnchor = false;
+    double m_contextPasteLon = 0.0;
+    double m_contextPasteLat = 0.0;
 
     // ---- 工程文件状态 ----
     // m_projectPath 为空 = 还没把当前工作区存成工程（此时不提示「工程未保存」，

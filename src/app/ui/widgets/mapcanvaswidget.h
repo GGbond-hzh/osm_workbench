@@ -55,6 +55,7 @@ public:
         RoadClassSuggestion, // 道路等级建议（青）
         OnewayIssue,         // 单行标识待核实（黄）
     };
+    static constexpr int IssueKindCount = 7;
 
     // 一个待标注的问题点
     struct IssueMarker {
@@ -76,7 +77,13 @@ public:
     // ---- 问题点标注（拓扑检查结果）----
     // 超出 kMaxMarkers 的部分被丢弃：标注是给人看的视觉提示，几十万个点既画
     // 不动也看不清；调用方按 id 升序手工数出前若干个，截断因此是确定性的。
-    void setIssueMarkers(const QVector<IssueMarker> &markers);
+    //
+    // totals 是图例用的权威计数，按 IssueKind 下标给出（空表示不提供）。画布上
+    // 只画得下前若干个点，但图例必须说「一共有多少个」：否则面板写着确认断链
+    // 24618、图例却按实际画出的点写 387，两边对不上，用户会以为结果不可信。
+    // 有 totals 时图例按它显示，并注明画布实际画了多少。
+    void setIssueMarkers(const QVector<IssueMarker> &markers,
+                         const QVector<int> &totals = QVector<int>());
     void clearIssueMarkers();
     bool hasIssueMarkers() const { return !m_markers.isEmpty(); }
     int issueMarkerCount() const { return m_markers.size(); }
@@ -97,6 +104,12 @@ public:
     bool isLayerVisible(int layer) const;
 
     double zoom() const { return m_zoom; }
+    // 鼠标所在经纬度（已换算到地理坐标）。鼠标不在画布上或没有范围时返回
+    // false——右键「粘贴到此处」靠它决定落点。
+    bool cursorGeo(double *lon, double *lat) const;
+    // 最近一次右键菜单点击处的经纬度；菜单里「粘贴」用它当落点。菜单关闭后
+    // 该值失效，不会影响之后用 Ctrl+V 的粘贴位置。
+    bool rightClickGeo(double *lon, double *lat) const;
     const QVector<MapSelection> &selectionCandidates() const { return m_candidates; }
     MapSelection selectedElement() const { return m_selected; }
     void selectCandidate(int index);
@@ -120,6 +133,9 @@ signals:
     void mapFrameReady();
     void selectionChanged();
     void drawingFinished(int type, bool area, const QVector<QPointF> &coordinates);
+    // 右键菜单：画布只负责「在哪儿、点到了什么」，菜单内容与动作归主窗口，
+    // 这样菜单项与菜单栏共用同一批 QAction（快捷键与启用状态天然一致）。
+    void contextMenuRequested(const QPoint &globalPos);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -129,6 +145,7 @@ protected:
     void leaveEvent(QEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
+    void contextMenuEvent(QContextMenuEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;
 
@@ -186,12 +203,17 @@ private:
     // fitToBounds() 会把平移量归零。
     QPointF m_pan;
     QVector<IssueMarker> m_markers;
+    QVector<int> m_markerTotals;   // 图例用的权威计数，见 setIssueMarkers()
     bool m_focusValid = false;
     double m_focusLon = 0.0;
     double m_focusLat = 0.0;
     QString m_focusLabel;
     Tool m_tool = Tool::Select;
     bool m_editingEnabled = false;
+    bool m_suppressContextMenu = false;
+    bool m_rightClickValid = false;
+    double m_rightClickLon = 0.0;
+    double m_rightClickLat = 0.0;
     QVector<QPointF> m_draft;
     void finishDrawing();
     void paintDraft(QPainter &p);

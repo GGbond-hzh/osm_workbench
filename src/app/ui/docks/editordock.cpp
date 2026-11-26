@@ -66,9 +66,9 @@ EditorDock::EditorDock(AppController *ctrl, MapCanvasWidget *canvas, QWidget *pa
     memberButtons->addWidget(addMember);memberButtons->addWidget(removeMember);relationLayout->addLayout(memberButtons);
     connect(addMember,&QPushButton::clicked,this,[this] {
         const int row=m_members->rowCount();m_members->insertRow(row);
-        m_members->setItem(row,0,new QTableWidgetItem(QStringLiteral("way")));m_members->setItem(row,1,new QTableWidgetItem);m_members->setItem(row,2,new QTableWidgetItem);m_dirty=true;
+        m_members->setItem(row,0,new QTableWidgetItem(QStringLiteral("way")));m_members->setItem(row,1,new QTableWidgetItem);m_members->setItem(row,2,new QTableWidgetItem);m_dirty=true;updateValidationAction();
     });
-    connect(removeMember,&QPushButton::clicked,this,[this] {if(m_members->currentRow()>=0){m_members->removeRow(m_members->currentRow());m_dirty=true;}});
+    connect(removeMember,&QPushButton::clicked,this,[this] {if(m_members->currentRow()>=0){m_members->removeRow(m_members->currentRow());m_dirty=true;updateValidationAction();}});
     m_geometry->addWidget(relation);
     auto *draw = new QPushButton(tr("在地图上绘制当前新要素"),m_form); draw->setObjectName("DrawNewFeature"); form->addWidget(draw);
     connect(draw,&QPushButton::clicked,this,[this] {
@@ -77,7 +77,7 @@ EditorDock::EditorDock(AppController *ctrl, MapCanvasWidget *canvas, QWidget *pa
         m_hint->setText(tr("在地图点击放点；路线/区域按 Enter 或右键完成，Backspace 撤回一点，Esc 取消草稿。"));
     });
     connect(m_geometryMode,&QComboBox::currentIndexChanged,this,[this](int index) {
-        m_refs->setVisible(index==0); m_coordinates->setVisible(index==1); if (!m_loading) m_dirty=true;
+        m_refs->setVisible(index==0); m_coordinates->setVisible(index==1); if (!m_loading) { m_dirty=true; updateValidationAction(); }
     });
     form->addWidget(new QLabel(tr("标签属性（双击编辑；缺失标签可新增）"),m_form));
     m_tags = new QTableWidget(0,2,m_form); m_tags->setObjectName("EditFeatureTags");
@@ -87,7 +87,7 @@ EditorDock::EditorDock(AppController *ctrl, MapCanvasWidget *canvas, QWidget *pa
     tagButtons->addWidget(add);tagButtons->addWidget(remove);form->addLayout(tagButtons);
     connect(add,&QPushButton::clicked,this,[this] { const int row=m_tags->rowCount();m_tags->insertRow(row);
         m_tags->setItem(row,0,new QTableWidgetItem);m_tags->setItem(row,1,new QTableWidgetItem);m_tags->setCurrentCell(row,0);m_tags->editItem(m_tags->item(row,0));m_dirty=true; });
-    connect(remove,&QPushButton::clicked,this,[this] { if (m_tags->currentRow()>=0) {m_tags->removeRow(m_tags->currentRow());m_dirty=true;} });
+    connect(remove,&QPushButton::clicked,this,[this] { if (m_tags->currentRow()>=0) {m_tags->removeRow(m_tags->currentRow());m_dirty=true;updateValidationAction();} });
     form->addStretch();scroll->setWidget(m_form);layout->addWidget(scroll,1);
     m_apply = new QPushButton(tr("应用到工作区"),body); m_apply->setObjectName("ApplyFeatureEdit"); layout->addWidget(m_apply);
     connect(m_apply,&QPushButton::clicked,this,&EditorDock::apply);
@@ -96,10 +96,18 @@ EditorDock::EditorDock(AppController *ctrl, MapCanvasWidget *canvas, QWidget *pa
     m_delete->setToolTip(tr("删除已读取的节点，并从引用路线中移除它；不允许产生无效路径或悬空的关系成员。"));
     layout->addWidget(m_delete);
     connect(m_delete,&QPushButton::clicked,this,&EditorDock::deleteCurrentNode);
+    m_validationHint = new QLabel(body);
+    m_validationHint->setObjectName(QStringLiteral("EditValidationHint"));
+    m_validationHint->setWordWrap(true); layout->addWidget(m_validationHint);
+    m_recheck = new QPushButton(tr("复检当前图层"), body);
+    m_recheck->setObjectName(QStringLiteral("RecheckEditedLayer")); layout->addWidget(m_recheck);
+    connect(m_recheck, &QPushButton::clicked, this, [this] {
+        if (!m_dirty && !m_ctrl->busy()) emit recheckRequested();
+    });
     auto *footer = new QLabel(tr("修改保留在内存；导出左侧勾选文件时包含编辑内容。源文件不会被覆盖。"),body);
     footer->setWordWrap(true);layout->addWidget(footer);setWidget(body);
-    const auto changed=[this] {if (!m_loading) m_dirty=true;};
-    const auto coordinateChanged=[this] {if(!m_loading){m_dirty=true;m_coordinateDirty=true;}};
+    const auto changed=[this] {if (!m_loading) { m_dirty=true; updateValidationAction(); }};
+    const auto coordinateChanged=[this] {if(!m_loading){m_dirty=true;m_coordinateDirty=true;updateValidationAction();}};
     connect(m_lon,&QDoubleSpinBox::valueChanged,this,coordinateChanged); connect(m_lat,&QDoubleSpinBox::valueChanged,this,coordinateChanged);
     connect(m_members,&QTableWidget::cellChanged,this,changed);connect(m_refs,&QPlainTextEdit::textChanged,this,changed);connect(m_coordinates,&QPlainTextEdit::textChanged,this,changed);
     connect(m_tags,&QTableWidget::cellChanged,this,changed);
@@ -109,14 +117,35 @@ EditorDock::EditorDock(AppController *ctrl, MapCanvasWidget *canvas, QWidget *pa
         if (m_ctrl->editing() && m_pendingType>=0) {int type=m_pendingType;auto id=m_pendingId;m_pendingType=-1;load(type,id);}
     });
     connect(ctrl,&AppController::activeLayerChanged,this,[this] {if(m_formLayer!=m_ctrl->activeLayerId()){m_pendingType=-1;m_hasFeature=false;m_dirty=false;}refreshState();});
+    connect(ctrl, &AppController::allChecksFinished, this, &EditorDock::updateValidationAction);
+    connect(ctrl, &AppController::editApplied, this, &EditorDock::updateValidationAction);
+    connect(ctrl, &AppController::editReverted, this, &EditorDock::updateValidationAction);
     connect(ctrl,&AppController::editApplied,this,[this](int type,qint64 id) {
         m_dirty=false;
         const auto data=m_ctrl->editableData();
-        if (type==0 && data && !data->nodes.contains(id)) {
+        const bool exists = data && (type==0?data->nodes.contains(id):type==1?data->ways.contains(id):data->relations.contains(id));
+        if (!exists) {
             m_hasFeature=false;m_id=0;m_lookup->clear();setTags({});
             m_canvas->clearSelection();refreshState();
-            m_hint->setText(tr("节点 %1 已从工作区删除；引用路线已更新。请导出左侧勾选文件保存修改。").arg(id));
-        } else load(type,id);
+            m_hint->setText(tr("要素 %1 已从工作区删除；引用它的路径已更新。请导出左侧勾选文件保存修改。").arg(id));
+            emit featureLoaded();
+            show();raise();return;
+        }
+        load(type,id);
+        show();raise();
+    });
+    connect(ctrl,&AppController::editReverted,this,[this](const QString &label,bool undone) {
+        // 撤销/重做换掉的是整份数据，表单里缓存的旧值已经不可信：能重新读到就
+        // 重新加载，读不到（这一步把它删了）就清空表单，让用户重新选。
+        m_dirty=false;
+        const auto data=m_ctrl->editableData();
+        const bool exists = m_hasFeature && m_id && data &&
+            (m_kind==0?data->nodes.contains(m_id):m_kind==1?data->ways.contains(m_id):data->relations.contains(m_id));
+        if (exists) load(m_kind,m_id);
+        else if (m_hasFeature && m_id) {m_hasFeature=false;m_id=0;m_lookup->clear();setTags({});m_canvas->clearSelection();emit featureLoaded();}
+        refreshState();
+        m_hint->setText(undone?tr("已撤销：%1。表单已按当前工作区数据刷新。").arg(label)
+                               :tr("已重做：%1。表单已按当前工作区数据刷新。").arg(label));
         show();raise();
     });
     connect(canvas,&MapCanvasWidget::selectionChanged,this,[this] {
@@ -128,6 +157,14 @@ EditorDock::EditorDock(AppController *ctrl, MapCanvasWidget *canvas, QWidget *pa
     });
     m_geometryMode->setCurrentIndex(0);m_coordinates->hide();refreshState();
 }
+bool EditorDock::currentFeature(int *type, qint64 *id) const
+{
+    if (!m_ctrl->editing() || !m_hasFeature || m_id <= 0) return false;
+    if (m_formLayer != m_ctrl->activeLayerId()) return false;
+    if (type) *type = m_kind;
+    if (id) *id = m_id;
+    return true;
+}
 bool EditorDock::canLeave()
 {
     if (!m_dirty) return true;
@@ -135,18 +172,30 @@ bool EditorDock::canLeave()
     auto *discard=box.addButton(tr("放弃表单内容"),QMessageBox::DestructiveRole);
     box.addButton(tr("返回编辑"),QMessageBox::RejectRole);box.exec();
     if (box.clickedButton()!=discard) return false;
-    m_dirty=false;return true;
+    m_dirty=false;updateValidationAction();return true;
 }
-void EditorDock::finishSession() {m_hasFeature=false;m_dirty=false;refreshState();}
+void EditorDock::finishSession() {m_hasFeature=false;m_dirty=false;refreshState();emit featureLoaded();}
 void EditorDock::refreshState()
 {
+    updateValidationAction();
     const bool enabled=m_ctrl->editing()&&!m_ctrl->busy();m_form->setEnabled(enabled);m_apply->setEnabled(enabled&&m_hasFeature);
     m_delete->setEnabled(enabled&&m_hasFeature&&m_kind==0&&m_id!=0);
     findChild<QPushButton*>(QStringLiteral("DrawNewFeature"))->setEnabled(enabled&&m_hasFeature&&!m_id);
-    if (!m_ctrl->editing()) m_hint->setText(tr("点击工具栏“开始编辑”，编辑左侧当前选中的文件图层。"));
+    if (!m_ctrl->editing()) m_hint->setText(tr("在“编辑”菜单选择“开始编辑”，编辑左侧当前选中的文件图层。"));
     else if (m_ctrl->busy()) m_hint->setText(tr("正在准备或应用编辑，可使用“取消任务”。"));
-    else m_hint->setText(tr("编辑文件：%1\n箭头选择要素，或输入 ID 读取；新增要素可输入数据或在地图绘制。%2")
+    else m_hint->setText(tr("编辑文件：%1\n箭头选择要素，或输入 ID 读取；新增要素可输入数据或在地图绘制。\n"
+                            "快捷键：Ctrl+Z 撤销、Ctrl+Y 重做、Ctrl+C / Ctrl+V 复制粘贴、Delete 删除；"
+                            "在地图上右键也能调出这些操作。%2")
         .arg(m_ctrl->sourceFileName(),m_ctrl->hasUnsavedEdits(m_ctrl->activeLayerId())?tr("已有修改尚未导出。"):QString()));
+}
+void EditorDock::updateValidationAction()
+{
+    if (!m_recheck) return;
+    m_recheck->setEnabled(m_ctrl->hasStats() && !m_ctrl->busy() && !m_dirty);
+    m_validationHint->setText(m_dirty ? tr("表单尚未应用，请先应用修改，再复检。")
+        : m_ctrl->issueSnapshot().complete() ? tr("当前工作区检查已完成，可在结果区查看问题。")
+        : m_ctrl->hasStats() ? tr("当前检查结果尚未生成或已失效，可复检当前工作区。")
+        : tr("加载数据后可检查；修改应用后请复检。"));
 }
 void EditorDock::setTags(const QVector<osm::Tag> &tags)
 {
@@ -185,7 +234,7 @@ void EditorDock::load(int type,qint64 id)
         setTags(relation.tags);
     }
     m_geometryMode->setCurrentIndex(0);m_geometryMode->setEnabled(false);m_refs->setVisible(true);m_coordinates->hide();
-    m_loading=false;m_dirty=false;refreshState();
+    m_loading=false;m_dirty=false;refreshState();emit featureLoaded();
 }
 void EditorDock::newFeature(int type,bool area,const QVector<QPointF> &coordinates)
 {
@@ -196,7 +245,7 @@ void EditorDock::newFeature(int type,bool area,const QVector<QPointF> &coordinat
     m_geometryMode->setEnabled(true);m_geometryMode->setCurrentIndex(1);m_refs->hide();m_coordinates->show();
     if(type==0) {m_lon->setValue(coordinates.isEmpty()?0:coordinates.first().x());m_lat->setValue(coordinates.isEmpty()?0:coordinates.first().y());}
     else {QStringList rows;for(const auto &c:coordinates)rows.append(QStringLiteral("%1,%2").arg(c.x(),0,'f',7).arg(c.y(),0,'f',7));m_coordinates->setPlainText(rows.join('\n'));}
-    m_loading=false;m_dirty=!coordinates.isEmpty();refreshState();show();raise();
+    m_loading=false;m_dirty=!coordinates.isEmpty();refreshState();emit featureLoaded();show();raise();
 }
 void EditorDock::setDraftGeometry(int type,bool area,const QVector<QPointF> &coordinates)
 {
@@ -207,7 +256,7 @@ void EditorDock::setDraftGeometry(int type,bool area,const QVector<QPointF> &coo
     else {m_geometryMode->setCurrentIndex(1);QStringList rows;
         for(const auto &c:coordinates) rows.append(QStringLiteral("%1,%2").arg(c.x(),0,'f',7).arg(c.y(),0,'f',7));
         m_coordinates->setPlainText(rows.join('\n'));}
-    m_loading=false;m_dirty=true;show();raise();
+    m_loading=false;m_dirty=true;updateValidationAction();show();raise();
     m_hint->setText(tr("地图草稿已填入表单；可补充标签，点击“应用到工作区”确认。"));
 }
 void EditorDock::apply()
@@ -272,7 +321,7 @@ void EditorDock::deleteCurrentNode()
     auto *confirm=box.addButton(tr("删除节点"),QMessageBox::DestructiveRole);
     auto *cancel=box.addButton(tr("取消"),QMessageBox::RejectRole);box.setDefaultButton(cancel);box.exec();
     if (box.clickedButton()!=confirm) return;
-    EditRequest request;request.id=m_id;request.deleteNode=true;
+    EditRequest request;request.type=0;request.id=m_id;request.remove=true;
     m_ctrl->submitEdit(request);
 }
 }

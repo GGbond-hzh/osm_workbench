@@ -12,6 +12,8 @@
 #include "exportworker.h"
 
 #include "io/format/osmbinaryreader.h"
+#include "io/format/navdata.h"
+#include "io/format/navreader.h"
 #include "data/osm/osmdata.h"
 
 #include <QJsonDocument>
@@ -82,6 +84,7 @@ private slots:
     void atomicFailureAndCancel();
     void exportOsmToOsmx();
     void exportOsmToJson();
+    void exportOsmToOsmnav();
     void exportOsmxToOsmx();
     void exportOsmxToJson();
     void missingSourceFails();
@@ -143,6 +146,28 @@ void TstExportWorker::exportOsmToJson()
     QCOMPARE(root.value(QL1S("nodes")).toArray().size(), 4);
     QCOMPARE(root.value(QL1S("ways")).toArray().size(), 1);
     QCOMPARE(root.value(QL1S("relations")).toArray().size(), 1);
+}
+
+void TstExportWorker::exportOsmToOsmnav()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString outPath = dir.filePath(QStringLiteral("out.osmnav"));
+    const ExportResult r = runExport(QStringLiteral(SAMPLE_OSM_PATH), outPath);
+    QVERIFY2(r.ok, qPrintable(r.message));
+
+    QFile file(outPath);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    osm::nav::NavDataset dataset;
+    osm::nav::NavIndex index;
+    QString error;
+    QVERIFY2(osm::nav::NavReader().read(file, dataset, &index, &error), qPrintable(error));
+    QCOMPARE(dataset.roads.size(), 1);
+    QCOMPARE(dataset.pois.size(), 1);
+    QCOMPARE(dataset.roads.first().sourceWayId, qint64(2001));
+    QCOMPARE(dataset.pois.first().sourceNodeId, qint64(1004));
+    QVERIFY(index.findRoad(2001));
+    QVERIFY(index.findPoi(1004));
 }
 
 void TstExportWorker::exportOsmxToOsmx()
@@ -314,7 +339,11 @@ void TstExportWorker::atomicFailureAndCancel()
     QTemporaryDir dir;
     const auto output = dir.filePath("existing.json");
     { QFile file(output); QVERIFY(file.open(QIODevice::WriteOnly)); file.write("original"); }
-    const auto checkOriginal = [&] { QFile file(output); file.open(QIODevice::ReadOnly); return file.readAll(); };
+    const auto checkOriginal = [&] {
+        QFile file(output);
+        if (!file.open(QIODevice::ReadOnly)) return QByteArray();
+        return file.readAll();
+    };
     ExportWorker worker;
     QSignalSpy failed(&worker, &ExportWorker::exportFailed);
     worker.setSourceFiles({QStringLiteral(SAMPLE_OSM_PATH), dir.filePath("missing.osm")});
