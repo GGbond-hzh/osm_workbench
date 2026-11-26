@@ -49,6 +49,7 @@ class FeatureInfoDock;
 class AttributeDock;
 class AllChecksDock;
 class BrowserDock;
+class CoordinateDock;
 class LayersDock;
 class MapCanvasWidget;
 class OverviewDock;
@@ -100,6 +101,16 @@ private slots:
     void onAutoCleanFailed(const QString &message);
     // 双击问题清单某一行：把画布定位到该问题点
     void onIssueActivated(double lon, double lat, const QString &label);
+    // 重投影图层：进度/完成/失败由控制器回报，转发给坐标面板并记日志
+    void onReprojectProgress(int percent);
+    void onReprojectFinished(const QString &layerId, const QString &name, qint64 nodes,
+                             qint64 ways, double elapsedMs, qint64 peakMemoryBytes);
+    void onReprojectFailed(const QString &message);
+    // 内存图层导出（CSV / OSMX / JSON）
+    void onVectorLayerExportProgress(int percent);
+    void onVectorLayerExportFinished(const QString &path, qint64 nodes, qint64 ways,
+                                     qint64 relations, double elapsedMs, qint64 peakMemoryBytes);
+    void onVectorLayerExportFailed(const QString &message);
 
     // ---- 功能分发 ----
     void triggerFeature(const QString &id);
@@ -194,6 +205,8 @@ private:
     // 拓扑检查：which = "dangling" | "isolated" | "duplicate"。有缓存则直接切
     // 标签页，无缓存才起后台任务（三项一次算完并缓存，见 AppController::runTopology）
     void actTopology(const QString &which);
+    // 坐标转换面板：tab 0 = 基准面转换，1 = 投影转换
+    void actCoordinateTool();
     void actAttributes(int type);
     void actAllChecks();
     // 一键自动清洗：确认策略后起后台任务（检查 → 清洗 → 复检），结果写进工作区
@@ -217,6 +230,10 @@ private:
     void refreshTopologyView();
     osm::Bounds m_workspaceBounds;
     void addEvent(const QString &message, EventKind kind);
+    // 「重投影图层…」：选输入图层与目标坐标系，结果作为内存图层加入左侧列表
+    void actReprojectLayer();
+    // 图层列表右键「导出图层…」：选目标文件后交给控制器的后台任务
+    void actExportVectorLayer(const QString &layerId);
     void setStatusText(const QString &text, const QString &colorName);
     void addRecentFile(const QString &path);
     void rebuildRecentMenu();
@@ -246,6 +263,7 @@ private:
     EventLogDock *m_eventDock = nullptr;
     BrowserDock *m_browserDock = nullptr;
     LayersDock *m_layersDock = nullptr;
+    CoordinateDock *m_coordinateDock = nullptr;
     RoadmapDock *m_roadmapDock = nullptr;
     TopologyDock *m_topologyDock = nullptr;
     ToolboxDock *m_toolboxDock = nullptr;

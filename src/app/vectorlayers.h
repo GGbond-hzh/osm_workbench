@@ -117,6 +117,16 @@ struct VectorLayer
     DatabaseTable sourceTable;
     /** 图层的符号系统；空表示内置默认样式（数据库图层默认按几何类型取默认观感）。 */
     LayerStylePtr style;
+    /**
+     * 由重投影生成的内存图层（对应 QGIS 的 Reproject Layer 结果）：
+     * 目标坐标系下的完整数据 + 完整场景。只读，不参与编辑、拓扑与属性分析，
+     * 也不写进工程文件（重开工程时应按需重新重投影）。
+     */
+    bool derived = false;
+    /** 派生自哪个文件图层：源图层移除时一并移除。 */
+    QString sourceLayerId;
+    /** 目标坐标数据（导出用）；数据库图层为空。 */
+    std::shared_ptr<const osm::OsmData> data;
 };
 
 /** 读取整张表并构造场景；不做任何界面交互（失败原因写在 result.error）。 */

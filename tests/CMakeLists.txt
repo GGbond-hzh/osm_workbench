@@ -16,7 +16,7 @@
 # 这两个文件的测试目标都得带上同一份实现，否则链接期才会报缺符号。
 set(OSM_APP_LAYERSTYLE ${CMAKE_SOURCE_DIR}/src/app/layerstyle.cpp)
 
-foreach(test_name tst_qualityscore tst_pbfparser tst_model tst_xmlparser tst_io tst_navformat tst_stats tst_topology tst_cleaner tst_attributeclean tst_featureid tst_fields tst_feature tst_crs tst_datasourceuri tst_memoryprovider tst_providerregistry tst_postgresprovider tst_projectfile)
+foreach(test_name tst_qualityscore tst_pbfparser tst_model tst_xmlparser tst_io tst_navformat tst_stats tst_topology tst_cleaner tst_attributeclean tst_featureid tst_fields tst_feature tst_crs tst_coordinate_transform tst_datasourceuri tst_memoryprovider tst_providerregistry tst_postgresprovider tst_projectfile)
     qt_add_executable(${test_name} ${test_name}.cpp)
     target_link_libraries(${test_name} PRIVATE osm_core Qt6::Test)
     add_test(NAME ${test_name} COMMAND ${test_name})
@@ -43,6 +43,25 @@ add_test(NAME cli_topology_smoke
 set_tests_properties(cli_topology_smoke PROPERTIES
     PASS_REGULAR_EXPRESSION
         "悬挂边 2、孤立节点 1、重复节点组 1;其中确认断链 1、待确认 1;涉及 2 个节点;扫描要素: 节点 15、路径 4、关系 1")
+
+# 坐标转换冒烟：天安门 WGS84 → GCJ02 的参考值由独立实现算出，
+# 同时校验偏移量量级（约 554.7 m）；投影冒烟校验 EPSG:3857 的已知值
+add_test(NAME cli_coord_smoke
+         COMMAND osm_cli --coord wgs84:gcj02 --point 116.3912757,39.9062170)
+set_tests_properties(cli_coord_smoke PROPERTIES
+    PASS_REGULAR_EXPRESSION "116.39751671,39.90761821;554.66")
+add_test(NAME cli_projection_smoke
+         COMMAND osm_cli --project to3857 --point 116.3912757,39.9062170)
+set_tests_properties(cli_projection_smoke PROPERTIES
+    PASS_REGULAR_EXPRESSION "12956617.5437,4852323.3338")
+
+# 图层批量冒烟：--input 走的是解析器 + 全节点遍历，与点表模式是两条代码路径。
+# 样例文件 4 个节点全在北京，偏移量应落在 554.9–555.0 m
+add_test(NAME cli_coord_layer_smoke
+         COMMAND osm_cli --input ${CMAKE_SOURCE_DIR}/data/sample/sample.osm
+                 --coord wgs84:gcj02 --csv ${CMAKE_BINARY_DIR}/coord_layer_smoke.csv)
+set_tests_properties(cli_coord_layer_smoke PROPERTIES
+    PASS_REGULAR_EXPRESSION "节点 4 个，偏移 554.9–555.0 m")
 
 # 自动清洗冒烟：样例数据的三类问题各一处（确认断链 1、孤立节点 1、重复组 1），
 # 清洗后应当全部消失，只留下「待确认」的合法尽头路——这些数字是照着几何关系
@@ -134,6 +153,8 @@ qt_add_executable(tst_layers
     ${CMAKE_SOURCE_DIR}/src/app/ui/docks/allchecksdock.cpp
     ${CMAKE_SOURCE_DIR}/src/app/parseworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/exportworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/reprojectworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/layerexportworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/topologyworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/cleanworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/tagcountmodel.cpp

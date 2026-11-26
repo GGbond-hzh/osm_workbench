@@ -49,24 +49,27 @@ MapFeature::Style style(const QVector<osm::Tag> &tags)
     return MapFeature::Generic;
 }
 
-bool coordinate(const osm::OsmData &data, qint64 id, QPointF &point)
+bool coordinate(const osm::OsmData &data, qint64 id, QPointF &point,
+                const MapPointMapper &mapPoint)
 {
     const auto it = data.nodes.constFind(id);
-    if (it == data.nodes.cend() || !std::isfinite(it->lon) || !std::isfinite(it->lat)
-        || std::abs(it->lat) > 90 || std::abs(it->lon) > 180)
+    if (it == data.nodes.cend() || !std::isfinite(it->lon) || !std::isfinite(it->lat))
         return false;
-    point = QPointF(it->lon, it->lat);
+    // 有映射时数据里可能是 EPSG:3857 的米制值，不能再按经纬度范围筛
+    if (!mapPoint && (std::abs(it->lat) > 90 || std::abs(it->lon) > 180))
+        return false;
+    point = mapPoint ? mapPoint(it->lon, it->lat) : QPointF(it->lon, it->lat);
     return true;
 }
 
 bool appendLine(QPainterPath &path, const QVector<qint64> &ids,
-                const osm::OsmData &data, bool ring)
+                const osm::OsmData &data, bool ring, const MapPointMapper &mapPoint)
 {
     if (ring && (ids.size() < 4 || ids.first() != ids.last())) return false;
     QPolygonF part; part.reserve(ids.size());
     for (qint64 id : ids) {
         QPointF point;
-        if (!coordinate(data, id, point)) {
+        if (!coordinate(data, id, point, mapPoint)) {
             if (ring) return false;
             if (!part.isEmpty()) { path.addPolygon(part); part.clear(); }
             continue;
@@ -80,7 +83,7 @@ bool appendLine(QPainterPath &path, const QVector<qint64> &ids,
 
 // Assemble split/reversed member ways into rings, independently for outer/inner.
 QPainterPath rings(const QVector<const osm::Way *> &ways, const osm::OsmData &data,
-                   std::atomic_bool *cancel)
+                   std::atomic_bool *cancel, const MapPointMapper &mapPoint)
 {
     QMultiHash<qint64, int> endpoints;
     for (int i = 0; i < ways.size(); ++i) {
@@ -117,14 +120,15 @@ QPainterPath rings(const QVector<const osm::Way *> &ways, const osm::OsmData &da
                     ids.append(part[j]);
             }
         }
-        appendLine(result, ids, data, true);
+        appendLine(result, ids, data, true, mapPoint);
     }
     return result;
 }
 } // namespace
 
 std::shared_ptr<const MapScene> buildMapScene(const osm::OsmData &data, std::atomic_bool *cancel,
-                                             std::function<void(double)> progress, int maxWorkers)
+                                             std::function<void(double)> progress, int maxWorkers,
+                                             const MapPointMapper &mapPoint)
 {
     auto scene = std::make_shared<MapScene>();
     auto cancelled = [&] { return cancel && cancel->load(std::memory_order_relaxed); };
@@ -141,19 +145,20 @@ std::shared_ptr<const MapScene> buildMapScene(const osm::OsmData &data, std::ato
             return {};
         countTags(node.tags);
         if (progress && ((++completed & 65535) == 0)) progress(.2 * double(completed) / std::max<qsizetype>(1, data.nodes.size()));
-        if (!std::isfinite(node.lon) || !std::isfinite(node.lat) || std::abs(node.lat) > 90 || std::abs(node.lon) > 180) continue;
-        const QPointF point(node.lon, node.lat);
+        if (!std::isfinite(node.lon) || !std::isfinite(node.lat)) continue;
+        if (!mapPoint && (std::abs(node.lat) > 90 || std::abs(node.lon) > 180)) continue;
+        const QPointF point = mapPoint ? mapPoint(node.lon, node.lat) : QPointF(node.lon, node.lat);
         if (!node.tags.isEmpty()) scene->pointTags.insert(int(scene->points.size()), node.tags);
         scene->pointIds.append(node.id);
         scene->points.append(point);
         auto &b = scene->bounds;
         if (!b.valid)
-            b = {true, node.lat, node.lon, node.lat, node.lon};
+            b = {true, point.y(), point.x(), point.y(), point.x()};
         else {
-            b.minLat = std::min(b.minLat, node.lat);
-            b.maxLat = std::max(b.maxLat, node.lat);
-            b.minLon = std::min(b.minLon, node.lon);
-            b.maxLon = std::max(b.maxLon, node.lon);
+            b.minLat = std::min(b.minLat, point.y());
+            b.maxLat = std::max(b.maxLat, point.y());
+            b.minLon = std::min(b.minLon, point.x());
+            b.maxLon = std::max(b.maxLon, point.x());
         }
     }
     if (progress) progress(.2);
@@ -182,10 +187,10 @@ std::shared_ptr<const MapScene> buildMapScene(const osm::OsmData &data, std::ato
         feature.id = relation.id;
         feature.tags = relation.tags;
         feature.referenceCount = relation.members.size();
-        feature.path = rings(outer, data, cancel);
+        feature.path = rings(outer, data, cancel, mapPoint);
         if (feature.path.isEmpty())
             continue;
-        feature.path.addPath(rings(inner, data, cancel));
+        feature.path.addPath(rings(inner, data, cancel, mapPoint));
         feature.path.setFillRule(Qt::OddEvenFill);
         feature.bounds = feature.path.boundingRect();
         feature.style = style(relation.tags);
@@ -209,7 +214,7 @@ std::shared_ptr<const MapScene> buildMapScene(const osm::OsmData &data, std::ato
             && (feature.style == MapFeature::Land || feature.style == MapFeature::Water
                 || feature.style == MapFeature::Building || tag(way.tags, "area") == QLatin1String("yes"));
         if (feature.area && areaMembers.contains(way.id)) return {};
-        if (!appendLine(feature.path, way.nodeIds, data, feature.area)) return {};
+        if (!appendLine(feature.path, way.nodeIds, data, feature.area, mapPoint)) return {};
         feature.bounds = feature.path.boundingRect();
         return feature;
     };

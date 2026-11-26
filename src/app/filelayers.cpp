@@ -305,6 +305,13 @@ bool AppController::removeFileLayer(const QString &id, bool discardChanges)
     if (active) stopEditing();
     osm::io::discardParsedData(m_fileLayers[index].path);
     m_fileLayers.removeAt(index);
+    // 该图层重投影出的内存图层一并移除：源没了，留着它只会误导
+    const QString prefix = QStringLiteral("reprojected:%1:").arg(id);
+    for (int i = m_vectorLayers.size(); i-- > 0;)
+        if (m_vectorLayers.at(i).derived
+            && (m_vectorLayers.at(i).sourceLayerId == id
+                || m_vectorLayers.at(i).id.startsWith(prefix)))
+            m_vectorLayers.removeAt(i);
     if (active) {
         m_activeLayerId = m_fileLayers.isEmpty() ? QString() : m_fileLayers.last().id;
         restoreActiveLayer();

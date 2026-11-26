@@ -45,6 +45,10 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     appcontroller.h
     exportworker.cpp
     exportworker.h
+    reprojectworker.cpp
+    reprojectworker.h
+    layerexportworker.cpp
+    layerexportworker.h
     tagcountmodel.cpp
     tagcountmodel.h
     parseworker.cpp
@@ -92,6 +96,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/dialogs/newtabledialog.h
     ui/dialogs/layerpropertiesdialog.cpp
     ui/dialogs/layerpropertiesdialog.h
+    ui/dialogs/reprojectdialog.cpp
+    ui/dialogs/reprojectdialog.h
 
     # ---- 自绘控件 ----
     ui/widgets/mapcanvaswidget.cpp
@@ -123,6 +129,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/docks/editordock.h
     ui/docks/featureinfodock.cpp
     ui/docks/featureinfodock.h
+    ui/docks/coordinatedock.cpp
+    ui/docks/coordinatedock.h
     ui/docks/layersdock.cpp
     ui/docks/layersdock.h
     ui/docks/browserdock.cpp
