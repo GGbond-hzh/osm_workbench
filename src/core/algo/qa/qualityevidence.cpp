@@ -28,6 +28,8 @@ void require(bool condition, const QString &message) {
 struct Reader {
     std::atomic_bool *cancel;
     QCryptographicHash signature{QCryptographicHash::Sha256};
+    QString lastRoadPath, lastRoadDigest;
+    QJsonObject lastRoadJson;
     void tick() const { require(!cancel || !cancel->load(), QStringLiteral("参考评价已取消")); }
     QString hashFile(const QString &path, QByteArray *contents = nullptr, qint64 limit = 0) {
         tick(); QFile file(path);
@@ -50,6 +52,17 @@ struct Reader {
         require(error.error == QJsonParseError::NoError && document.isObject(),
             QStringLiteral("证据 JSON 格式无效：%1（%2）").arg(path, error.errorString()));
         return document.object();
+    }
+    QJsonObject roadJson(const QString &path, QString &digest) {
+        if (path != lastRoadPath) {
+            lastRoadJson = json(path, 32 * 1024 * 1024, &lastRoadDigest);
+            lastRoadPath = path;
+        } else {
+            tick();
+            signature.addData(QByteArray::fromHex(lastRoadDigest.toLatin1()));
+        }
+        digest = lastRoadDigest;
+        return lastRoadJson;
     }
 };
 QString pathOf(const QString &manifest, const QJsonObject &object, const char *key) {
@@ -77,6 +90,7 @@ double dot(const QPointF &a, const QPointF &b) { return a.x() * b.x() + a.y() * 
 double norm(const QPointF &a) { return std::hypot(a.x(), a.y()); }
 struct Region {
     double west, south, east, north, cx, cy;
+    bool excludeEast = false, excludeNorth = false;
     explicit Region(const QJsonArray &a) {
         require(a.size() == 4, QStringLiteral("coverage 必须为 [西,南,东,北]"));
         for (const auto &n : a) require(n.isDouble() && std::isfinite(n.toDouble()), QStringLiteral("coverage 数值无效"));
@@ -90,6 +104,9 @@ struct Region {
         return {(p.x()-cx)*pi/180*radius*std::cos(cy*pi/180), (p.y()-cy)*pi/180*radius};
     }
     bool clip(QPointF &a, QPointF &b) const {
+        // Adjacent cells own shared boundary lines once; point crossings have zero length.
+        if ((excludeEast && a.x()==east && b.x()==east)
+            || (excludeNorth && a.y()==north && b.y()==north)) return false;
         double lo=0, hi=1; const auto d=b-a;
         const double ps[]{-d.x(), d.x(), -d.y(), d.y()};
         const double qs[]{a.x()-west, east-a.x(), a.y()-south, north-a.y()};
@@ -160,21 +177,49 @@ Match compare(const QVector<Segment> &segments,const SegmentIndex &index,double 
     }
     return result;
 }
-QJsonObject roads(const OsmData &data,const QString &manifest,const QJsonObject &config,Reader &reader) {
+QJsonObject roads(const OsmData &data,const QString &manifest,const QJsonObject &config,Reader &reader,
+                  bool excludeEast = false, bool excludeNorth = false, bool haloMatching = false,
+                  const QVector<const Way *> *selectedWays = nullptr) {
     require(!config.value("source").toString().trimmed().isEmpty(),QStringLiteral("道路参照必须填写 source"));
     const auto date=QDateTime::fromString(config.value("observedAt").toString(),Qt::ISODate);
-    require(date.isValid() && date.timeSpec()!=Qt::LocalTime,QStringLiteral("道路参照 observedAt 需为带时区的有效 ISO 时间"));
+    const auto dateStatus=config.value("observationDateStatus");
+    const bool unknownDate=dateStatus.toString()==QLatin1String("unknown") && config.value("observedAt").isNull();
+    require(dateStatus.isUndefined() || dateStatus.toString()==QLatin1String("known")
+        || dateStatus.toString()==QLatin1String("unknown"),QStringLiteral("道路观测日期状态需为 known 或 unknown"));
+    require(unknownDate || (dateStatus.toString()!=QLatin1String("unknown") && date.isValid() && date.timeSpec()!=Qt::LocalTime),
+        QStringLiteral("道路参照 observedAt 需为带时区的有效 ISO 时间；未知日期须显式设置 null 和 observationDateStatus=unknown"));
     require(config.value("independent").isBool(),QStringLiteral("需声明道路参照 independent（独立来源）"));
     require(config.value("crs").toString()==QLatin1String("EPSG:4326"),QStringLiteral("道路参照目前要求 EPSG:4326"));
+    require(!config.contains("scoreAccuracy") || config.value("scoreAccuracy").isBool(),QStringLiteral("scoreAccuracy 必须为布尔值"));
+    require(!config.contains("sourceMetadata") || config.value("sourceMetadata").isObject(),QStringLiteral("sourceMetadata 必须为对象"));
+    QSet<QString> highwayFilter;
+    const auto highways = config.value("osmHighways");
+    if (!highways.isUndefined()) {
+        require(highways.isArray() && !highways.toArray().isEmpty() && highways.toArray().size()<=64,
+            QStringLiteral("osmHighways 需为包含 1–64 项的非空数组"));
+        for (const auto &value : highways.toArray()) {
+            const auto key=value.toString();
+            require(value.isString() && !key.isEmpty() && key==key.trimmed() && key.size()<=64 && key!=QLatin1String("no")
+                && !highwayFilter.contains(key),QStringLiteral("osmHighways 包含空值、重复值或无效道路类型"));
+            highwayFilter.insert(key);
+        }
+    }
     Region region(config.value("coverage").toArray());
+    region.excludeEast=excludeEast; region.excludeNorth=excludeNorth;
     const double tolerance=parameter(config,"toleranceMeters",20), step=parameter(config,"sampleStepMeters",5);
     require(tolerance>=2 && tolerance<=100 && step>=1 && step<=10 && step<=tolerance/2,
         QStringLiteral("容差需为 2–100 米，采样步长 1–10 米且不超过容差一半"));
     const auto path=pathOf(manifest,config,"path"); QString digest;
-    const auto json=reader.json(path,32*1024*1024,&digest);
+    const auto json=reader.roadJson(path,digest);
     require(json.value("type").toString()==QLatin1String("FeatureCollection") && json.value("features").isArray()
         && !json.contains("crs"),QStringLiteral("道路参照需为无旧式 crs 字段的 GeoJSON FeatureCollection"));
-    QVector<Segment> reference, osm;
+    auto halo=region;
+    const double latitudeMargin=tolerance/radius*180/pi;
+    const double longitudeMargin=latitudeMargin/std::cos(region.cy*pi/180);
+    halo.west-=longitudeMargin; halo.east+=longitudeMargin;
+    halo.south-=latitudeMargin; halo.north+=latitudeMargin;
+    halo.excludeEast=false; halo.excludeNorth=false;
+    QVector<Segment> reference, osm, referenceHalo, osmHalo;
     for(const auto &value:json.value("features").toArray()) {
         reader.tick(); const auto feature=value.toObject(); const auto g=feature.value("geometry").toObject();
         require(feature.value("type").toString()==QLatin1String("Feature"),QStringLiteral("道路参照包含无效 Feature"));
@@ -187,38 +232,188 @@ QJsonObject roads(const OsmData &data,const QString &manifest,const QJsonObject 
             auto a=point(coordinates[0]);
             for(int i=1;i<coordinates.size();++i) { if ((i & 1023) == 0) reader.tick(); auto b=point(coordinates[i]);
                 require(std::abs(b.x()-a.x())<=180,QStringLiteral("局部评价不支持跨日期变更线"));
-                appendSegment(reference,a,b,region); a=b;
+                appendSegment(reference,a,b,region);
+                if (haloMatching) appendSegment(referenceHalo,a,b,halo);
+                a=b;
             }
         }
     }
     qint64 missing=0;
-    for(const auto &way:data.ways) {
+    const auto processWay = [&](const Way &way) {
         reader.tick(); bool highway=false;
-        for(const auto &tag:way.tags) if(tag.key==QLatin1String("highway") && !tag.value.trimmed().isEmpty() && tag.value!=QLatin1String("no")) highway=true;
-        if(!highway) continue;
+        for(const auto &tag:way.tags) if(tag.key==QLatin1String("highway") && !tag.value.trimmed().isEmpty() && tag.value!=QLatin1String("no")
+            && (highwayFilter.isEmpty() || highwayFilter.contains(tag.value))) highway=true;
+        if(!highway) return;
         for(int i=1;i<way.nodeIds.size();++i) {
             if ((i & 1023) == 0) reader.tick();
             const auto a=data.nodes.constFind(way.nodeIds[i-1]), b=data.nodes.constFind(way.nodeIds[i]);
             if(a==data.nodes.constEnd() || b==data.nodes.constEnd()) { ++missing; continue; }
             const QPointF p(a->lon,a->lat),q(b->lon,b->lat);
-            if(coordinate(p) && coordinate(q) && std::abs(p.x()-q.x())<=180) appendSegment(osm,p,q,region);
+            if(coordinate(p) && coordinate(q) && std::abs(p.x()-q.x())<=180) {
+                appendSegment(osm,p,q,region);
+                if (haloMatching) appendSegment(osmHalo,p,q,halo);
+            }
         }
-    }
-    const SegmentIndex osmIndex(osm,tolerance,reader), refIndex(reference,tolerance,reader);
+    };
+    if (selectedWays) { for (const auto *way : *selectedWays) processWay(*way); }
+    else { for (const auto &way : data.ways) processWay(way); }
+    const SegmentIndex osmIndex(haloMatching?osmHalo:osm,tolerance,reader), refIndex(haloMatching?referenceHalo:reference,tolerance,reader);
     const auto recall=compare(reference,osmIndex,step,reader), precision=compare(osm,refIndex,step,reader);
+    const bool hasReference=!reference.isEmpty() || (haloMatching && !referenceHalo.isEmpty());
     const auto percent=[](double numerator,double denominator)->QJsonValue { return denominator>0 ? QJsonValue(100*std::clamp(numerator/denominator,0.0,1.0)) : QJsonValue(); };
-    return {{"status",recall.length>0?"evaluated":"not-assessed"},{"source",config.value("source")},
-        {"observedAt",date.toUTC().toString(Qt::ISODate)},{"crs","EPSG:4326"},{"coverage",config.value("coverage")},
+    return {{"status",hasReference?"evaluated":"not-assessed"},{"source",config.value("source")},
+        {"observedAt",unknownDate?QJsonValue():QJsonValue(date.toUTC().toString(Qt::ISODate))},
+        {"observationDateStatus",unknownDate?"unknown":"known"},{"crs","EPSG:4326"},{"coverage",config.value("coverage")},
         {"independentDeclared",config.value("independent")},{"independenceAudited",false},
         {"referenceFilePath",path},{"fileSha256",digest},
+        {"scoreAccuracyRequested",config.value("scoreAccuracy").toBool()},
+        {"osmHighways",highways.isUndefined()?QJsonValue():highways},
+        {"sourceMetadata",config.value("sourceMetadata").toObject()},
         {"toleranceMeters",tolerance},{"sampleStepMeters",step},{"directionToleranceDegrees",30},
         {"metricModel","local-spherical-equirectangular-approximation"},
         {"referenceLengthMeters",recall.length},{"osmLengthMeters",precision.length},
+        {"assessedOsmLengthMeters",hasReference?precision.length:0},
+        {"matchedReferenceLengthMeters",recall.matched},{"matchedOsmLengthMeters",precision.matched},
         {"referenceCoveragePercent",percent(recall.matched,recall.length)},
-        {"osmAgreementPercent",recall.length>0?percent(precision.matched,precision.length):QJsonValue()},
+        {"osmAgreementPercent",hasReference?percent(precision.matched,precision.length):QJsonValue()},
         {"matchedOsmMeanDistanceMeters",precision.matched>0?QJsonValue(precision.weightedDistance/precision.matched):QJsonValue()},
         {"referenceSamples",recall.samples},{"osmSamples",precision.samples},{"incompleteOsmSegments",missing},
-        {"limitations",QStringLiteral("局部线段中点采样估计；距离为球面局部投影近似。长度按输入线段累计，重叠参照需预先去重。仅比较声明覆盖区和所给道路类型，未匹配不等于原始错误。独立性为用户声明，属性真实性及参照本身未审核；不替代全量四维规则总分。")}};
+        {"limitations",QStringLiteral("局部线段中点采样估计；距离为球面局部投影近似。长度按输入线段累计，重叠参照需预先去重。仅比较声明覆盖区和所给道路类型，未匹配不等于原始错误。观测日期未知时仅作时间未对齐的空间参考比较。独立性为用户声明，属性真实性及参照本身未审核；启用评分时仅表示相对参照符合程度，容差不代表数据标称精度。")}};
+}
+
+QJsonObject roadComparison(const OsmData &data,const QString &manifest,const QJsonObject &config,Reader &reader) {
+    if (!config.contains("regions")) return roads(data,manifest,config,reader);
+    require(config.value("regions").isArray() && !config.contains("path") && !config.contains("coverage"),
+        QStringLiteral("分块参照需使用 regions 数组，不能同时设置顶层 path/coverage"));
+    const auto regions=config.value("regions").toArray();
+    require(!regions.isEmpty() && regions.size()<=512,QStringLiteral("参照分块数量需为 1–512"));
+    QVector<Region> bounds;
+    for (const auto &value : regions) {
+        const auto cell=value.toObject();
+        require(value.isObject() && cell.contains("path") && cell.contains("coverage"),QStringLiteral("每个参照分块需包含 path/coverage"));
+        for (const auto &key : cell.keys()) require(key==QLatin1String("path") || key==QLatin1String("coverage") || key==QLatin1String("id"),
+            QStringLiteral("分块仅允许 path、coverage 和 id；评分参数必须统一在顶层配置"));
+        bounds.append(Region(cell.value("coverage").toArray()));
+    }
+    for (int i=0;i<bounds.size();++i) for (int j=i+1;j<bounds.size();++j) {
+        const auto &a=bounds[i]; const auto &b=bounds[j];
+        require(std::min(a.east,b.east)<=std::max(a.west,b.west)
+            || std::min(a.north,b.north)<=std::max(a.south,b.south),QStringLiteral("参照分块覆盖区域不能重叠"));
+    }
+    struct RoadExtent { const Way *way; double west=180,south=90,east=-180,north=-90; };
+    QVector<RoadExtent> catalog;
+    QSet<QString> highwayFilter;
+    for (const auto &v : config.value("osmHighways").toArray()) highwayFilter.insert(v.toString());
+    qint64 incompleteInputSegments=0;
+    for (const auto &way : data.ways) {
+        reader.tick(); bool eligible=false;
+        for (const auto &tag : way.tags) if (tag.key==QLatin1String("highway") && !tag.value.trimmed().isEmpty()
+            && tag.value!=QLatin1String("no") && (highwayFilter.isEmpty() || highwayFilter.contains(tag.value))) eligible=true;
+        if (!eligible) continue;
+        RoadExtent extent{&way}; bool previousMissing=false; qint64 visited=0;
+        for (const auto id : way.nodeIds) {
+            if ((++visited&1023)==0) reader.tick();
+            const auto node=data.nodes.constFind(id);
+            const bool missing=node==data.nodes.constEnd();
+            if (visited>1 && (missing || previousMissing)) ++incompleteInputSegments;
+            previousMissing=missing;
+            if (missing || !coordinate({node->lon,node->lat})) continue;
+            extent.west=std::min(extent.west,node->lon); extent.east=std::max(extent.east,node->lon);
+            extent.south=std::min(extent.south,node->lat); extent.north=std::max(extent.north,node->lat);
+        }
+        if (extent.west<=extent.east) catalog.append(extent);
+    }
+    QJsonObject result;
+    QJsonArray details,coverages;
+    double referenceLength=0,matchedReference=0,osmLength=0,assessedOsm=0,matchedOsm=0,weightedDistance=0;
+    qint64 referenceSamples=0,osmSamples=0,incomplete=0;
+    int assessedRegions=0;
+    for (int i=0;i<bounds.size();++i) {
+        reader.tick(); const auto &a=bounds[i]; bool excludeEast=false,excludeNorth=false;
+        for (int j=0;j<bounds.size();++j) if (i!=j) {
+            const auto &b=bounds[j];
+            excludeEast |= b.west==a.east && b.south<=a.south && b.north>=a.north;
+            excludeNorth |= b.south==a.north && b.west<=a.west && b.east>=a.east;
+            // Partial edge overlaps cannot assign a whole boundary to one cell.
+            require(!(b.west==a.east && std::min(a.north,b.north)>std::max(a.south,b.south))
+                || (b.south==a.south && b.north==a.north),
+                QStringLiteral("分块需使用对齐网格"));
+            require(!(b.south==a.north && std::min(a.east,b.east)>std::max(a.west,b.west))
+                || (b.west==a.west && b.east==a.east),
+                QStringLiteral("分块需使用对齐网格"));
+        }
+        auto part=config; part.remove("regions");
+        const auto cell=regions[i].toObject();
+        part.insert("coverage",cell.value("coverage")); part.insert("path",cell.value("path"));
+        const double tolerance=parameter(config,"toleranceMeters",20);
+        const double marginY=tolerance/radius*180/pi, marginX=marginY/std::cos(a.cy*pi/180);
+        QVector<const Way *> selected;
+        for (const auto &road : catalog) if (road.east>=a.west-marginX && road.west<=a.east+marginX
+            && road.north>=a.south-marginY && road.south<=a.north+marginY) selected.append(road.way);
+        QJsonObject evaluated;
+        try { evaluated=roads(data,manifest,part,reader,excludeEast,excludeNorth,true,&selected); }
+        catch (const std::exception &error) {
+            throw std::runtime_error(QStringLiteral("参照分块 %1：%2")
+                .arg(cell.value("id").toString(QString::number(i+1)),QString::fromUtf8(error.what())).toStdString());
+        }
+        evaluated.insert("id",cell.value("id"));
+        if (result.isEmpty()) result=evaluated;
+        const double length=evaluated.value("osmLengthMeters").toDouble();
+        osmLength+=length; assessedOsm+=evaluated.value("assessedOsmLengthMeters").toDouble();
+        referenceLength+=evaluated.value("referenceLengthMeters").toDouble();
+        matchedReference+=evaluated.value("matchedReferenceLengthMeters").toDouble();
+        const double matched=evaluated.value("matchedOsmLengthMeters").toDouble();
+        matchedOsm+=matched; weightedDistance+=matched*evaluated.value("matchedOsmMeanDistanceMeters").toDouble();
+        referenceSamples+=evaluated.value("referenceSamples").toInteger(); osmSamples+=evaluated.value("osmSamples").toInteger();
+        incomplete=incompleteInputSegments;
+        if (evaluated.value("status")==QLatin1String("evaluated")) ++assessedRegions;
+        details.append(evaluated); coverages.append(cell.value("coverage"));
+    }
+    const auto percent=[](double n,double d)->QJsonValue { return d>0?QJsonValue(100*std::clamp(n/d,0.,1.)):QJsonValue(); };
+    result.remove("referenceFilePath"); result.remove("fileSha256"); result.remove("id");
+    result.insert("regions",details); result.insert("regionCount",regions.size()); result.insert("assessedRegionCount",assessedRegions);
+    result.insert("coverage",QJsonObject{{"kind","non-overlapping-rectangles"},{"regions",coverages}});
+    result.insert("referenceLengthMeters",referenceLength); result.insert("matchedReferenceLengthMeters",matchedReference);
+    result.insert("osmLengthMeters",osmLength); result.insert("assessedOsmLengthMeters",assessedOsm);
+    result.insert("unassessedOsmLengthMeters",std::max(0.,osmLength-assessedOsm)); result.insert("matchedOsmLengthMeters",matchedOsm);
+    result.insert("referenceCoveragePercent",percent(matchedReference,referenceLength));
+    result.insert("osmAgreementPercent",percent(matchedOsm,assessedOsm));
+    result.insert("matchedOsmMeanDistanceMeters",matchedOsm>0?QJsonValue(weightedDistance/matchedOsm):QJsonValue());
+    result.insert("referenceSamples",referenceSamples); result.insert("osmSamples",osmSamples); result.insert("incompleteOsmSegments",incomplete);
+    result.insert("status",assessedRegions>0?"evaluated":"not-assessed");
+    result.insert("boundaryMatching","tolerance-width reference/OSM halos; denominators clipped to non-overlapping owned cells");
+    // Coverage of the actual eligible input roads, not of an administrative area.
+    double inputLength=0,coveredLength=0;
+    qint64 processed=0;
+    for (const auto &way : data.ways) {
+        reader.tick(); bool eligible=false;
+        for (const auto &tag : way.tags) if (tag.key==QLatin1String("highway") && !tag.value.trimmed().isEmpty()
+            && tag.value!=QLatin1String("no") && (highwayFilter.isEmpty() || highwayFilter.contains(tag.value))) eligible=true;
+        if (!eligible) continue;
+        for (int i=1;i<way.nodeIds.size();++i) {
+            if ((++processed&1023)==0) reader.tick();
+            const auto first=data.nodes.constFind(way.nodeIds[i-1]),last=data.nodes.constFind(way.nodeIds[i]);
+            if (first==data.nodes.constEnd() || last==data.nodes.constEnd()) continue;
+            const QPointF a(first->lon,first->lat),b(last->lon,last->lat);
+            if (!coordinate(a) || !coordinate(b) || std::abs(a.x()-b.x())>180 || a==b) continue;
+            const auto delta=b-a;
+            const double length=radius*pi/180*std::hypot(delta.x()*std::cos((a.y()+b.y())*.5*pi/180),delta.y());
+            double fraction=0;
+            for (const auto &cell : bounds) {
+                if (std::max(a.x(),b.x())<cell.west || std::min(a.x(),b.x())>cell.east
+                    || std::max(a.y(),b.y())<cell.south || std::min(a.y(),b.y())>cell.north) continue;
+                auto p=a,q=b;
+                if (cell.clip(p,q)) fraction+=norm(q-p)/norm(delta);
+            }
+            inputLength+=length; coveredLength+=length*std::clamp(fraction,0.,1.);
+        }
+    }
+    result.insert("inputRoadCoverage",QJsonObject{{"metricModel","per-segment-midlatitude-spherical-approximation"},
+        {"inputEligibleLengthMeters",inputLength},{"coveredEligibleLengthMeters",coveredLength},
+        {"outsideCoverageLengthMeters",std::max(0.,inputLength-coveredLength)},
+        {"coveredPercent",percent(coveredLength,inputLength)},{"provinceAreaCoverageVerified",false}});
+    result.insert("limitations",result.value("limitations").toString()+QStringLiteral(" 分块按可评估 OSM 长度汇总，不平均各块百分比；无参照块不参与准确性分母，未提供图幅的区域不推定已覆盖。"));
+    return result;
 }
 
 QJsonObject extraction(const OsmData &data,const QString &manifest,const QJsonObject &config,Reader &reader) {
@@ -311,7 +506,8 @@ QJsonObject extraction(const OsmData &data,const QString &manifest,const QJsonOb
 }
 }
 
-QJsonObject evaluateQualityEvidence(const OsmData &data,const QString &path,std::atomic_bool *cancel,QString *error) {
+QJsonObject evaluateQualityEvidence(const OsmData &data,const QString &path,std::atomic_bool *cancel,QString *error,
+                                    const QString &region, double toleranceMeters) {
     if(error) error->clear();
     if(path.isEmpty()) return {};
     try {
@@ -323,7 +519,32 @@ QJsonObject evaluateQualityEvidence(const OsmData &data,const QString &path,std:
         require(manifest.contains("roadReference") || manifest.contains("extraction"),QStringLiteral("证据清单没有评价内容"));
         QJsonObject result{{"algorithmVersion","offline-evidence-1"},{"manifestPath",QFileInfo(path).absoluteFilePath()},
             {"manifestSha256",hash},{"affectsRuleTotal",false}};
-        if(manifest.contains("roadReference")) result.insert("roadComparison",roads(data,path,manifest.value("roadReference").toObject(),reader));
+        if (manifest.contains("roadReference")) {
+            auto road = manifest.value("roadReference").toObject();
+            const auto regions = road.value("regions").toArray();
+            if (!region.isEmpty()) {
+                QJsonArray selected;
+                for (const auto &entry : regions)
+                    if (entry.toObject().value("id").toString() == region) selected.append(entry);
+                require(selected.size() == 1, QStringLiteral("找不到唯一的道路参照分块：%1").arg(region));
+                road.insert("regions", selected);
+            }
+            if (toleranceMeters != 0) {
+                const double preparedTolerance = parameter(road, "toleranceMeters", 20);
+                require(toleranceMeters >= 2 && toleranceMeters <= 100
+                    && (regions.isEmpty() || toleranceMeters <= preparedTolerance),
+                    QStringLiteral("容差超出允许范围或分块参照邻域宽度"));
+                road.insert("toleranceMeters", toleranceMeters);
+                road.insert("sampleStepMeters", std::min(parameter(road, "sampleStepMeters", 5), toleranceMeters / 2));
+            }
+            if (!region.isEmpty() || toleranceMeters != 0)
+                reader.signature.addData(QJsonDocument(road).toJson(QJsonDocument::Compact));
+            result.insert("roadComparison", roadComparison(data, path, road, reader));
+        }
+        if (result.value("roadComparison").toObject().value("scoreAccuracyRequested").toBool()) {
+            result.insert("algorithmVersion","offline-evidence-2-reference");
+            result.insert("affectsRuleTotal",true);
+        }
         if(manifest.contains("extraction")) result.insert("extraction",extraction(data,path,manifest.value("extraction").toObject(),reader));
         result.insert("fingerprint",QString::fromLatin1(reader.signature.result().toHex())); reader.tick(); return result;
     } catch(const std::exception &e) { if(error) *error=QString::fromUtf8(e.what()); return {}; }
@@ -335,7 +556,24 @@ QString qualityEvidenceSummary(const QJsonObject &evidence) {
     const auto roads=evidence.value("roadComparison").toObject();
     const auto number=[](const QJsonValue &v) { return v.isDouble()?QString::number(v.toDouble(),'f',2):QStringLiteral("N/A"); };
     if(!roads.isEmpty()) lines << QStringLiteral("道路外部比较：参照覆盖 %1%，OSM 一致覆盖 %2%，已匹配道路平均偏差约 %3 米。来源：%4；观测时间：%5；独立来源声明：%6（未审核）。")
-        .arg(number(roads.value("referenceCoveragePercent")),number(roads.value("osmAgreementPercent")),number(roads.value("matchedOsmMeanDistanceMeters")),roads.value("source").toString(),roads.value("observedAt").toString(),roads.value("independentDeclared").toBool()?QStringLiteral("是"):QStringLiteral("否")) << roads.value("limitations").toString();
+        .arg(number(roads.value("referenceCoveragePercent")),number(roads.value("osmAgreementPercent")),number(roads.value("matchedOsmMeanDistanceMeters")),roads.value("source").toString(),roads.value("observedAt").isNull()?QStringLiteral("未知（未核验）"):roads.value("observedAt").toString(),roads.value("independentDeclared").toBool()?QStringLiteral("是"):QStringLiteral("否")) << roads.value("limitations").toString();
+    if (!roads.isEmpty()) {
+        QStringList highwayNames;
+        for (const auto &v : roads.value("osmHighways").toArray()) highwayNames << v.toString();
+        lines << QStringLiteral("参与准确性评分：%1；距离容差 %2 米；方向差 ≤30°；采样步长 %3 米；OSM 类型：%4。")
+            .arg(roads.value("scoreAccuracyRequested").toBool()?QStringLiteral("是（相对参照）"):QStringLiteral("否"),
+                number(roads.value("toleranceMeters")),number(roads.value("sampleStepMeters")),
+                highwayNames.isEmpty()?QStringLiteral("全部 highway"):highwayNames.join(QStringLiteral(", ")));
+        const auto metadata=roads.value("sourceMetadata").toObject();
+        if (!metadata.isEmpty()) lines << QStringLiteral("参照元数据：%1").arg(QString::fromUtf8(QJsonDocument(metadata).toJson(QJsonDocument::Compact)));
+        if (roads.contains("regions")) {
+            const auto coverage=roads.value("inputRoadCoverage").toObject();
+            lines << QStringLiteral("分块：%1，可评估块：%2；所给图幅覆盖筛选后输入道路约 %3%，图幅范围外约 %4 米。"
+                "该覆盖率针对当前输入道路，不代表湖北行政区面积覆盖率。")
+                .arg(roads.value("regionCount").toInt()).arg(roads.value("assessedRegionCount").toInt())
+                .arg(number(coverage.value("coveredPercent")),number(coverage.value("outsideCoverageLengthMeters")));
+        }
+    }
     const auto extraction=evidence.value("extraction").toObject();
     if(!extraction.isEmpty()) lines << QStringLiteral("缺失引用证据：原始 %1 次，边界外节点引用 %2 次，可由声明 simple 提取规则解释 %3 次，原因未知 %4 次。")
         .arg(extraction.value("missingReferenceOccurrences").toInteger()).arg(extraction.value("outsideBoundaryOccurrences").toInteger())

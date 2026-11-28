@@ -23,6 +23,13 @@ struct QualityDimension {
     QVector<QualityMetric> metrics;
 };
 
+struct QualityReferenceCheck {
+    QString parentType, targetType;
+    qint64 checked = 0, missing = 0;
+    // Bounded diagnostic examples: parent ID, target ID. Counts remain uncapped.
+    QVector<std::array<qint64, 2>> missingSamples;
+};
+
 enum class QualityProfile { General, Roads, Buildings, Poi };
 
 struct QualityOptions {
@@ -34,6 +41,8 @@ struct QualityOptions {
     QStringList requiredTagGroups;
     double recentDays = 365, staleDays = 1095;
     QString evidenceFile;
+    QString roadRegion;
+    double roadToleranceMeters = 0;
 };
 QualityOptions qualityPreset(QualityProfile profile);
 QString qualityProfileName(QualityProfile profile);
@@ -54,12 +63,17 @@ struct QualityReport {
     // Recent, intermediate, old, future, unknown; covers all input elements.
     std::array<qint64, 5> ageBuckets{};
     qint64 profileElementCount = 0;
+    // Way -> node; relation -> node / way / relation, counted by occurrence.
+    std::array<QualityReferenceCheck, 4> referenceChecks;
     QStringList evidenceNotes;
     QString evidenceFile;
     QJsonObject externalEvidence;
+    // Opt-in geometric agreement with a declared reference, not surveyed truth.
+    bool referenceAccuracy = false;
+    QualityDimension intrinsicAccuracy;
     QString error;
     bool ok() const { return error.isEmpty() && availableDimensions > 0; }
-    bool provisional() const { return availableDimensions < 4 || timestampCount < elementCount
+    bool provisional() const { return referenceAccuracy || availableDimensions < 4 || timestampCount < elementCount
         || (profile != QualityProfile::General && (profileElementCount == 0 || requiredTagGroups.isEmpty())); }
     double availableWeightPercent() const;
 };
@@ -69,7 +83,8 @@ bool comparableQualityTotals(const QualityReport &a, const QualityReport &b);
 struct QualityComparison { QualityReport before, after; };
 
 // Uses full counters, never the capped issue detail lists. Accuracy means rule
-// conformance; without a reference survey it cannot measure geographic truth.
+// conformance by default. Evidence can explicitly opt into relative road-reference
+// agreement; neither mode claims to measure absolute geographic truth.
 QualityReport scoreQuality(const OsmData &data, const TopologyReport &topology,
                            const AttributeReport &attributes,
                            const QualityOptions &options = {},

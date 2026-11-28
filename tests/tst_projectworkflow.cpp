@@ -376,6 +376,9 @@ private slots:
             run->click(); QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 15000);
             QVERIFY(controller.qualityReport().ok());
             auto *settings = dashboard->findChild<QPushButton *>("ConfigureQualityScoring"); QVERIFY(settings);
+            auto *importReference = dashboard->findChild<QPushButton *>("ImportRoadReference");
+            QVERIFY(importReference);
+            QVERIFY(importReference->isEnabled());
             QTimer timeout; timeout.setSingleShot(true);
             connect(&timeout, &QTimer::timeout, &window, [] {
                 if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();

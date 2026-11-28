@@ -31,7 +31,11 @@ void applyTitleBarTheme(QWidget *w, bool dark, const QColor &caption, const QCol
 {
     if (!w || !w->isWindow())
         return;
-    const HWND hwnd = reinterpret_cast<HWND>(w->winId());
+    // WinIdChange also fires when Qt releases a native handle. Calling winId()
+    // from that event would create a new window during teardown or reparenting.
+    if (QGuiApplication::platformName() != QLatin1String("windows"))
+        return;
+    const HWND hwnd = reinterpret_cast<HWND>(w->internalWinId());
     if (!hwnd)
         return;
 
