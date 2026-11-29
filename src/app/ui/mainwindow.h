@@ -202,6 +202,7 @@ private:
     void actZoomFit();
     void actShowRoadmap();
     void actShowNavigationFormatInfo();
+    void actImportNavigationToPostgres();
     void actShowManual();
     // 拓扑检查：which = "dangling" | "isolated" | "duplicate"。有缓存则直接切
     // 标签页，无缓存才起后台任务（三项一次算完并缓存，见 AppController::runTopology）

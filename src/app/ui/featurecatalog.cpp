@@ -126,7 +126,7 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     // 工具栏「导出…」同时列出 OSMX、JSON 与 .osmnav；菜单里另有固定格式条目。
     add(D(F(QStringLiteral("file.export.choose"), tr("导出…"), {}, Impl, NoJob,
              QStringLiteral("export"), QStringLiteral("file"), 60, QKeySequence(), tr("导出…")),
-          tr("导出当前解析结果，在保存对话框中选择 OSMX、JSON 或标准化导航数据 .osmnav")));
+          tr("导出当前解析结果，在保存对话框中选择 OSMX、JSON、.osmnav 或 SQLite 导航数据库")));
     add(D(F(QStringLiteral("file.export.osmx"), tr("导出为 OSMX（二进制中间格式）…"), kFile, Impl, NoJob,
              QStringLiteral("export"), {}, 61, QKeySequence()),
           tr("把当前数据写成本工程的二进制中间格式 .osmx，含幻数、版本与要素数据")));
@@ -394,16 +394,22 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              "OsmJsonExporter 相同的增量策略）。"),
           tr("标准 GeoJSON 文件（可被 QGIS / geojson.io 直接打开）"),
           { QStringLiteral("src/core/exporter"), QStringLiteral("src/core/io") }));
-    add(D(F(QStringLiteral("job3.export.sqlite"), tr("导出为 SQLite…"), g3b, Plan, J3,
+    add(D(F(QStringLiteral("job3.export.sqlite"), tr("导出为 SQLite 导航数据库…"), g3b, Impl, J3,
              {}, {}, 30),
-          tr("导出为带索引的 SQLite 数据库"),
-          tr("以 Qt6::Sql 为可先后端建表：nodes(id, lat, lon)、node_tags、"
-             "ways(id)、way_nodes(way_id, seq, node_id)、way_tags、relations、"
-             "relation_members，并对 (lat, lon) 与 way_id 建索引。批量写入用事务"
-             "包裹 + 预编译语句，每 10000 条提交一次以平衡速度与内存；可选启用 "
-             "R-Tree 建空间索引。"),
-          tr("SQLite 数据库文件 + 建表脚本 + 查询示例"),
-          { QStringLiteral("src/core/exporter"), QStringLiteral("Qt6::Sql") }));
+          tr("导出路网、拓扑邻接关系、POI 和名称索引的 SQLite 数据库"),
+          tr("表结构：nav_roads、nav_road_points、nav_road_adjacency、nav_pois、"
+             "nav_nodes、nav_name_index、nav_metadata。相邻道路点按单双向生成"
+             "有向邻接边；事务写入后原子替换目标文件。不写面状要素。"),
+          tr("可独立分发的 SQLite 导航数据库文件"),
+          { QStringLiteral("src/core/io/format/navdatabase.*"), QStringLiteral("Qt6::Sql") }));
+    add(D(F(QStringLiteral("job3.import.postgres"), tr("导入导航数据到 PostgreSQL…"), g3b, Impl, J3,
+             {}, {}, 35),
+          tr("把勾选图层的导航路网、拓扑邻接关系、POI 和名称索引导入 PostgreSQL"),
+          tr("连接到 PostgreSQL 后，在指定 schema（默认 osmnav）重建导航表。"
+             "道路、道路点、节点邻接和 POI 使用与 SQLite 相同的规范化结构；"
+             "导入事务失败会回滚，不留下半套数据。"),
+          tr("PostgreSQL schema：nav_roads / nav_road_points / nav_road_adjacency / nav_pois 等"),
+          { QStringLiteral("src/core/io/format/navdatabase.*"), QStringLiteral("Qt6::Sql QPSQL") }));
     add(D(F(QStringLiteral("job3.export.custom"), tr("自定义格式导出…"), g3b, Plan, J3,
              {}, {}, 40),
           tr("按用户配置的字段与分隔符导出为文本表格"),

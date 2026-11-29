@@ -525,7 +525,11 @@ void AppController::exportTo(const QUrl &saveUrl)
     for (const auto &layer : m_fileLayers) if (layer.visible) m_exportLayerIds.append(layer.id);
     const bool navigationExport = QFileInfo(outputPath).suffix().compare(
         QLatin1String("osmnav"), Qt::CaseInsensitive) == 0;
-    setTaskPhase(navigationExport ? tr("导出标准化导航数据") : tr("导出文件"));
+    const QString outputSuffix = QFileInfo(outputPath).suffix().toLower();
+    const bool sqliteExport = outputSuffix == QLatin1String("sqlite")
+        || outputSuffix == QLatin1String("sqlite3");
+    setTaskPhase(sqliteExport ? tr("导出 SQLite 导航数据库")
+                  : navigationExport ? tr("导出标准化导航数据") : tr("导出文件"));
     m_busy = true;
     emit busyChanged();
     m_progress = 0;
@@ -547,6 +551,52 @@ void AppController::exportTo(const QUrl &saveUrl)
     connect(m_exportWorker, &ExportWorker::exportFinished, this, &AppController::onExportFinished);
     connect(m_exportWorker, &ExportWorker::exportFailed, this, &AppController::onExportFailed);
     // 生命周期与 parse() 中 ParseWorker 相同：worker 在其所属线程释放
+    connect(m_exportWorker, &ExportWorker::exportFinished, m_exportWorker, &QObject::deleteLater);
+    connect(m_exportWorker, &ExportWorker::exportFailed, m_exportWorker, &QObject::deleteLater);
+    connect(m_exportWorker, &ExportWorker::exportFinished, m_exportThread, &QThread::quit);
+    connect(m_exportWorker, &ExportWorker::exportFailed, m_exportThread, &QThread::quit);
+    m_exportThread->start();
+}
+
+void AppController::importNavigationToPostgres(const osm::nav::PostgresImportOptions &options)
+{
+    if (busy()) {
+        emit exportFailed(tr("有任务正在运行，请等它结束后再导入数据库。"));
+        return;
+    }
+    const auto sources = checkedExportFiles();
+    if (sources.isEmpty()) {
+        emit exportFailed(tr("请先勾选左侧需要导入数据库的文件图层。"));
+        return;
+    }
+    for (const auto &layer : m_fileLayers) {
+        if (layer.visible && (!layer.data || !layer.error.isEmpty())) {
+            emit exportFailed(tr("勾选的文件尚未成功解析：%1。").arg(layer.path));
+            return;
+        }
+    }
+    m_exportLayerIds.clear();
+    for (const auto &layer : m_fileLayers)
+        if (layer.visible) m_exportLayerIds.append(layer.id);
+    setTaskPhase(tr("导入导航数据到 PostgreSQL"));
+    m_busy = true;
+    emit busyChanged();
+    m_progress = 0;
+    emit progressChanged();
+
+    m_exportWorker = new ExportWorker;
+    m_exportWorker->setSourceFiles(sources);
+    QHash<QString, std::shared_ptr<const osm::OsmData>> snapshots;
+    for (const auto &layer : m_fileLayers)
+        if (layer.visible && layer.editedData) snapshots.insert(layer.path, layer.editedData);
+    m_exportWorker->setSnapshots(snapshots);
+    m_exportWorker->setPostgresTarget(options);
+    m_exportThread = new QThread(this);
+    m_exportWorker->moveToThread(m_exportThread);
+    connect(m_exportThread, &QThread::started, m_exportWorker, &ExportWorker::run);
+    connect(m_exportWorker, &ExportWorker::progressChanged, this, &AppController::onExportProgress);
+    connect(m_exportWorker, &ExportWorker::exportFinished, this, &AppController::onExportFinished);
+    connect(m_exportWorker, &ExportWorker::exportFailed, this, &AppController::onExportFailed);
     connect(m_exportWorker, &ExportWorker::exportFinished, m_exportWorker, &QObject::deleteLater);
     connect(m_exportWorker, &ExportWorker::exportFailed, m_exportWorker, &QObject::deleteLater);
     connect(m_exportWorker, &ExportWorker::exportFinished, m_exportThread, &QThread::quit);

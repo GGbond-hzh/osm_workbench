@@ -427,3 +427,22 @@ osm_cli data/sample/sample.osm --nav out.osmnav
 - 空数据集往返；
 - 坏 magic、坏版本、截断文件；
 - 进度必达 100% 和取消契约。
+
+## 16. SQLite 与 PostgreSQL 关系表
+
+数据库输出复用同一份 NavDataset，不写面状要素。表结构如下：
+
+| 表 | 主键 | 内容 |
+|----|------|------|
+| `nav_roads` | `road_id` | 等级、方向、限速、标志、首尾节点、点数 |
+| `nav_road_points` | `road_id, seq` | 节点 ID、经纬度和道路内序号 |
+| `nav_road_adjacency` | `road_id, seq, from_node_id, to_node_id` | 按单双向展开的有向邻接边 |
+| `nav_nodes` | `node_id` | 去重后的道路节点坐标 |
+| `nav_pois` | `poi_id` | 分类、名称、地址、经纬度 |
+| `nav_name_index` | `name_norm, element_kind, source_id` | 名称倒排引用 |
+| `nav_metadata` | `key` | 格式版本、CRS、来源和生成时间 |
+
+SQLite 导出在临时数据库中建表和写入，关闭连接后通过 QSaveFile 原子替换目标文件。
+PostgreSQL 导入默认使用 `osmnav` schema；先删除同名导航表，再在同一事务中重建和写入，
+失败时回滚。两者都不要求 PostGIS；需要空间列时可由 `nav_road_points` 和 `nav_pois`
+动态生成 Point/LineString。面状几何不在本格式范围内。

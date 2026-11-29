@@ -17,6 +17,7 @@
 
 #include <atomic>
 #include "data/osm/osmdata.h"
+#include "io/format/navdatabase.h"
 #include <memory>
 
 // 导出工作对象：在后台线程全量解析源文件，并导出为 .osmx、.json 或 .osmnav。
@@ -32,6 +33,7 @@ public:
     void setSourceFiles(const QStringList &paths);
     void setSnapshots(const QHash<QString, std::shared_ptr<const osm::OsmData>> &data) { m_snapshots = data; }
     void setOutputFile(const QString &path);
+    void setPostgresTarget(const osm::nav::PostgresImportOptions &options);
 
 public slots:
     void run();
@@ -50,5 +52,7 @@ private:
     QHash<QString, std::shared_ptr<const osm::OsmData>> m_snapshots;
     QStringList m_sourcePaths;
     QString m_outputPath;
+    bool m_postgresTarget = false;
+    osm::nav::PostgresImportOptions m_postgresOptions;
     std::atomic_bool m_cancel{false};
 };

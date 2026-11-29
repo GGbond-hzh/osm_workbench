@@ -61,6 +61,12 @@ private slots:
         const auto *navFormat = app::FeatureCatalog::find(QStringLiteral("job3.format.spec"));
         QVERIFY(navFormat);
         QCOMPARE(static_cast<int>(navFormat->status), static_cast<int>(app::FeatureStatus::Implemented));
+        const auto *sqlite = app::FeatureCatalog::find(QStringLiteral("job3.export.sqlite"));
+        QVERIFY(sqlite);
+        QCOMPARE(static_cast<int>(sqlite->status), static_cast<int>(app::FeatureStatus::Implemented));
+        const auto *postgres = app::FeatureCatalog::find(QStringLiteral("job3.import.postgres"));
+        QVERIFY(postgres);
+        QCOMPARE(static_cast<int>(postgres->status), static_cast<int>(app::FeatureStatus::Implemented));
     }
     void toolboxAndIndependentComponents()
     {

@@ -245,7 +245,7 @@ osm_cli data/sample/topology_sample.osm --clean -o cleaned.osmx
 
 界面为 QtWidgets 原生实现（`src/app/ui/`）：`QMainWindow` + 可停靠面板 + 中央矢量地图画布，菜单栏/工具栏/停靠面板/状态栏齐备；布局、主题与最近文件经 `QSettings` 持久化，可用「视图 → 重置布局」还原。C++ 侧仍由 `AppController` 暴露状态与操作。
 
-其余未实现的功能（第 2～4 次作业的其余清洗质检项、坐标转换、GeoJSON / SQLite / 自定义导出和批量处理等）已按作业分组摆进「工具」菜单与绘制工具栏，点开会弹出规划说明（所属作业 / 计划算法 / 预期输出 / 依赖模块）；帮助菜单下的「功能路线图」以表格形式列出全部条目。这些按钮与菜单项都由 `src/app/ui/featurecatalog.cpp` 这一份功能目录生成，算法模块落地后改 `status` 并在 `registerHandlers()` 里接上处理器即可启用。
+其余未实现的功能（第 2～4 次作业的其余清洗质检项、坐标转换、GeoJSON / 自定义导出和批量处理等）已按作业分组摆进「工具」菜单与绘制工具栏，点开会弹出规划说明（所属作业 / 计划算法 / 预期输出 / 依赖模块）；帮助菜单下的「功能路线图」以表格形式列出全部条目。这些按钮与菜单项都由 `src/app/ui/featurecatalog.cpp` 这一份功能目录生成，算法模块落地后改 `status` 并在 `registerHandlers()` 里接上处理器即可启用。
 
 ## 中间格式 .osmx
 
@@ -262,6 +262,24 @@ osm_cli data/sample/sample.osm --nav out.osmnav
 ```
 
 CLI 会打印实际写入的路网/POI 数。完整字节布局、字段枚举、抽取规则、索引语义与版本策略见 [docs/design/navigation-data-format.md](docs/design/navigation-data-format.md)。
+
+### SQLite 与 PostgreSQL
+
+导航数据也可直接写入关系数据库，不写面状要素。
+
+| 表 | 内容 |
+|----|------|
+| `nav_roads` | 道路 ID、等级、方向、限速、标志、首尾节点 |
+| `nav_road_points` | 每条道路的点序列、node ID、经纬度 |
+| `nav_road_adjacency` | 由相邻道路点和单双向生成的有向邻接边 |
+| `nav_nodes` | 去重后的道路节点坐标 |
+| `nav_pois` | POI 分类、名称、地址和坐标 |
+| `nav_name_index` | 规范化名称到道路/POI 的引用 |
+| `nav_metadata` | 格式版本、CRS、来源和时间 |
+
+- SQLite：文件菜单或工具箱选择“导出为 SQLite 导航数据库…”，输出 `.sqlite` / `.sqlite3`。写入使用事务，完成后原子替换目标文件。
+- PostgreSQL：选择“导入导航数据到 PostgreSQL…”，在目标数据库创建或重建指定 schema（默认 `osmnav`）中的上述导航表。导入事务失败会回滚。
+- PostgreSQL 可基于 `nav_road_points` 使用 `ST_MakeLine` 生成 LineString，基于 `nav_pois` 使用 `ST_SetSRID(ST_MakePoint(lon,lat),4326)` 生成 Point；核心导入不强制依赖 PostGIS，先保证拓扑和属性可查询。
 
 ## 工程文件 .osmwp（只存配置，不存数据）
 

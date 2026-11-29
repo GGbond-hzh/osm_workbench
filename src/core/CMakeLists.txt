@@ -24,6 +24,7 @@ add_library(osm_core STATIC
     io/format/navwire.cpp
     io/format/navreader.cpp
     io/format/navwriter.cpp
+    io/format/navdatabase.cpp
     algo/stats/osmstats.cpp
     algo/qa/topologycheck.cpp
     algo/qa/attributecheck.cpp

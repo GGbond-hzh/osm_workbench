@@ -4,6 +4,7 @@
 #include "io/format/osmjsonexporter.h"
 #include "io/format/navdata.h"
 #include "io/format/navwriter.h"
+#include "io/format/navdatabase.h"
 #include "data/osm/osmdata.h"
 #include "io/parser/osmparser.h"
 #include <QElapsedTimer>
@@ -127,6 +128,13 @@ ExportWorker::ExportWorker(QObject *parent) : QObject(parent) {}
 void ExportWorker::setSourceFile(const QString &path) { m_sourcePaths = {path}; }
 void ExportWorker::setSourceFiles(const QStringList &paths) { m_sourcePaths = paths; }
 void ExportWorker::setOutputFile(const QString &path) { m_outputPath = path; }
+void ExportWorker::setPostgresTarget(const osm::nav::PostgresImportOptions &options)
+{
+    m_postgresTarget = true;
+    m_postgresOptions = options;
+    m_outputPath = QStringLiteral("postgresql://%1:%2/%3#%4")
+                        .arg(options.host).arg(options.port).arg(options.database, options.schema);
+}
 void ExportWorker::cancel() { m_cancel.store(true, std::memory_order_relaxed); }
 void ExportWorker::run()
 {
@@ -137,12 +145,16 @@ void ExportWorker::run()
     if (m_cancel.load()) { fail({}); return; }
     if (m_sourcePaths.isEmpty()) { fail(tr("请先勾选左侧需要导出的文件图层。")); return; }
     const QString suffix = QFileInfo(m_outputPath).suffix().toLower();
-    if (suffix != QLatin1String("osmx") && suffix != QLatin1String("json")
-        && suffix != QLatin1String("osmnav")) {
-        fail(tr("不支持的导出格式（支持 .osmx、.json 与 .osmnav）")); return;
+    const bool sqliteTarget = suffix == QLatin1String("sqlite")
+        || suffix == QLatin1String("sqlite3");
+    if (!m_postgresTarget && suffix != QLatin1String("osmx") && suffix != QLatin1String("json")
+        && suffix != QLatin1String("osmnav") && !sqliteTarget) {
+        fail(tr("不支持的导出格式（支持 .osmx、.json、.osmnav、.sqlite 与 PostgreSQL）")); return;
     }
     const QFileInfo outputInfo(m_outputPath);
     for (const auto &path : m_sourcePaths) {
+        if (m_postgresTarget)
+            break;
         const QFileInfo inputInfo(path);
         if (inputInfo.absoluteFilePath().compare(outputInfo.absoluteFilePath(), Qt::CaseInsensitive) == 0 ||
             (outputInfo.exists() && inputInfo.canonicalFilePath() == outputInfo.canonicalFilePath())) {
@@ -153,7 +165,7 @@ void ExportWorker::run()
         osm::OsmData data;
         QString error;
         int fromWorkspace = 0;
-        const bool navigationExport = suffix == QLatin1String("osmnav");
+        const bool navigationExport = suffix == QLatin1String("osmnav") || sqliteTarget || m_postgresTarget;
         const int readBudget = navigationExport ? 55 : 70;
         for (qsizetype i = 0; i < m_sourcePaths.size(); ++i) {
             if (m_cancel.load()) { fail({}); return; }
@@ -187,6 +199,33 @@ void ExportWorker::run()
         }
         data.sourceFile = m_sourcePaths.join(QLatin1Char('\n'));
         if (m_cancel.load()) { fail({}); return; }
+        if (sqliteTarget || m_postgresTarget) {
+            osm::nav::NavDataset navigation;
+            osm::nav::NavBuildReport buildReport;
+            if (!osm::nav::buildNavDataset(data, navigation, &buildReport, &error)) {
+                fail(tr("导航数据规范化失败：%1").arg(error)); return;
+            }
+            if (m_cancel.load()) { fail({}); return; }
+            emit progressChanged(60);
+            bool written = false;
+            if (m_postgresTarget) {
+                written = osm::nav::importNavToPostgres(
+                    navigation, m_postgresOptions, nullptr, &error,
+                    [this](double p) { emit progressChanged(60 + int(std::clamp(p, 0.0, 1.0) * 39)); },
+                    &m_cancel);
+            } else {
+                written = osm::nav::exportNavToSqlite(
+                    navigation, m_outputPath, nullptr, &error,
+                    [this](double p) { emit progressChanged(60 + int(std::clamp(p, 0.0, 1.0) * 39)); },
+                    &m_cancel);
+            }
+            if (!written || m_cancel.load()) { fail(tr("数据库导出失败：%1").arg(error)); return; }
+            emit progressChanged(100);
+            emit exportFinished(m_outputPath, timer.elapsed(), qint64(data.nodes.size()),
+                                qint64(data.ways.size()), qint64(data.relations.size()),
+                                fromWorkspace);
+            return;
+        }
         QSaveFile output(m_outputPath);
         if (!output.open(QIODevice::WriteOnly)) {
             // 目标被占用是「导出后文件还是旧的」的头号原因：写入没有发生，

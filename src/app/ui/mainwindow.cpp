@@ -19,6 +19,7 @@
 #include "appcontroller.h"
 #include "algo/qa/topologycheck.h"
 #include "browser/browserfiletypes.h"
+#include "browser/browsersettings.h"
 #include "databasetable.h"
 #include "fileassociation.h"
 #include "io/format/projectfile.h"
@@ -26,6 +27,7 @@
 #include "vectorlayers.h"
 #include "ui/dialogs/databaseconnectdialog.h"
 #include "ui/dialogs/layerpropertiesdialog.h"
+#include "ui/dialogs/postgresconnectiondialog.h"
 #include "ui/dialogs/reprojectdialog.h"
 #include "ui/docks/coordinatedock.h"
 #include "ui/docks/eventlogdock.h"
@@ -61,8 +63,10 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QInputDialog>
 #include <QVBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMenuBar>
 #include <QScreen>
@@ -325,6 +329,8 @@ void MainWindow::buildMenus()
     fileMenu->addAction(m_actions.value(QStringLiteral("file.export.osmx")));
     fileMenu->addAction(m_actions.value(QStringLiteral("file.export.json")));
     fileMenu->addAction(m_actions.value(QStringLiteral("file.export.normalized")));
+    fileMenu->addAction(m_actions.value(QStringLiteral("job3.export.sqlite")));
+    fileMenu->addAction(m_actions.value(QStringLiteral("job3.import.postgres")));
     fileMenu->addSeparator();
     fileMenu->addAction(m_actions.value(QStringLiteral("file.close")));
     fileMenu->addAction(m_actions.value(QStringLiteral("file.quit")));
@@ -881,6 +887,10 @@ void MainWindow::registerHandlers()
           [this] { actExport(QStringLiteral("json")); } },
         { QStringLiteral("file.export.normalized"),
           [this] { actExport(QStringLiteral("osmnav")); } },
+        { QStringLiteral("job3.export.sqlite"),
+          [this] { actExport(QStringLiteral("sqlite")); } },
+        { QStringLiteral("job3.import.postgres"),
+          [this] { actImportNavigationToPostgres(); } },
         { QStringLiteral("file.quit"), [this] { close(); } },
         { QStringLiteral("view.theme.toggle"), [this] { actToggleTheme(); } },
         { QStringLiteral("view.zoomin"), [this] { actZoomIn(); } },
@@ -1928,11 +1938,16 @@ void MainWindow::actExport(const QString &format)
     if (chooseInDialog) {
         // 过滤器之间用 ';;' 分隔，第一项为默认项，默认后缀须与之保持一致
         filter = tr("OSMX 二进制中间格式 (*.osmx);;JSON 调试文件 (*.json);;");
+        filter += tr("SQLite 导航数据库 (*.sqlite *.sqlite3);;");
         filter += tr("标准化导航数据 (*.osmnav)");
         defaultSuffix = QStringLiteral("osmx");
         caption = tr("导出解析结果");
     } else {
-        if (format == QLatin1String("osmnav")) {
+        if (format == QLatin1String("sqlite")) {
+            filter = tr("SQLite 导航数据库 (*.sqlite *.sqlite3)");
+            defaultSuffix = QStringLiteral("sqlite");
+            caption = tr("导出为 SQLite 导航数据库");
+        } else if (format == QLatin1String("osmnav")) {
             filter = tr("标准化导航数据 (*.osmnav)");
             defaultSuffix = QStringLiteral("osmnav");
             caption = tr("导出为标准化导航数据");
@@ -1964,9 +1979,13 @@ void MainWindow::actExport(const QString &format)
     // ExportWorker 一致——那边也是纯按输出文件后缀分派（exportworker.cpp:108）。
     QString suffix = QFileInfo(path).suffix().toLower();
     const bool known = (suffix == QLatin1String("osmx") || suffix == QLatin1String("json")
-                        || suffix == QLatin1String("osmnav"));
+                        || suffix == QLatin1String("osmnav")
+                        || suffix == QLatin1String("sqlite")
+                        || suffix == QLatin1String("sqlite3"));
     if (!known) {
-        if (selectedFilter.contains(QLatin1String("osmnav"), Qt::CaseInsensitive))
+        if (selectedFilter.contains(QLatin1String("sqlite"), Qt::CaseInsensitive))
+            suffix = QStringLiteral("sqlite");
+        else if (selectedFilter.contains(QLatin1String("osmnav"), Qt::CaseInsensitive))
             suffix = QStringLiteral("osmnav");
         else if (selectedFilter.contains(QLatin1String("json"), Qt::CaseInsensitive))
             suffix = QStringLiteral("json");
@@ -1976,12 +1995,52 @@ void MainWindow::actExport(const QString &format)
     if (!path.endsWith(QLatin1Char('.') + suffix, Qt::CaseInsensitive))
         path += QLatin1Char('.') + suffix;
 
-    const QString formatName = suffix == QLatin1String("osmnav") ? tr("标准化导航数据 .osmnav")
+    const QString formatName = suffix == QLatin1String("sqlite") || suffix == QLatin1String("sqlite3")
+                               ? tr("SQLite 导航数据库")
+                           : suffix == QLatin1String("osmnav") ? tr("标准化导航数据 .osmnav")
                            : suffix == QLatin1String("json") ? tr("JSON") : tr("OSMX");
     addEvent(tr("导出左侧勾选的 %1 个完整文件图层，合并为 %2 → %3")
                  .arg(sources.size()).arg(formatName, QFileInfo(path).fileName()),
              EventKind::Info);
     m_ctrl->exportTo(QUrl::fromLocalFile(path));
+}
+
+void MainWindow::actImportNavigationToPostgres()
+{
+    if (m_ctrl->checkedExportFiles().isEmpty()) {
+        showNotice(this, QMessageBox::Information, tr("尚无数据"),
+                   tr("请先在左侧勾选需要导入 PostgreSQL 的文件图层。"));
+        return;
+    }
+    BrowserSettings settings;
+    PostgresConnectionDialog dialog(settings, nullptr, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    bool ok = false;
+    const QString schema = QInputDialog::getText(
+        this, tr("导航数据类型"), tr("PostgreSQL schema"),
+        QLineEdit::Normal, QStringLiteral("osmnav"), &ok).trimmed();
+    if (!ok || schema.isEmpty())
+        return;
+    if (!askConfirm(this, tr("导入导航数据到 PostgreSQL"),
+                     tr("将清空并重建 schema「%1」中的导航表："
+                        "nav_roads、nav_road_points、nav_road_adjacency、nav_pois、"
+                        "nav_nodes、nav_name_index、nav_metadata。"
+                        "其它 schema 与其它表不受影响。\n\n继续导入吗？").arg(schema),
+                     tr("开始导入"), tr("取消"))) {
+        return;
+    }
+    osm::nav::PostgresImportOptions options;
+    const auto profile = dialog.profile();
+    options.host = profile.host;
+    options.port = profile.port;
+    options.database = profile.database;
+    options.userName = profile.userName;
+    options.password = dialog.password();
+    options.schema = schema;
+    addEvent(tr("开始导入导航数据到 PostgreSQL %1:%2/%3#%4")
+                 .arg(options.host).arg(options.port).arg(options.database, options.schema), EventKind::Info);
+    m_ctrl->importNavigationToPostgres(options);
 }
 
 void MainWindow::actToggleTheme()
@@ -2204,8 +2263,9 @@ void MainWindow::actShowManual()
         "「标签分布」显示出现次数最多的标签键，「解析信息」汇总文件与范围信息，"
         "「事件日志」记录每一步操作。</li>"
         "<li><b>导出结果</b>：点工具栏的「导出…」，在保存对话框里选择格式"
-        "（OSMX / JSON / 标准化导航数据 .osmnav）；菜单「文件 → 标准化导航数据导出…」"
-        "可直接指定格式。导出左侧勾选的完整文件图层，多个文件合并为一个；节点、路径、关系子项仅控制显示。"
+        "（OSMX / JSON / 标准化导航数据 .osmnav / SQLite 导航数据库）；菜单「文件」还可"
+        "直接导出 SQLite 或导入 PostgreSQL。"
+        "导出左侧勾选的完整文件图层，多个文件合并为一个；节点、路径、关系子项仅控制显示。"
         "中央画布按实际经纬度叠加多个文件的道路、建筑、水域等要素，"
         "图层面板还可分别控制每个文件的节点、路径和关系。</li>"
         "<li><b>拓扑检查（作业2）</b>：菜单「工具 → 数据清洗与质检（作业2）」下的"
@@ -2428,10 +2488,16 @@ void MainWindow::onExportFinished(const QString &path, double elapsedMs, qint64 
 {
     // 把「实际写出去的是什么」讲清楚：节点/路径/关系数与数据来源都写进日志，
     // 用户拿它和清洗前的统计一对，就知道导出的是不是清洗后的数据
-    const bool navigationExport = QFileInfo(path).suffix().compare(
-        QLatin1String("osmnav"), Qt::CaseInsensitive) == 0;
-    const QString kind = navigationExport ? tr("标准化导航数据 .osmnav，已生成路网、POI 与索引")
-                                         : tr("完整数据");
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    const bool postgresImport = path.startsWith(QStringLiteral("postgresql://"));
+    const bool navigationExport = suffix == QLatin1String("osmnav")
+        || suffix == QLatin1String("sqlite") || suffix == QLatin1String("sqlite3")
+        || postgresImport;
+    const QString kind = postgresImport ? tr("PostgreSQL 导航数据 schema")
+        : suffix == QLatin1String("sqlite") || suffix == QLatin1String("sqlite3")
+            ? tr("SQLite 导航数据库")
+            : navigationExport ? tr("标准化导航数据 .osmnav，已生成路网、POI 与索引")
+                               : tr("完整数据");
     addEvent(tr("导出完成：%1（%2；源数据节点 %3 / 路径 %4 / 关系 %5，其中 %6 个图层取自"
                 "工作区数据；耗时 %7）")
                  .arg(QFileInfo(path).fileName(), kind, formatCount(nodes), formatCount(ways),
@@ -3051,6 +3117,10 @@ void MainWindow::updateActionStates()
     m_actions.value(QStringLiteral("file.export.osmx"))->setText(tr("导出勾选图层为 OSMX…"));
     m_actions.value(QStringLiteral("file.export.json"))->setText(tr("导出勾选图层为 JSON…"));
     m_actions.value(QStringLiteral("file.export.normalized"))->setText(tr("导出勾选图层为标准化导航数据…"));
+    if (auto *action = m_actions.value(QStringLiteral("job3.export.sqlite")))
+        action->setText(tr("导出勾选图层为 SQLite 导航数据库…"));
+    if (auto *action = m_actions.value(QStringLiteral("job3.import.postgres")))
+        action->setText(tr("导入勾选图层到 PostgreSQL…"));
 
     auto setEnabled = [this](const char *id, bool enabled) {
         if (QAction *action = m_actions.value(QString::fromLatin1(id)))
@@ -3117,6 +3187,12 @@ void MainWindow::updateActionStates()
                                .arg(m_ctrl->checkedExportFiles().size()));
         action->setStatusTip(action->toolTip());
     }
+    setEnabled("job3.export.sqlite", !busy && !m_ctrl->checkedExportFiles().isEmpty());
+    setEnabled("job3.import.postgres", !busy && !m_ctrl->checkedExportFiles().isEmpty());
+    if (auto *action = m_actions.value(QStringLiteral("job3.export.sqlite")))
+        action->setToolTip(tr("导出左侧勾选图层的路网、拓扑邻接、POI 和名称索引到 SQLite。"));
+    if (auto *action = m_actions.value(QStringLiteral("job3.import.postgres")))
+        action->setToolTip(tr("连接 PostgreSQL，并在指定 schema 中重建导航表后导入。"));
     // 拓扑检查必须先有数据——检查读的是文件本身而不是内存里的汇总数据，
     // 但没有解析过就点它，用户多半是搞错了顺序，直接禁用比弹提示更清楚
     setEnabled("job2.topology.dangling", !busy && hasStats);

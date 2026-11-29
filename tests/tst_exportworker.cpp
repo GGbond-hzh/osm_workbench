@@ -18,6 +18,8 @@
 
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -85,6 +87,7 @@ private slots:
     void exportOsmToOsmx();
     void exportOsmToJson();
     void exportOsmToOsmnav();
+    void exportOsmToSqlite();
     void exportOsmxToOsmx();
     void exportOsmxToJson();
     void missingSourceFails();
@@ -168,6 +171,35 @@ void TstExportWorker::exportOsmToOsmnav()
     QCOMPARE(dataset.pois.first().sourceNodeId, qint64(1004));
     QVERIFY(index.findRoad(2001));
     QVERIFY(index.findPoi(1004));
+}
+
+void TstExportWorker::exportOsmToSqlite()
+{
+    if (!QSqlDatabase::isDriverAvailable(QStringLiteral("QSQLITE")))
+        QSKIP("QSQLITE 驱动不可用");
+    QTemporaryDir dir;
+    const QString outPath = dir.filePath(QStringLiteral("out.sqlite"));
+    const ExportResult r = runExport(QStringLiteral(SAMPLE_OSM_PATH), outPath);
+    QVERIFY2(r.ok, qPrintable(r.message));
+
+    const QString connection = QStringLiteral("tst_exportworker_sqlite");
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+        db.setDatabaseName(outPath);
+        QVERIFY(db.open());
+        QSqlQuery query(db);
+        QVERIFY(query.exec(QStringLiteral("SELECT COUNT(*) FROM nav_roads")));
+        QVERIFY(query.next());
+        QCOMPARE(query.value(0).toInt(), 1);
+        QVERIFY(query.exec(QStringLiteral("SELECT COUNT(*) FROM nav_road_adjacency")));
+        QVERIFY(query.next());
+        QCOMPARE(query.value(0).toInt(), 6);
+        QVERIFY(query.exec(QStringLiteral("SELECT COUNT(*) FROM nav_pois")));
+        QVERIFY(query.next());
+        QCOMPARE(query.value(0).toInt(), 1);
+        db.close();
+    }
+    QSqlDatabase::removeDatabase(connection);
 }
 
 void TstExportWorker::exportOsmxToOsmx()

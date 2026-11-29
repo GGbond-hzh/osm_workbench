@@ -16,7 +16,7 @@
 # 这两个文件的测试目标都得带上同一份实现，否则链接期才会报缺符号。
 set(OSM_APP_LAYERSTYLE ${CMAKE_SOURCE_DIR}/src/app/layerstyle.cpp)
 
-foreach(test_name tst_qualityscore tst_pbfparser tst_model tst_xmlparser tst_io tst_navformat tst_stats tst_topology tst_cleaner tst_attributeclean tst_featureid tst_fields tst_feature tst_crs tst_coordinate_transform tst_datasourceuri tst_memoryprovider tst_providerregistry tst_postgresprovider tst_projectfile)
+foreach(test_name tst_qualityscore tst_pbfparser tst_model tst_xmlparser tst_io tst_navformat tst_navdatabase tst_stats tst_topology tst_cleaner tst_attributeclean tst_featureid tst_fields tst_feature tst_crs tst_coordinate_transform tst_datasourceuri tst_memoryprovider tst_providerregistry tst_postgresprovider tst_projectfile)
     qt_add_executable(${test_name} ${test_name}.cpp)
     target_link_libraries(${test_name} PRIVATE osm_core Qt6::Test)
     add_test(NAME ${test_name} COMMAND ${test_name})

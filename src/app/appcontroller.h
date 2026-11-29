@@ -23,6 +23,7 @@
 #include "editmodel.h"
 #include "vectorlayers.h"
 #include "issuecounts.h"
+#include "io/format/navdatabase.h"
 
 #include <QAbstractItemModel>
 #include <QObject>
@@ -173,6 +174,8 @@ public:
     Q_INVOKABLE void clearStatistics();
     // 合并导出左侧勾选的完整文件到目标路径（.osmx / .json / .osmnav）
     Q_INVOKABLE void exportTo(const QUrl &saveUrl);
+    /** 合并勾选图层并导入 PostgreSQL 的 osmnav schema。 */
+    void importNavigationToPostgres(const osm::nav::PostgresImportOptions &options);
     // 重投影图层（对应 QGIS 的 Reproject Layer）：把 layerId 这一层的全部数据
     // 换算到目标基准面（mode=0）或 Web 墨卡托（mode=1），结果作为一张完整的
     // 只读内存图层加入左侧列表；这一步不写盘。有工作区编辑/清洗结果时转的是
