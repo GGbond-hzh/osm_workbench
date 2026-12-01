@@ -52,8 +52,10 @@ private slots:
     void dragAndZoom();
     void parsedFileProducesMapAndSummary();
     void spatialIndexAndDetailLevels();
+    void indexedQueriesPreservePainterOrder();
     void rendererCancelsObsoleteFrames();
     void layerStyleAppliesToRender();
+    void transparentLineBatchMatchesOriginalComposition();
     void rapidInteractionKeepsLatestView();
     void overviewAcrossGreenwichAndLayerMasks();
     void largeScenePublishesOverviewBeforeDetail();
@@ -349,6 +351,46 @@ void TstMapCanvas::layerStyleAppliesToRender()
     QCOMPARE(app::renderMapFrame(request).image.pixelColor(probe), QColor("#00ff00"));
 }
 
+void TstMapCanvas::transparentLineBatchMatchesOriginalComposition()
+{
+    auto scene = std::make_shared<app::MapScene>();
+    scene->bounds = {true, 0, 0, 1, 1};
+    QPainterPath combined;
+    for (int i = 0; i < 200; ++i) {
+        app::MapFeature line;
+        line.style = app::MapFeature::Road;
+        line.path.moveTo(.1, .5 + (i % 5) * .001);
+        line.path.lineTo(.9, .5);
+        line.bounds = line.path.boundingRect();
+        combined.addPath(line.path);
+        scene->features.append(std::move(line));
+    }
+    QVERIFY(app::prepareMapScene(*scene));
+    auto style = app::defaultLayerStyle(false);
+    style.customized = true;
+    style.opacity = .5;
+    const auto &symbol = style.symbol(int(app::MapFeature::Road));
+    QColor color = symbol.stroke;
+    color.setAlphaF(color.alphaF() * symbol.opacity * style.opacity);
+    QPen pen(color, symbol.width, symbol.lineStyle, Qt::RoundCap, Qt::RoundJoin);
+    pen.setCosmetic(true);
+    app::MapRenderRequest request;
+    request.fileLayers = {{"roads", scene, 2, app::makeStylePtr(style)}};
+    request.size = QSize(200, 200);
+    request.transform = QTransform(200, 0, 0, -200, 0, 200);
+    request.labelOptions.enabled = false;
+    QImage reference(request.size, QImage::Format_ARGB32_Premultiplied);
+    reference.fill(Qt::transparent);
+    QPainter painter(&reference);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setWorldTransform(request.transform);
+    painter.setPen(pen);
+    painter.setBrush(Qt::NoBrush);
+    painter.drawPath(combined);
+    painter.end();
+    QCOMPARE(app::renderMapFrame(request).image, reference);
+}
+
 void TstMapCanvas::overviewAcrossGreenwichAndLayerMasks()
 {
     auto scene = std::make_shared<app::MapScene>();
@@ -404,6 +446,52 @@ void TstMapCanvas::largeScenePublishesOverviewBeforeDetail()
     QVERIFY(frames.last().complete);
     QVERIFY(frames.first().image.pixelColor(150, 150).alpha() > 0);
     QVERIFY(frames.last().image.pixelColor(150, 150).alpha() > 0);
+    frames.clear();
+    request.needsOverview = false;
+    worker.render(request);
+    QCOMPARE(frames.size(), 1);
+    QVERIFY(frames.first().complete);
+}
+
+void TstMapCanvas::indexedQueriesPreservePainterOrder()
+{
+    app::MapScene scene;
+    scene.bounds = {true, 0, 0, 64, 64};
+    for (int i = 0; i < 2000; ++i) {
+        app::MapFeature feature;
+        feature.id = i + 1;
+        feature.style = app::MapFeature::Road;
+        feature.tags = {{"highway", "residential"}, {"name", QString::number(i)}};
+        const QPointF start((i * 17) % 61, (i * 29) % 61);
+        feature.path.moveTo(start);
+        feature.path.lineTo(i % 13 == 0 ? QPointF(64, 64)
+                                      : start + QPointF(i % 4, i % 7));
+        feature.bounds = feature.path.boundingRect();
+        scene.features.append(std::move(feature));
+    }
+    QVERIFY(app::prepareMapScene(scene));
+    QVERIFY(!scene.largeFeatures.isEmpty());
+    QVERIFY(!scene.labels.isEmpty());
+    // Independent reference: expand the grid then sort/unique, as a conservative
+    // spatial query must include boundary cells, large shapes and zero-area lines.
+    const auto expected = [&](const auto &grid, const auto &large, const QRectF &view) {
+        QVector<int> ids = large;
+        const auto cells = app::MapScene::cellsFor(scene.bounds, view);
+        for (int y = cells.top(); y <= cells.bottom(); ++y)
+            for (int x = cells.left(); x <= cells.right(); ++x)
+                ids += grid[y * app::MapScene::GridSize + x];
+        std::sort(ids.begin(), ids.end());
+        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+        return ids;
+    };
+    for (int i = 0; i < 32; ++i) {
+        const QRectF view(i, i / 2.0, 63 - i, 48 - i);
+        QCOMPARE(scene.queryFeatures(view), expected(scene.featureCells, scene.largeFeatures, view));
+        QCOMPARE(scene.queryLabels(view), expected(scene.labelCells, scene.labelLarge, view));
+    }
+    QCOMPARE(scene.queryFeatures(QRectF(0, 0, 64, 64)).size(), scene.features.size());
+    QVERIFY(scene.queryFeatures(QRectF(70, 70, 1, 1)).isEmpty());
+    QVERIFY(scene.queryLabels(QRectF(70, 70, 1, 1)).isEmpty());
 }
 
 void TstMapCanvas::rapidInteractionKeepsLatestView()

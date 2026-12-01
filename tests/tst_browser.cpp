@@ -509,6 +509,9 @@ void TestBrowser::databaseTableMimeRoundTrip()
 
 void TestBrowser::sqliteTableContextMenuAndPayload()
 {
+#ifndef OSM_WB_HAVE_SQLITE
+    QSKIP("SQLite development files were not found at build time");
+#endif
     const QString path = mTempDir.filePath(QStringLiteral("catalog2.sqlite"));
     QFile file(path);
     QVERIFY(file.open(QIODevice::WriteOnly));

@@ -20,6 +20,8 @@ struct MapRenderRequest {
     double zoom = 1;
     int layers = 7;
     bool dark = false;
+    // A transformed cached frame already gives context during navigation.
+    bool needsOverview = true;
     LabelPlacementOptions labelOptions;
 };
 

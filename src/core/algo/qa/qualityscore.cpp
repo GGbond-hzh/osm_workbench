@@ -229,9 +229,9 @@ QualityReport scoreQuality(const OsmData &data, const TopologyReport &topology,
         auto previous = data.nodes.constEnd();
         for (qint64 id : way.nodeIds) {
             if (!tick()) return fail(QStringLiteral("质量评分已取消"));
-            reference(0, way.id, id, data.nodes.contains(id));
-            if (id != way.nodeIds.first()) distinct = true;
             const auto current = data.nodes.constFind(id);
+            reference(0, way.id, id, current != data.nodes.constEnd());
+            if (id != way.nodeIds.first()) distinct = true;
             if (previous != data.nodes.constEnd() && current != data.nodes.constEnd()
                 && validCoordinate(*previous) && validCoordinate(*current)) {
                 ++segments.checked;

@@ -1,5 +1,7 @@
 # OSM 数据工作台（osm_workbench）
 
+性能优化（2026-12-01）：密集空间查询使用位图去重；不透明道路采用小批次绘制，半透明道路保留原有混合分组；标注先裁剪可见线段并支持取消；首次地图请求立即调度，导航复用已有画面；导出复用有效解析缓存。实测数据、适用范围与复测命令见 [性能验证报告](docs/reports/performance-20261201.txt)。速度比较请使用 Release 构建。
+
 可选增强：[离线道路参照与提取证据](docs/design/quality-evidence.md)支持参考覆盖率、匹配道路位置偏差和缺失引用边界核对。GUI 在“评分方案与参数…”选择证据清单，CLI 使用 `--quality-evidence manifest.json`；默认独立展示，显式设置 `roadReference.scoreAccuracy: true` 后，道路参照符合率参与准确性维度和参考总分。[天地图分块评分流程](docs/design/reference-road-scoring.md)支持本地已有图幅和独立复算；不把参照符合率解释为实地真值准确率。`data/sample/quality-evidence` 提供人工合成样例验证流程。
 
 [本地复核工具](docs/design/quality-local-validation.md)支持 PBF 头部来源声明核查、固定时点的参数敏感性实验，以及缺失引用分类与对象 ID 样例。CLI 使用 `--quality-at` 固定评价时点；这些复核结果不冒充现实准确率或已校准参数。

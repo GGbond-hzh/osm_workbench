@@ -1,4 +1,5 @@
 #include "exportworker.h"
+#include "io/datacache.h"
 #include "io/format/osmbinaryreader.h"
 #include "io/format/osmbinarywriter.h"
 #include "io/format/osmjsonexporter.h"
@@ -164,6 +165,10 @@ void ExportWorker::run()
                 // 的结果。这一支走到文件读取就等于把清洗结果丢了
                 (i == 0 ? data : incoming) = *snapshot;
                 ++fromWorkspace;
+            } else if (const auto cached = osm::io::cachedParsedData(path)) {
+                // The cache validates canonical path, size and modification time.
+                // Qt containers share storage until merge needs to change them.
+                (i == 0 ? data : incoming) = *cached;
             } else {
                 QFile file(path);
                 if (!file.open(QIODevice::ReadOnly)) { fail(tr("无法打开源文件 %1：%2").arg(path, file.errorString())); return; }

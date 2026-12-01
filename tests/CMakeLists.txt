@@ -376,3 +376,15 @@ qt_add_executable(label_preview
 )
 target_include_directories(label_preview PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
 target_link_libraries(label_preview PRIVATE osm_core Qt6::Gui)
+
+# Repeatable rendering/query timings; deliberately excluded from CTest.
+qt_add_executable(map_benchmark mapbenchmark.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapscene.cpp
+    ${OSM_APP_LAYERSTYLE}
+    ${CMAKE_SOURCE_DIR}/src/app/mapindex.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/maprenderer.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/mapoverview.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/labelplacer.cpp)
+target_include_directories(map_benchmark PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(map_benchmark PRIVATE osm_core Qt6::Gui)
