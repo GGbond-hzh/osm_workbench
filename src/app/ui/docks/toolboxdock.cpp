@@ -95,6 +95,8 @@ ToolboxDock::ToolboxDock(const QHash<QString, QAction *> &actions,
     for (const FeatureSpec &spec : FeatureCatalog::all()) {
         // Keep implemented and planned processing modules. Ordinary workspace
         // commands stay in the menus/toolbars, sharing their existing actions.
+        if (!spec.toolboxVisible)
+            continue;
         if (spec.id.startsWith(QLatin1String("edit.")) ||
             (spec.job != FeatureJob::Job2CleanQa && spec.job != FeatureJob::Job3GeoExport &&
              spec.job != FeatureJob::Job4Toolkit)) continue;
@@ -107,8 +109,6 @@ ToolboxDock::ToolboxDock(const QHash<QString, QAction *> &actions,
         else if (spec.id.startsWith(QLatin1String("job2.clean."))) group = tr("数据质量/自动清洗");
         else if (spec.id.startsWith(QLatin1String("job2."))) group = tr("数据检查");
         else if (spec.id.startsWith(QLatin1String("job3.coord."))) group = tr("坐标与投影");
-        else if (spec.job == FeatureJob::Job3GeoExport) group = tr("格式与导出");
-        else if (spec.id.startsWith(QLatin1String("file.export."))) group = tr("格式与导出");
         else if (spec.id.startsWith(QLatin1String("tool."))) group = tr("地图工具");
         else if (spec.job == FeatureJob::Job4Toolkit) group = tr("效率与配置");
         else if (spec.id.startsWith(QLatin1String("edit."))) group = tr("要素编辑");
@@ -159,7 +159,7 @@ ToolboxDock::ToolboxDock(const QHash<QString, QAction *> &actions,
         sync();
     }
     const QStringList order = {tr("数据检查"), tr("数据质量"), tr("地图工具"), tr("要素编辑"),
-        tr("坐标与投影"), tr("格式与导出"), tr("文件与工程"), tr("视图与布局"),
+        tr("坐标与投影"), tr("文件与工程"), tr("视图与布局"),
         tr("效率与配置"), tr("帮助")};
     int position = 0;
     for (const auto &name : order) {

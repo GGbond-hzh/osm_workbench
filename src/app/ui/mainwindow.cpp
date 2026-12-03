@@ -443,9 +443,13 @@ void MainWindow::buildMenus()
 
     // ---------------- 帮助 ----------------
     QMenu *helpMenu = bar->addMenu(tr("帮助"));
+    helpMenu->setObjectName(QStringLiteral("HelpMenu"));
     helpMenu->addAction(m_actions.value(QStringLiteral("help.manual")));
+    // 作业4 的操作引导与用户手册从工具箱「效率与配置」移到帮助菜单
+    helpMenu->addAction(m_actions.value(QStringLiteral("job4.ux.guide")));
     helpMenu->addAction(m_actions.value(QStringLiteral("help.roadmap")));
     helpMenu->addAction(m_actions.value(QStringLiteral("help.shortcuts")));
+    helpMenu->addAction(m_actions.value(QStringLiteral("job4.docs.manual")));
     helpMenu->addSeparator();
     helpMenu->addAction(m_actions.value(QStringLiteral("help.about")));
 }
@@ -707,6 +711,11 @@ void MainWindow::buildDocks()
             [this](int kind) { actReprojectLayer(kind); });
     connect(m_layersDock, &LayersDock::exportLayerRequested, this,
             &MainWindow::actExportVectorLayer);
+    // 右键导出子菜单：等 QMenu 关闭后再开保存/规划对话框
+    connect(m_layersDock, &LayersDock::exportLayerFormatRequested, this,
+            &MainWindow::actExportLayer, Qt::QueuedConnection);
+    connect(m_layersDock, &LayersDock::featureRequested, this,
+            &MainWindow::triggerFeature, Qt::QueuedConnection);
 }
 
 void MainWindow::buildStatusBar()
@@ -1891,43 +1900,86 @@ void MainWindow::actCancel()
 
 void MainWindow::actExport(const QString &format)
 {
-    if (m_editorDock->hasPendingChanges()) {
-        m_editorDock->show();m_editorDock->raise();
-        showNotice(this,QMessageBox::Information,tr("请先应用属性"),tr("右侧表单中还有尚未应用的内容。请先点击“应用到工作区”，再导出左侧勾选文件。"));return;
+    exportFileLayers({}, format);
+}
+
+void MainWindow::actExportLayer(const QString &layerId, const QString &format)
+{
+    // 规划中的格式与格式说明：交给功能目录统一弹规划/说明对话框
+    if (format.startsWith(QLatin1String("job3."))) {
+        triggerFeature(format);
+        return;
     }
-    const auto sources = m_ctrl->checkedExportFiles();
-    if (sources.isEmpty()) {
-        showNotice(this, QMessageBox::Information, tr("尚无数据"),
-                   tr("请先在左侧勾选需要导出的文件图层。"));
+    for (const auto &layer : m_ctrl->fileLayers()) {
+        if (layer.id == layerId) {
+            exportFileLayers({ layerId }, format);
+            return;
+        }
+    }
+    actExportVectorLayerAs(layerId, format);
+}
+
+void MainWindow::exportFileLayers(const QStringList &layerIds, const QString &format)
+{
+    if (m_editorDock->hasPendingChanges()) {
+        m_editorDock->show(); m_editorDock->raise();
+        showNotice(this, QMessageBox::Information, tr("请先应用属性"),
+                   tr("右侧表单中还有尚未应用的内容。请先点击“应用到工作区”，再导出。"));
         return;
     }
 
-    // 清洗/编辑过的图层如果没勾选，导出里就不会包含它——用户看到的仍是源文件的
-    // 内容，很容易误判成「清洗没生效」。先讲清楚再动手
-    const auto skipped = m_ctrl->unexportedModifiedLayers();
-    if (!skipped.isEmpty()) {
-        const bool go = askConfirm(
-            this, tr("有修改未勾选"),
-            tr("以下图层含工作区修改（编辑或自动清洗结果），但没有勾选，不会被导出：\n%1\n\n"
-               "这些修改仍保留在工作区，勾选后重新导出即可。\n"
-               "是否继续导出当前勾选的 %2 个图层？")
-                .arg(skipped.join(QLatin1Char('\n')))
-                .arg(sources.size()),
-            tr("继续导出"), tr("回去勾选"));
-        if (!go)
+    const bool singleLayer = !layerIds.isEmpty();
+    QStringList sources;
+    if (singleLayer) {
+        for (const auto &layer : m_ctrl->fileLayers()) {
+            if (layer.id != layerIds.first())
+                continue;
+            if (!layer.data || !layer.error.isEmpty()) {
+                showNotice(this, QMessageBox::Information, tr("无法导出"),
+                           tr("该文件图层尚未成功解析：%1。").arg(layer.path));
+                return;
+            }
+            sources.append(layer.path);
+            break;
+        }
+        if (sources.isEmpty()) {
+            showNotice(this, QMessageBox::Information, tr("无法导出"),
+                       tr("找不到该图层，请刷新图层列表后重试。"));
             return;
+        }
+    } else {
+        sources = m_ctrl->checkedExportFiles();
+        if (sources.isEmpty()) {
+            showNotice(this, QMessageBox::Information, tr("尚无数据"),
+                       tr("请先在左侧勾选需要导出的文件图层。"));
+            return;
+        }
+
+        // 清洗/编辑过的图层如果没勾选，导出里就不会包含它——用户看到的仍是源文件
+        // 的内容，很容易误判成「清洗没生效」。先讲清楚再动手
+        const auto skipped = m_ctrl->unexportedModifiedLayers();
+        if (!skipped.isEmpty()) {
+            const bool go = askConfirm(
+                this, tr("有修改未勾选"),
+                tr("以下图层含工作区修改（编辑或自动清洗结果），但没有勾选，不会被导出：\n%1\n\n"
+                   "这些修改仍保留在工作区，勾选后重新导出即可。\n"
+                   "是否继续导出当前勾选的 %2 个图层？")
+                    .arg(skipped.join(QLatin1Char('\n')))
+                    .arg(sources.size()),
+                tr("继续导出"), tr("回去勾选"));
+            if (!go)
+                return;
+        }
     }
 
-    // format 为空 = 「由用户在对话框里选」：工具栏的「导出…」走这条，过滤列表里
-    // 同时给出三种格式，第一项是对话框默认选中的那个。非空 = 菜单里
-    // 指定的 OSMX、JSON 或标准化导航数据格式。
+    // format 为空 = 「由用户在对话框里选」：过滤列表里同时给出三种格式，第一项
+    // 是默认选中的那个。非空 = 右键菜单/工具栏指定的 OSMX、JSON 或导航格式。
     const bool chooseInDialog = format.isEmpty();
 
     QString filter;
     QString defaultSuffix;
     QString caption;
     if (chooseInDialog) {
-        // 过滤器之间用 ';;' 分隔，第一项为默认项，默认后缀须与之保持一致
         filter = tr("OSMX 二进制中间格式 (*.osmx);;JSON 调试文件 (*.json);;");
         filter += tr("标准化导航数据 (*.osmnav)");
         defaultSuffix = QStringLiteral("osmx");
@@ -1948,10 +2000,13 @@ void MainWindow::actExport(const QString &format)
         }
     }
 
-    caption = tr("导出左侧勾选的 %1 个文件图层（合并为一个文件）").arg(sources.size());
+    caption = singleLayer
+                  ? tr("导出图层「%1」").arg(QFileInfo(sources.first()).fileName())
+                  : tr("导出左侧勾选的 %1 个文件图层（合并为一个文件）").arg(sources.size());
     const QFileInfo source(sources.first());
     const QString suggested = source.absolutePath() + QLatin1Char('/')
-                              + (sources.size() > 1 ? QStringLiteral("merged_layers") : source.completeBaseName())
+                              + (sources.size() > 1 ? QStringLiteral("merged_layers")
+                                                    : source.completeBaseName())
                               + QLatin1Char('.') + defaultSuffix;
 
     QString selectedFilter;
@@ -1960,9 +2015,8 @@ void MainWindow::actExport(const QString &format)
     if (path.isEmpty())
         return;
 
-    // 最终写哪种格式，以用户实际敲进去的后缀为准；没写后缀（或写了个双方都不认的
-    // 后缀）时，退回他在对话框里选中的过滤器，再退不回就用默认格式。口径必须与
-    // ExportWorker 一致——那边也是纯按输出文件后缀分派（exportworker.cpp:108）。
+    // 最终写哪种格式，以用户实际敲进去的后缀为准；没写后缀时退回过滤器，再退
+    // 回默认格式。口径与 ExportWorker 一致——那边也是按输出文件后缀分派。
     QString suffix = QFileInfo(path).suffix().toLower();
     const bool known = (suffix == QLatin1String("osmx") || suffix == QLatin1String("json")
                         || suffix == QLatin1String("osmnav"));
@@ -1979,10 +2033,17 @@ void MainWindow::actExport(const QString &format)
 
     const QString formatName = suffix == QLatin1String("osmnav") ? tr("标准化导航数据 .osmnav")
                            : suffix == QLatin1String("json") ? tr("JSON") : tr("OSMX");
-    addEvent(tr("导出左侧勾选的 %1 个完整文件图层，合并为 %2 → %3")
-                 .arg(sources.size()).arg(formatName, QFileInfo(path).fileName()),
+    addEvent(singleLayer
+                 ? tr("导出图层「%1」为 %2 → %3")
+                       .arg(QFileInfo(sources.first()).fileName(), formatName,
+                            QFileInfo(path).fileName())
+                 : tr("导出左侧勾选的 %1 个完整文件图层，合并为 %2 → %3")
+                       .arg(sources.size()).arg(formatName, QFileInfo(path).fileName()),
              EventKind::Info);
-    m_ctrl->exportTo(QUrl::fromLocalFile(path));
+    if (singleLayer)
+        m_ctrl->exportLayerTo(layerIds.first(), QUrl::fromLocalFile(path));
+    else
+        m_ctrl->exportTo(QUrl::fromLocalFile(path));
 }
 
 void MainWindow::actToggleTheme()
@@ -2537,6 +2598,11 @@ void MainWindow::onVectorLayerExportFailed(const QString &message)
 
 void MainWindow::actExportVectorLayer(const QString &layerId)
 {
+    actExportVectorLayerAs(layerId, QString());
+}
+
+void MainWindow::actExportVectorLayerAs(const QString &layerId, const QString &format)
+{
     if (m_ctrl->busy()) {
         showNotice(this, QMessageBox::Information, tr("请稍候"),
                    tr("有任务正在运行，请等它结束后再导出。"));
@@ -2569,12 +2635,24 @@ void MainWindow::actExportVectorLayer(const QString &layerId)
             break;
         }
     }
-    const QString suggested = directory + QLatin1Char('/') + baseName + QStringLiteral(".csv");
+
+    QString filter;
+    QString defaultSuffix = QStringLiteral("csv");
+    if (format == QLatin1String("osmx")) {
+        filter = tr("OSMX 中间格式 (*.osmx)");
+        defaultSuffix = QStringLiteral("osmx");
+    } else if (format == QLatin1String("json")) {
+        filter = tr("JSON 调试导出 (*.json)");
+        defaultSuffix = QStringLiteral("json");
+    } else {
+        filter = tr("CSV 点表 (*.csv);;OSMX 中间格式 (*.osmx);;JSON 调试导出 (*.json);;所有文件 (*)");
+    }
+    const QString suggested = directory + QLatin1Char('/') + baseName
+                              + QLatin1Char('.') + defaultSuffix;
 
     QString selectedFilter;
     const QString path = QFileDialog::getSaveFileName(
-        this, tr("导出图层（%1）").arg(layer->crsAuthId), suggested,
-        tr("CSV 点表 (*.csv);;OSMX 中间格式 (*.osmx);;JSON 调试导出 (*.json);;所有文件 (*)"),
+        this, tr("导出图层（%1）").arg(layer->crsAuthId), suggested, filter,
         &selectedFilter);
     if (path.isEmpty())
         return;
@@ -2586,7 +2664,7 @@ void MainWindow::actExportVectorLayer(const QString &layerId)
         else if (selectedFilter.contains(QStringLiteral("json")))
             finalPath += QStringLiteral(".json");
         else
-            finalPath += QStringLiteral(".csv");
+            finalPath += QLatin1Char('.') + defaultSuffix;
     }
 
     addEvent(tr("开始导出图层：%1 → %2")
@@ -3262,49 +3340,67 @@ void MainWindow::arrangeComponentDocks()
         removeDockWidget(dock);
         dock->setAllowedAreas(Qt::AllDockWidgetAreas);
     }
+
+    // ---- 左侧：文件浏览 + 图层列表 ----
     addDockWidget(Qt::LeftDockWidgetArea, m_layersDock);
-    addDockWidget(Qt::LeftDockWidgetArea, m_overviewDock);
-    splitDockWidget(m_layersDock, m_overviewDock, Qt::Vertical);
+    addDockWidget(Qt::LeftDockWidgetArea, m_browserDock);
     tabifyDockWidget(m_layersDock, m_browserDock);
-    tabifyDockWidget(m_overviewDock, m_tagsDock);
-    tabifyDockWidget(m_overviewDock, m_propertiesDock);
-    tabifyDockWidget(m_overviewDock, m_featureInfoDock);
-    m_overviewDock->setMinimumWidth(240);
+    m_layersDock->setMinimumWidth(200);
     m_layersDock->show();
     m_browserDock->show();
     m_layersDock->raise();
-    m_overviewDock->show();
-    m_overviewDock->raise();
+
+    // ---- 右侧：五个顶部组件统一停靠 ------------------------------------
+    // 注意每个 dock 必须先 addDockWidget 再加入标签组，否则 Qt 会把它当成
+    // 没有父窗口的浮窗（曾导致左上角多出一个窗口）。
     addDockWidget(Qt::RightDockWidgetArea, m_toolboxDock);
-    // 坐标面板必须先加入停靠区再 tabify；否则 Qt 会把它当成一个没有父窗口的
-    // 浮窗放到屏幕左上角（就是「左上角多出来一个窗口」）。默认隐藏，用到时
-    // 由 actCoordinateTool() 显示。
     addDockWidget(Qt::RightDockWidgetArea, m_coordinateDock);
+    addDockWidget(Qt::RightDockWidgetArea, m_roadmapDock);
     tabifyDockWidget(m_toolboxDock, m_coordinateDock);
+    tabifyDockWidget(m_toolboxDock, m_roadmapDock);
+
+    addDockWidget(Qt::RightDockWidgetArea, m_overviewDock);
+    splitDockWidget(m_toolboxDock, m_overviewDock, Qt::Vertical);
+    m_overviewDock->setMinimumWidth(240);
+
+    addDockWidget(Qt::RightDockWidgetArea, m_tagsDock);
+    addDockWidget(Qt::RightDockWidgetArea, m_propertiesDock);
+    addDockWidget(Qt::RightDockWidgetArea, m_featureInfoDock);
+    tabifyDockWidget(m_overviewDock, m_tagsDock);
+    tabifyDockWidget(m_overviewDock, m_propertiesDock);
+    tabifyDockWidget(m_overviewDock, m_featureInfoDock);
+
+    addDockWidget(Qt::RightDockWidgetArea, m_qualityDashboardDock);
+    splitDockWidget(m_overviewDock, m_qualityDashboardDock, Qt::Vertical);
+    addDockWidget(Qt::RightDockWidgetArea, m_editorDock);
+    addDockWidget(Qt::RightDockWidgetArea, m_allChecksDock);
+    tabifyDockWidget(m_qualityDashboardDock, m_editorDock);
+    tabifyDockWidget(m_qualityDashboardDock, m_allChecksDock);
+
     m_toolboxDock->show();
     m_toolboxDock->raise();
-    m_coordinateDock->hide();
-
-    // Only result tables share the lower tray. They appear when a check is run.
-    addDockWidget(Qt::BottomDockWidgetArea, m_allChecksDock);
-    for (QDockWidget *dock : {static_cast<QDockWidget *>(m_topologyDock),
-                             static_cast<QDockWidget *>(m_attributeDock),
-                             static_cast<QDockWidget *>(m_eventDock)})
-        tabifyDockWidget(m_allChecksDock, dock);
-
-    const QRect area = screen() ? screen()->availableGeometry() : QRect(0, 0, 1280, 800);
-    const QList<QPair<QDockWidget *, QSize>> floating = {
-        {m_qualityDashboardDock, QSize(720, 720)}, {m_editorDock, QSize(460, 680)},
-        {m_roadmapDock, QSize(760, 600)}
-    };
-    for (const auto &component : floating) {
-        auto *dock = component.first;
-        addDockWidget(Qt::RightDockWidgetArea, dock);
-        dock->setFloating(true);
-        dock->resize(component.second.boundedTo(area.size() - QSize(48, 80)));
-        dock->move(area.center() - QPoint(dock->width() / 2, dock->height() / 2));
+    m_overviewDock->show();
+    m_overviewDock->raise();
+    for (QDockWidget *dock : { static_cast<QDockWidget *>(m_coordinateDock),
+                               static_cast<QDockWidget *>(m_roadmapDock),
+                               static_cast<QDockWidget *>(m_tagsDock),
+                               static_cast<QDockWidget *>(m_propertiesDock),
+                               static_cast<QDockWidget *>(m_featureInfoDock),
+                               static_cast<QDockWidget *>(m_qualityDashboardDock),
+                               static_cast<QDockWidget *>(m_editorDock),
+                               static_cast<QDockWidget *>(m_allChecksDock) })
         dock->hide();
-    }
+
+    // ---- 底部：问题/结果明细托盘 ----
+    addDockWidget(Qt::BottomDockWidgetArea, m_topologyDock);
+    addDockWidget(Qt::BottomDockWidgetArea, m_attributeDock);
+    addDockWidget(Qt::BottomDockWidgetArea, m_eventDock);
+    tabifyDockWidget(m_topologyDock, m_attributeDock);
+    tabifyDockWidget(m_topologyDock, m_eventDock);
+    for (QDockWidget *dock : { static_cast<QDockWidget *>(m_topologyDock),
+                               static_cast<QDockWidget *>(m_attributeDock),
+                               static_cast<QDockWidget *>(m_eventDock) })
+        dock->hide();
 }
 
 void MainWindow::resetLayout()
@@ -3404,10 +3500,10 @@ void MainWindow::showEvent(QShowEvent *event)
 // （地板）与窗口尺寸约束，两者配合才能既给出合理默认值，又允许用户拖动。
 void MainWindow::applyDefaultDockSizes()
 {
-    resizeDocks({m_layersDock, m_overviewDock}, {260, 260}, Qt::Horizontal);
-    resizeDocks({m_layersDock, m_overviewDock}, {320, 240}, Qt::Vertical);
-    resizeDocks({m_toolboxDock}, {290}, Qt::Horizontal);
-    resizeDocks({m_allChecksDock}, {250}, Qt::Vertical);
+    resizeDocks({m_layersDock}, {260}, Qt::Horizontal);
+    resizeDocks({m_toolboxDock}, {340}, Qt::Horizontal);
+    resizeDocks({m_toolboxDock, m_overviewDock}, {300, 300}, Qt::Vertical);
+    resizeDocks({m_topologyDock}, {250}, Qt::Vertical);
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)

@@ -514,16 +514,76 @@ void AppController::exportTo(const QUrl &saveUrl)
         emit exportFailed(tr("未选择导出文件"));
         return;
     }
-
     for (const auto &layer : m_fileLayers) {
         const QFileInfo source(layer.path), output(outputPath);
-        if (source.absoluteFilePath().compare(output.absoluteFilePath(),Qt::CaseInsensitive)==0 ||
-            (output.exists()&&source.canonicalFilePath()==output.canonicalFilePath())) {
-            emit exportFailed(tr("不能覆盖工作区中的源文件，请选择新的导出文件名。"));return;
+        if (source.absoluteFilePath().compare(output.absoluteFilePath(), Qt::CaseInsensitive) == 0
+            || (output.exists() && source.canonicalFilePath() == output.canonicalFilePath())) {
+            emit exportFailed(tr("不能覆盖工作区中的源文件，请选择新的导出文件名。"));
+            return;
         }
     }
-    m_exportLayerIds.clear();
-    for (const auto &layer : m_fileLayers) if (layer.visible) m_exportLayerIds.append(layer.id);
+
+    QStringList ids;
+    for (const auto &layer : m_fileLayers)
+        if (layer.visible)
+            ids.append(layer.id);
+    startExport(ids, outputPath);
+}
+
+void AppController::exportLayerTo(const QString &layerId, const QUrl &saveUrl)
+{
+    if (busy()) {
+        emit exportFailed(tr("有任务正在运行（解析/检查/清洗/导出），请等它结束后再导出。"));
+        return;
+    }
+    const int index = layerIndex(layerId);
+    if (index < 0) {
+        emit exportFailed(tr("找不到该图层，请刷新图层列表后重试。"));
+        return;
+    }
+    const app::FileLayer &layer = m_fileLayers.at(index);
+    if (!layer.error.isEmpty() || !layer.data) {
+        emit exportFailed(tr("该文件图层尚未成功解析，无法导出：%1").arg(layer.path));
+        return;
+    }
+    const QString outputPath = saveUrl.isLocalFile() ? saveUrl.toLocalFile() : saveUrl.toString();
+    if (outputPath.isEmpty()) {
+        emit exportFailed(tr("未选择导出文件"));
+        return;
+    }
+    for (const auto &sourceLayer : m_fileLayers) {
+        const QFileInfo source(sourceLayer.path), output(outputPath);
+        if (source.absoluteFilePath().compare(output.absoluteFilePath(), Qt::CaseInsensitive) == 0
+            || (output.exists() && source.canonicalFilePath() == output.canonicalFilePath())) {
+            emit exportFailed(tr("不能覆盖工作区中的源文件，请选择新的导出文件名。"));
+            return;
+        }
+    }
+    startExport({ layerId }, outputPath);
+}
+
+bool AppController::fileLayerExportable(const QString &layerId) const
+{
+    const int index = layerIndex(layerId);
+    return index >= 0 && m_fileLayers.at(index).data
+           && m_fileLayers.at(index).error.isEmpty();
+}
+
+void AppController::startExport(const QStringList &layerIds, const QString &outputPath)
+{
+    m_exportLayerIds = layerIds;
+    QStringList sources;
+    QHash<QString, std::shared_ptr<const osm::OsmData>> snapshots;
+    for (const auto &layer : m_fileLayers) {
+        if (!layerIds.contains(layer.id))
+            continue;
+        sources.append(layer.path);
+        // 快照按路径挂上去：凡是「已被编辑或已自动清洗」的图层，导出时都用工作区
+        // 那份数据，而不是回源文件重新读一遍。漏掉一条就会导出原始数据
+        if (layer.editedData)
+            snapshots.insert(layer.path, layer.editedData);
+    }
+
     const bool navigationExport = QFileInfo(outputPath).suffix().compare(
         QLatin1String("osmnav"), Qt::CaseInsensitive) == 0;
     setTaskPhase(navigationExport ? tr("导出标准化导航数据") : tr("导出文件"));
@@ -534,11 +594,6 @@ void AppController::exportTo(const QUrl &saveUrl)
 
     m_exportWorker = new ExportWorker;
     m_exportWorker->setSourceFiles(sources);
-    // 快照按路径挂上去：凡是「已被编辑或已自动清洗」的图层，导出时都用工作区
-    // 那份数据，而不是回源文件重新读一遍。漏掉一条就会导出原始数据
-    QHash<QString, std::shared_ptr<const osm::OsmData>> snapshots;
-    for (const auto &layer : m_fileLayers)
-        if (layer.visible && layer.editedData) snapshots.insert(layer.path, layer.editedData);
     m_exportWorker->setSnapshots(snapshots);
     m_exportWorker->setOutputFile(outputPath);
     m_exportThread = new QThread(this);

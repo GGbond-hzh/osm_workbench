@@ -150,6 +150,7 @@ qt_add_executable(tst_layers
     ${CMAKE_SOURCE_DIR}/src/app/allchecksworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/attributeworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/filelayers.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/featurecatalog.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/docks/allchecksdock.cpp
     ${CMAKE_SOURCE_DIR}/src/app/parseworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/exportworker.cpp
