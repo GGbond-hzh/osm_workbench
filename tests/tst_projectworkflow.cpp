@@ -191,8 +191,9 @@ private slots:
         auto *workspaceBar = window.findChild<QToolBar *>("ToolBar_workspace"); QVERIFY(workspaceBar);
         QVERIFY(workspaceBar->actions().contains(pan));
         pan->trigger(); QVERIFY(pan->isChecked());
-        search->setText(QStringLiteral("批量处理"));
-        QCOMPARE(visibleTools(), QStringList{QStringLiteral("job4.batch.process")});
+        // 批量处理已实现，点它会开批量对话框；规划对话框/收藏仍用未实现的「数据对比」
+        search->setText(QStringLiteral("数据对比"));
+        QCOMPARE(visibleTools(), QStringList{QStringLiteral("job4.compare.diff")});
         bool plannedDialogOpened = false;
         QTimer::singleShot(0, &window, [&] {
             if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
@@ -204,9 +205,9 @@ private slots:
         auto *favorite = toolbox->findChild<QToolButton *>("ToggleToolFavorite"); QVERIFY(favorite);
         favorite->click();
         auto *favorites = toolbox->findChild<QToolButton *>("FavoriteTools"); QVERIFY(favorites);
-        QCOMPARE(favorites->menu()->actions().first()->data().toString(), QStringLiteral("job4.batch.process"));
+        QCOMPARE(favorites->menu()->actions().first()->data().toString(), QStringLiteral("job4.compare.diff"));
         auto *recent = toolbox->findChild<QToolButton *>("RecentTools"); QVERIFY(recent);
-        QTRY_COMPARE(recent->menu()->actions().first()->data().toString(), QStringLiteral("job4.batch.process"));
+        QTRY_COMPARE(recent->menu()->actions().first()->data().toString(), QStringLiteral("job4.compare.diff"));
         search->clear();
         // 帮助菜单收编了操作引导与用户手册（仍是规划条目）
         auto *helpMenu = window.findChild<QMenu *>(QStringLiteral("HelpMenu"));
@@ -223,7 +224,7 @@ private slots:
         AppController restoredController;
         app::MainWindow restored(&restoredController); restored.show();
         auto *restoredFavorites = restored.findChild<QToolButton *>("FavoriteTools"); QVERIFY(restoredFavorites);
-        QCOMPARE(restoredFavorites->menu()->actions().first()->data().toString(), QStringLiteral("job4.batch.process"));
+        QCOMPARE(restoredFavorites->menu()->actions().first()->data().toString(), QStringLiteral("job4.compare.diff"));
         auto *restoredScore = restored.findChild<QDockWidget *>("QualityDashboardDock");
         QVERIFY(!restoredScore->isFloating());
         QCOMPARE(restored.dockWidgetArea(restoredScore), Qt::BottomDockWidgetArea);
