@@ -20,6 +20,7 @@
 #include "io/format/osmjsonexporter.h"
 #include "io/format/navdata.h"
 #include "io/format/navwriter.h"
+#include "io/format/spatialexport.h"
 #include "data/osm/osmdata.h"
 #include "io/parser/osmparser.h"
 #include "algo/qa/topologycheck.h"
@@ -33,6 +34,8 @@
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QDir>
+#include <QSet>
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -775,6 +778,10 @@ int main(int argc, char *argv[])
     parser.addOption(outputOpt);
     parser.addOption(jsonOpt);
     parser.addOption(navOpt);
+    const QCommandLineOption geoOpt("geojson", "导出空间要素与标签到 GeoJSON", "file");
+    const QCommandLineOption sqliteOpt("sqlite", "导出完整空间 SQLite 数据库", "file");
+    const QCommandLineOption pgOpt("pg-schema", "导出到 PostGIS 新 schema（连接使用 PG 环境变量）", "schema");
+    parser.addOptions({geoOpt, sqliteOpt, pgOpt});
     parser.addOption(statsOpt);
     parser.addOption(topologyOpt);
     parser.addOption(topologyCsvOpt);
@@ -844,6 +851,32 @@ int main(int argc, char *argv[])
     }
 
     const QString inputPath = args.first();
+    // Validate the entire set before the first file or schema is created.
+    const auto pathKey = [](const QString &path) {
+        const QFileInfo info(path);
+        QString key = info.canonicalFilePath();
+        if (key.isEmpty()) {
+            const QString parent = info.dir().canonicalPath();
+            key = parent.isEmpty() ? info.absoluteFilePath() : QDir(parent).filePath(info.fileName());
+        }
+        key = QDir::cleanPath(key);
+#ifdef Q_OS_WIN
+        key = key.toCaseFolded();
+#endif
+        return key;
+    };
+    QSet<QString> usedPaths{pathKey(inputPath)};
+    if (parser.isSet(evidenceOpt)) usedPaths.insert(pathKey(parser.value(evidenceOpt)));
+    for (const auto &option : {outputOpt, jsonOpt, navOpt, geoOpt, sqliteOpt, topologyCsvOpt, qualityReportOpt}) {
+        if (!parser.isSet(option)) continue;
+        const QString path = parser.value(option);
+        const QString key = pathKey(path);
+        if (path.isEmpty() || usedPaths.contains(key)) {
+            QTextStream(stderr) << "导出路径为空、与输入重合或被多个输出共用: " << path << '\n';
+            return 2;
+        }
+        usedPaths.insert(key);
+    }
     const QStringList profiles{QStringLiteral("general"), QStringLiteral("roads"), QStringLiteral("buildings"), QStringLiteral("poi")};
     const int profileIndex = profiles.indexOf(parser.value(qualityProfileOpt).toLower());
     if (profileIndex < 0) { QTextStream(stderr) << "未知评分方案\n"; return 2; }
@@ -984,6 +1017,32 @@ int main(int argc, char *argv[])
         jsonFile.commit();
     }
 
+    for (const auto &opt : {geoOpt, sqliteOpt, pgOpt}) {
+        if (!parser.isSet(opt)) continue;
+        osm::io::SpatialTarget target;
+        target.path = parser.value(opt);
+        if (opt.names() == pgOpt.names()) {
+            target.kind = osm::io::SpatialTarget::Postgis;
+            target.schema = target.path;
+            target.host = qEnvironmentVariable("PGHOST", "localhost");
+            target.port = qEnvironmentVariable("PGPORT", "5432").toInt();
+            target.user = qEnvironmentVariable("PGUSER");
+            target.database = qEnvironmentVariable("PGDATABASE");
+            target.password = qEnvironmentVariable("PGPASSWORD");
+        } else {
+            target.kind = opt.names() == geoOpt.names() ? osm::io::SpatialTarget::GeoJson : osm::io::SpatialTarget::Spatialite;
+        }
+        try {
+            std::atomic_bool cancel{false};
+            osm::io::SpatialExport writer(target, &cancel);
+            writer.addLayer(inputPath, data);
+            writer.finish();
+            QTextStream(stdout) << writer.counts().summary() << '\n';
+        } catch (const std::exception &e) {
+            QTextStream(stderr) << QString::fromUtf8(e.what()) << '\n';
+            return 1;
+        }
+    }
     if (parser.isSet(navOpt)) {
         osm::nav::NavDataset navData;
         osm::nav::NavBuildReport navReport;

@@ -567,8 +567,10 @@ private:
                                   .arg(mProvider->quotedGeometry(), envelope));
         }
 
+        if (mRequest.after()) conditions.append(mProvider->quotedKey() + " > " + QString::number(*mRequest.after()));
         if (!conditions.isEmpty())
             sql += QStringLiteral(" WHERE ") + conditions.join(QStringLiteral(" AND "));
+        if (mRequest.paged()) sql += QStringLiteral(" ORDER BY ") + mProvider->quotedKey();
         if (mRequest.limit() > 0)
             sql += QStringLiteral(" LIMIT %1").arg(mRequest.limit());
 

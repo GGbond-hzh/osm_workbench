@@ -10,6 +10,9 @@
 // ============================================================================
 
 #include "exportworker.h"
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
 #include "io/datacache.h"
 
 #include "io/format/osmbinaryreader.h"
@@ -81,6 +84,7 @@ class TstExportWorker : public QObject
 {
     Q_OBJECT
 private slots:
+    void geoJsonSnapshotsAndCancel();
     void cachedSourceAndInvalidation();
     void mergeReferencesAndDeduplicate();
     void mergedMetadataUsesLatestKnownSource();
@@ -397,6 +401,37 @@ void TstExportWorker::cachedSourceAndInvalidation()
     QVERIFY(!osm::io::cachedParsedData(source));
     QVERIFY(!runExport(source, output).ok);
     QCOMPARE(readOsmxOrFail(output).nodes.size(), 1);
+}
+
+void TstExportWorker::geoJsonSnapshotsAndCancel()
+{
+    QTemporaryDir dir;
+    const auto output=dir.filePath("out.geojson");
+    auto first=std::make_shared<osm::OsmData>();
+    osm::Node n; n.id=77; n.lon=114; n.lat=30;
+    n.tags.append(osm::Tag{"name","已应用的站名"}); first->addNode(n);
+    auto second=std::make_shared<osm::OsmData>();
+    n.lon=115; n.tags[0].value="第二来源"; second->addNode(n);
+    auto setup=[&](ExportWorker &worker) {
+        worker.setSourceFiles({"layer-A","layer-B"});
+        worker.setSnapshots({{"layer-A",first},{"layer-B",second}});
+        worker.setOutputFile(output);
+    };
+    ExportWorker worker; setup(worker);
+    QSignalSpy ok(&worker,&ExportWorker::exportFinished);
+    worker.run(); QCOMPARE(ok.count(),1);
+    QFile file(output); QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto original=file.readAll(); file.close();
+    const auto features=QJsonDocument::fromJson(original).object()["features"].toArray();
+    QCOMPARE(features.size(),2);
+    QVERIFY(features[0].toObject()["id"]!=features[1].toObject()["id"]);
+    QCOMPARE(features[0].toObject()["properties"].toObject()["name"].toString(),QString("已应用的站名"));
+    QCOMPARE(features[1].toObject()["geometry"].toObject()["coordinates"].toArray()[0].toDouble(),115.);
+    ExportWorker interrupted; setup(interrupted);
+    connect(&interrupted,&ExportWorker::progressChanged,&interrupted,[&](int percent){ if(percent>0) interrupted.cancel(); });
+    QSignalSpy failed(&interrupted,&ExportWorker::exportFailed);
+    interrupted.run(); QCOMPARE(failed.count(),1);
+    QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(),original);
 }
 
 QTEST_APPLESS_MAIN(TstExportWorker)

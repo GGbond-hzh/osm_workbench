@@ -176,3 +176,8 @@ qt_add_translations(osm_workbench
     TS_FILES "${CMAKE_SOURCE_DIR}/resources/osm_workbench_zh_CN.ts"
     RESOURCE_PREFIX "/i18n"
 )
+
+# 构建期把 Qt / GEOS / SQLite / SpatiaLite 运行库拷到 exe 同目录（见顶层 CMakeLists）
+if(WIN32)
+    osm_deploy_runtime_dlls(osm_workbench)
+endif()

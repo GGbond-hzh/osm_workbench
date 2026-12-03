@@ -13,6 +13,7 @@
 #include "io/format/navwriter.h"
 
 #include <QBuffer>
+#include <QFile>
 #include <QtTest>
 
 using namespace osm::nav;
@@ -114,6 +115,7 @@ class TstNavFormat : public QObject
 {
     Q_OBJECT
 private slots:
+    void readExportedNavigation();
     void buildsNormalizedDataset();
     void writerIsDeterministic();
     void binaryRoundtripAndIndexes();
@@ -354,5 +356,25 @@ void TstNavFormat::progressAndCancelContract()
     QVERIFY(error.contains(QStringLiteral("取消")));
 }
 
+void TstNavFormat::readExportedNavigation()
+{
+    const QString path=qEnvironmentVariable("G1_NAV_FILE");
+    if (path.isEmpty()) QSKIP("optional exported file");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    NavReader reader; NavDataset data; NavIndex index; QString error;
+    QVERIFY2(reader.read(file,data,&index,&error),qPrintable(error));
+    QVERIFY(!data.roads.isEmpty()); QVERIFY(!data.pois.isEmpty());
+    QVERIFY(index.findRoad(data.roads.first().sourceWayId));
+    bool found=false;
+    for(const auto &poi:data.pois) {
+        if(poi.name.isEmpty()) continue;
+        for(const auto &ref:index.refsForName(poi.name))
+            if(ref.sourceId==poi.sourceNodeId && ref.kind==NavElementKind::Poi) found=true;
+        if(found) break;
+    }
+    QVERIFY(found);
+    qInfo()<<"roads"<<data.roads.size()<<"POI"<<data.pois.size();
+}
 QTEST_APPLESS_MAIN(TstNavFormat)
 #include "tst_navformat.moc"

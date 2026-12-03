@@ -136,6 +136,7 @@ private:
     // 已实现功能的处理器（在 registerHandlers() 中登记）
     void actNewWorkspace();
     void actOpenFile();
+    void actOpenNavigation();
     // ---- 工程文件（.osmwp）----
     void actOpenProject();
     bool actSaveProject();          // 有工程路径则直接保存；没有则转「另存为」

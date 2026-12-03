@@ -190,8 +190,8 @@ LayersDock::LayersDock(AppController *ctrl, QWidget *parent)
             exportMenu->addSeparator();
             addFeature(QStringLiteral("job3.format.spec"), false);
             exportMenu->addSeparator();
-            addFeature(QStringLiteral("job3.export.geojson"), true);
-            addFeature(QStringLiteral("job3.export.sqlite"), true);
+            addFormat(tr("导出为 GeoJSON…"), QStringLiteral("geojson"), fileReady && !busy);
+            addFormat(tr("导出为空间 SQLite…"), QStringLiteral("sqlite"), fileReady && !busy);
             addFeature(QStringLiteral("job3.export.custom"), true);
             if (!fileReady) {
                 auto *hint = exportMenu->addAction(tr("该文件图层尚未成功解析，解析后再导出"));
@@ -202,8 +202,6 @@ LayersDock::LayersDock(AppController *ctrl, QWidget *parent)
             addFormat(tr("OSMX 中间格式…"), QStringLiteral("osmx"), vectorHasData && !busy);
             addFormat(tr("JSON 调试导出…"), QStringLiteral("json"), vectorHasData && !busy);
             exportMenu->addSeparator();
-            addFeature(QStringLiteral("job3.export.geojson"), true);
-            addFeature(QStringLiteral("job3.export.sqlite"), true);
             addFeature(QStringLiteral("job3.export.custom"), true);
             if (!vectorHasData) {
                 auto *hint = exportMenu->addAction(tr("该图层没有可导出的内存数据"));
@@ -300,7 +298,8 @@ void LayersDock::refreshTree()
         tip += "\n" + tr("要素数：%1").arg(formatCount(layer.featureCount));
         tip += "\n"
                + (layer.derived ? tr("重投影生成的只读内存图层；右键「导出图层…」可写盘，关闭即移除")
-                                : tr("数据库图层为只读快照，重新导入即可刷新"));
+                                : layer.navigation ? tr("导航文件的只读图层；重新打开 .osmnav 即可刷新")
+                                                   : tr("数据库图层为只读快照，重新导入即可刷新"));
         root->setToolTip(0, tip);
         root->setCheckState(0, layer.visible ? Qt::Checked : Qt::Unchecked);
         const QColor color = layer.geometryType.contains(QLatin1String("Point")) ? theme.blue

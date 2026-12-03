@@ -1,0 +1,2 @@
+=== boot pid=42624 ts=2026-11-26 21:28:19.821 cwd=d:\qt_application\osm_workbench argv=C:\Users\hzh\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js inspect C:/Users/hzh/xwechat_files/wxid_oxdlmg2yg29b22_311e/msg/file/2026-11/osm_workbench_改动复盘_6页.pptx --out C:/Users/hzh/AppData/Local/Temp/slidep-inspect-ref-287 ===
+[2026-11-26 21:28:19.817] [INFO ] [pid=42624] [server-url] baseUrl=http://127.0.0.1:39099 source=env
