@@ -14,6 +14,7 @@
 #include "vectorlayers.h"
 #include "io/format/spatialexport.h"
 #include "io/parser/osmparser.h"
+#include "io/provider/DataProviderRegistry.h"
 
 #include "support/spatialitefixture.h"
 
@@ -29,6 +30,12 @@ using namespace app;
 using namespace core;
 
 namespace {
+
+/** 测试允许用全局注册表：测试目标只链接一份 osm_core，不存在插件那种分裂。 */
+const DataProviderRegistry &testRegistry()
+{
+    return DataProviderRegistry::instance();
+}
 
 void appendU32(QByteArray &out, quint32 value)
 {
@@ -320,7 +327,7 @@ void TestVectorLayers::buildsLayerFromSpatialite()
     if (!mSpatialite)
         QSKIP(qPrintable(mProbeError));
 
-    const auto result = buildVectorLayer(pointTable(mSpatialitePath));
+    const auto result = buildVectorLayer(pointTable(mSpatialitePath), testRegistry());
     QVERIFY2(result.ok(), qPrintable(result.error));
     QCOMPARE(result.importedCount, qint64(3));
     QCOMPARE(result.skippedCount, qint64(0));
@@ -340,7 +347,7 @@ void TestVectorLayers::buildsLayerFromSpatialite()
     // 不可导入的表在进入 provider 之前就被拦下
     DatabaseTable plain = pointTable(mSpatialitePath);
     plain.spatial = false;
-    const auto rejected = buildVectorLayer(plain);
+    const auto rejected = buildVectorLayer(plain, testRegistry());
     QVERIFY(!rejected.ok());
     QVERIFY(rejected.error.contains(QStringLiteral("属性表")));
 }
@@ -360,7 +367,7 @@ void TestVectorLayers::buildsLayerFromWebMercator()
     table.wkbTypeName = QStringLiteral("Polygon");
     table.crsAuthId = QStringLiteral("EPSG:3857");
 
-    const auto result = buildVectorLayer(table);
+    const auto result = buildVectorLayer(table, testRegistry());
     QVERIFY2(result.ok(), qPrintable(result.error));
     QCOMPARE(result.importedCount, qint64(1));
     QVERIFY(result.scene != nullptr);
@@ -418,7 +425,7 @@ void TestVectorLayers::spatialRoundTrip()
     const QStringList values{"几何标签","asphalt","七号"};
     for (int i = 0; i < names.size(); ++i) {
         table.name = names[i]; table.wkbTypeName = types[i];
-        const auto read = buildVectorLayer(table);
+        const auto read = buildVectorLayer(table, testRegistry());
         QVERIFY2(read.scene, qPrintable(read.error));
         bool matched = false;
         for (const auto &label : read.scene->labels) matched |= label.text == labels[i];
@@ -473,7 +480,7 @@ void TestVectorLayers::projectedExportAndRollback()
         if (pg) { QVERIFY_EXCEPTION_THROWN(write(false), std::runtime_error); }
         else { QVERIFY_EXCEPTION_THROWN(write(true), std::runtime_error); }
     } catch (const std::exception &e) { QFAIL(e.what()); }
-    const auto result=buildVectorLayer(table);
+    const auto result=buildVectorLayer(table, testRegistry());
     QVERIFY2(result.scene,qPrintable(result.error));
     QCOMPARE(result.scene->points.size(),1);
     QVERIFY(std::abs(result.scene->points[0].x()-114) < 0.000001);
@@ -493,7 +500,7 @@ void TestVectorLayers::spatialTail()
         table.userName = qEnvironmentVariable("PGUSER"); table.password = qEnvironmentVariable("PGPASSWORD");
         table.database = qEnvironmentVariable("PGDATABASE");
     }
-    const auto read = buildVectorLayer(table);
+    const auto read = buildVectorLayer(table, testRegistry());
     QVERIFY2(read.scene, qPrintable(read.error));
     QVERIFY(read.importedCount > 500000);
     const int end = read.scene->points.size()-1;

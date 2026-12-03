@@ -18,13 +18,19 @@
 #include "appcontroller.h"
 #include "data/osm/osmdata.h"
 #include "io/format/projectfile.h"
+#include "plugin/apppluginhost.h"
+#include "plugin/pluginmanager.h"
+#include "ui/featurecatalog.h"
 #include "ui/mainwindow.h"
 #include "ui/thememanager.h"
 
 #include <QApplication>
+#include <QSet>
+#include <QSettings>
 #include <QCommandLineParser>
 #include <QLocale>
 #include <QStyleFactory>
+#include <QTime>
 #include <QTranslator>
 
 int main(int argc, char *argv[])
@@ -59,6 +65,27 @@ int main(int argc, char *argv[])
     app::ThemeManager::instance().applyCurrent();
 
     AppController controller;
+
+    // 插件必须在 MainWindow 之前加载：插件注册的功能项要参与 buildActions()
+    // 建 QAction，晚了就永远进不了菜单。加载完立即冻结功能目录，保证
+    // FeatureCatalog::find() 发出的指针在窗口生命周期内有效。
+    // 插件加载失败不影响启动——PluginManager 自己记录原因，用户可在
+    // 「帮助 → 插件信息」里看到。
+    // 先删掉上一轮标记卸载的插件文件，再读用户的启停意愿，最后才加载。
+    app::PluginManager::applyPendingRemovals();
+    {
+        QSettings settings;
+        const QStringList disabled =
+            settings.value(QStringLiteral("plugins/disabled")).toStringList();
+        // Qt6 没有 QSet::fromList，手动倒一遍
+        QSet<QString> disabledSet(disabled.begin(), disabled.end());
+        app::PluginManager::instance().setDisabledIds(disabledSet);
+    }
+
+    app::AppPluginHost pluginHost(&controller.providerRegistry());
+    app::PluginManager::instance().loadAll(&pluginHost);
+    app::FeatureCatalog::freeze();
+
     app::MainWindow window(&controller);
 
     // 命令行参数：osm_workbench [文件]

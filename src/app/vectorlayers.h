@@ -27,6 +27,8 @@
 #include <functional>
 #include <memory>
 
+namespace core { class DataProviderRegistry; }
+
 namespace app {
 
 /** 单表导入要素上限：超过后截断，避免一张百万行表把内存吃干净。 */
@@ -134,8 +136,13 @@ struct VectorLayer
 VectorLayerResult buildNavigationLayer(const QString &path, std::atomic_bool *cancel,
                                        const std::function<void(double)> &progress);
 
- /** 读取整张表并构造场景；不做任何界面交互（失败原因写在 result.error）。 */
+ /** 读取整张表并构造场景；不做任何界面交互（失败原因写在 result.error）。
+  *
+  *  registry 由调用方注入（通常是 AppController 持有的那一份）。这里刻意不给
+  *  默认值，也不回退到 DataProviderRegistry::instance()：全局单例在插件 DLL
+  *  场景下会出现"插件注册了、主程序看不见"的分裂。 */
 VectorLayerResult buildVectorLayer(const DatabaseTable &table,
+                                   const core::DataProviderRegistry &registry,
                                    std::atomic_bool *cancel = nullptr);
 
 } // namespace app

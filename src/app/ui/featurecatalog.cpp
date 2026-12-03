@@ -13,6 +13,10 @@
 
 #include "featurecatalog.h"
 
+#include <QtCore/qdebug.h>
+
+#include <utility>
+
 namespace {
 
 using app::FeatureJob;
@@ -69,6 +73,7 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     const QString kView = tr("视图");
     const QString kTools = tr("工具");
     const QString kHelp = tr("帮助");
+    const QString kPlugins = tr("插件");
 
     const QString g2 = kTools + QLatin1Char('/') + tr("数据清洗与质检（作业2）");
     const QString g3a = kTools + QLatin1Char('/') + tr("坐标与投影（作业3）");
@@ -495,6 +500,15 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     // ------------------------------------------------------------------
     // 帮助
     // ------------------------------------------------------------------
+    // 「插件」顶级菜单的固定入口：进菜单时不看 menuPath，由 MainWindow 按 id 放。
+    // menu 字段标成 Plugins，路线图/快捷键一览里也能归到正确分组。
+    {
+        FeatureSpec spec = F(QStringLiteral("plugin.manager"), tr("管理并安装插件…"),
+                             kPlugins, Impl, NoJob, QStringLiteral("plugin"), {}, 10);
+        spec.menu = FeatureMenu::Plugins;
+        add(D(spec, tr("查看已安装插件、启用或禁用、从 ZIP 安装；重启后生效")));
+    }
+
     add(D(F(QStringLiteral("help.manual"), tr("使用说明"), kHelp, Impl, NoJob,
              QStringLiteral("help"), {}, 10, QKeySequence(Qt::Key_F1)),
           tr("打开使用说明，介绍主流程与界面构成")));
@@ -513,8 +527,56 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
 
 const QVector<FeatureSpec> &FeatureCatalog::all()
 {
-    static const QVector<FeatureSpec> kAll = buildAll();
+    return mutableAll();
+}
+
+QVector<FeatureSpec> &FeatureCatalog::mutableAll()
+{
+    // 只在首次访问时构建内置表；插件追加直接写进这一份，因此 all() 与
+    // registerFeature() 看到的是同一容器。
+    static QVector<FeatureSpec> kAll = buildAll();
     return kAll;
+}
+
+namespace {
+// 冻结标志。freeze() 之后拒绝任何追加：find() 返回的是容器元素指针，
+// 容器再增长就会重分配，已发出的指针全部悬垂。
+bool g_frozen = false;
+} // namespace
+
+bool FeatureCatalog::registerFeature(const FeatureSpec &spec)
+{
+    if (g_frozen) {
+        qWarning("功能目录已冻结，拒绝追加 %s", qPrintable(spec.id));
+        return false;
+    }
+    if (spec.id.isEmpty() || !spec.menuPath.contains(QLatin1Char('/'))) {
+        // menuPath 不含 '/' 的条目只会被 buildMenus() 跳过（它只把多级路径
+        // 归入「工具」菜单），等于注册了也看不见，属于插件方的 bug
+        qWarning("功能 %s 的 menuPath 无效（必须形如 \"插件/分组\"），已忽略",
+                 qPrintable(spec.id));
+        return false;
+    }
+
+    QVector<FeatureSpec> &items = mutableAll();
+    for (const FeatureSpec &existing : std::as_const(items)) {
+        if (existing.id == spec.id) {
+            qWarning("功能 id 重复，保留已有条目: %s", qPrintable(spec.id));
+            return false;
+        }
+    }
+    items.append(spec);
+    return true;
+}
+
+void FeatureCatalog::freeze()
+{
+    g_frozen = true;
+}
+
+bool FeatureCatalog::frozen()
+{
+    return g_frozen;
 }
 
 const FeatureSpec *FeatureCatalog::find(const QString &id)

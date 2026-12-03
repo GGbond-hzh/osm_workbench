@@ -32,6 +32,13 @@ enum class FeatureJob {
     Job4Toolkit,    // 第4次作业：完整工具与用户体验
 };
 
+// 菜单归属：内置功能进「工具」菜单，插件贡献的功能进顶级的「插件」菜单。
+// 用字段而不是解析 menuPath 首段来判断——首段文字是翻译过的，比较字面量很脆。
+enum class FeatureMenu {
+    Tools,
+    Plugins,
+};
+
 // 实现状态：Implemented 的项必须在 MainWindow::registerHandlers() 中注册
 // 处理器，否则触发时只会打印 qWarning（运行时防御）。
 enum class FeatureStatus {
@@ -46,6 +53,7 @@ struct FeatureSpec {
     QKeySequence shortcut;
     FeatureStatus status = FeatureStatus::Planned;
     FeatureJob job = FeatureJob::None;
+    FeatureMenu menu = FeatureMenu::Tools;   // 进哪个顶级菜单
     QString summary;         // 一句话说明（菜单 statusTip / 工具提示）
     QString algorithm;       // 计划采用的算法与实现要点（规划对话框正文）
     QString expectedOutput;  // 预期的输出产物
@@ -74,6 +82,22 @@ public:
     // 目录中出现过的全部作业分组（含 None），按固定顺序
     static QVector<FeatureJob> jobs();
 
+    // ---- 运行期追加（插件用）----
+    // 生命周期约定：所有追加必须发生在构造 MainWindow 之前（buildActions()
+    // 会一次性读 all() 建 QAction），随后调用 freeze()。freeze 之后
+    // registerFeature 一律返回 false，因为 find() 返回的是指向容器元素的
+    // 指针，容器再增长就会重分配、让所有已发出的指针失效。
+    //
+    // 追加项不做全局排序：FeatureSpec::order 只表示"同一父路径内的顺序"，
+    // 跨分组全局排序会把内置条目按 order 拆散，打乱「工具」菜单的分组。
+    // 插件项按注册顺序排在末尾，同一插件分组内顺序自然正确。
+
+    /** 追加一条功能项。id 为空、menuPath 不含 '/'、id 已存在或已冻结时返回 false。 */
+    static bool registerFeature(const FeatureSpec &spec);
+    /** 冻结目录：之后 all() 不再变化。幂等。 */
+    static void freeze();
+    static bool frozen();
+
     static QString jobTitle(FeatureJob job);       // "第2次作业 · 数据清洗与质检"
     static QString jobShortTitle(FeatureJob job);  // "作业2" / "基础" / "编辑"
     static QString statusText(FeatureStatus s);    // "已实现" / "规划中"
@@ -82,6 +106,8 @@ public:
 
 private:
     static QVector<FeatureSpec> buildAll();
+    /** 可写的目录本体：all() 与 registerFeature() 共用同一份静态数据。 */
+    static QVector<FeatureSpec> &mutableAll();
 };
 
 } // namespace app

@@ -39,6 +39,10 @@ AppController::AppController(QObject *parent)
     , m_statsText(tr("尚未解析数据"))
     , m_tagModel(new TagCountModel(this))
 {
+    // 内置 Provider/Catalog 在这里一次性注册完：控制器是注册表的唯一宿主，
+    // 之后浏览器面板、worker 线程与插件都只拿指针，不再访问全局单例。
+    m_providerRegistry.registerBuiltinProviders();
+
     // 重投影结果（含完整场景与目标坐标数据）经队列信号回到 GUI 线程，
     // 跨线程传参要求类型先注册
     qRegisterMetaType<app::ReprojectResult>("app::ReprojectResult");

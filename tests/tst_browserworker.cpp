@@ -2,6 +2,7 @@
 #include "support/spatialitefixture.h"
 
 #include "io/provider/DataProviderCatalog.h"
+#include "io/provider/DataProviderRegistry.h"
 
 #include <QTemporaryDir>
 #include <QtTest>
@@ -40,6 +41,7 @@ void TestBrowserWorker::initTestCase()
 void TestBrowserWorker::sqliteListing()
 {
     BrowserWorker worker;
+    worker.setProviderRegistry(&core::DataProviderRegistry::instance());
     QSignalSpy spy(&worker, &BrowserWorker::sqliteLayersListed);
 
     SqliteCatalogRequest request;
@@ -66,6 +68,7 @@ void TestBrowserWorker::sqliteListing()
 void TestBrowserWorker::sqliteTableMetadata()
 {
     BrowserWorker worker;
+    worker.setProviderRegistry(&core::DataProviderRegistry::instance());
     QSignalSpy spy(&worker, &BrowserWorker::tableMetadataLoaded);
 
     TableMetadataRequest request;
@@ -101,6 +104,7 @@ void TestBrowserWorker::sqliteTableMetadata()
 void TestBrowserWorker::unknownProvider()
 {
     BrowserWorker worker;
+    worker.setProviderRegistry(&core::DataProviderRegistry::instance());
     QSignalSpy spy(&worker, &BrowserWorker::tableMetadataLoaded);
 
     TableMetadataRequest request;
@@ -119,6 +123,7 @@ void TestBrowserWorker::unknownProvider()
 void TestBrowserWorker::postgresValidationDoesNotLeakPassword()
 {
     BrowserWorker worker;
+    worker.setProviderRegistry(&core::DataProviderRegistry::instance());
     QSignalSpy spy(&worker, &BrowserWorker::postgresLayersListed);
 
     PostgresCatalogRequest request;

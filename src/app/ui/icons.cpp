@@ -196,6 +196,20 @@ QIcon makeIcon(const QString &key, const QColor &color, int size)
         p.drawEllipse(QPointF(12, 7.6), 1.2, 1.2);
         p.setBrush(Qt::NoBrush);
         p.drawLine(QPointF(12, 11), QPointF(12, 17));
+    } else if (key == QLatin1String("plugin")) {
+        // 拼图块：左上角一块 + 右侧凸起，用来表示"可插拔的扩展"
+        QPainterPath piece;
+        piece.moveTo(5, 5);
+        piece.lineTo(12, 5);
+        piece.arcTo(QRectF(12, 3, 4, 4), 90, -180);
+        piece.lineTo(16, 12);
+        piece.lineTo(19, 12);
+        piece.lineTo(19, 19);
+        piece.lineTo(5, 19);
+        piece.closeSubpath();
+        p.drawPath(piece);
+        p.setBrush(color);
+        p.drawEllipse(QPointF(9, 14), 1.1, 1.1);
     } else if (key == QLatin1String("help")) {
         p.drawEllipse(QPointF(12, 12), 9, 9);
         QPainterPath q;

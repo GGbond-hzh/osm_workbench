@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include "osmcore_export.h"
+
 #include "data/geometry/CoordinateReferenceSystem.h"
 #include "data/geometry/WkbType.h"
 
@@ -35,7 +37,7 @@ struct DataProviderLayerInfo
     bool spatial = true;
 };
 
-class DataProviderCatalog
+class OSM_CORE_EXPORT DataProviderCatalog
 {
 public:
     virtual ~DataProviderCatalog() = default;

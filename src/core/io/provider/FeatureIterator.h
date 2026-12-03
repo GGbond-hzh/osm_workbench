@@ -14,6 +14,8 @@
 
 #pragma once
 
+#include "osmcore_export.h"
+
 #include "FeatureIteratorBackend.h"
 
 #include <QtCore/qstring.h>
@@ -22,7 +24,7 @@
 
 namespace core {
 
-class FeatureIterator
+class OSM_CORE_EXPORT FeatureIterator
 {
 public:
     FeatureIterator() noexcept = default;

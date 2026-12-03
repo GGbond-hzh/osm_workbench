@@ -18,6 +18,7 @@
 #include "data/osm/osmdata.h"
 #include "algo/qa/topologycheck.h"
 #include "algo/cleaner/topologyclean.h"
+#include "io/provider/DataProviderRegistry.h"
 #include "mapscene.h"
 #include "reprojectworker.h"
 #include "filelayer.h"
@@ -75,6 +76,14 @@ public:
     QString filePath() const { return m_filePath; }
     void setFilePath(const QString &path);
     const QVector<app::FileLayer> &fileLayers() const { return m_fileLayers; }
+
+    // ---- 数据源注册表 ----
+    // 全程序唯一的一份：控制器拥有它，浏览器面板与 worker 线程只拿指针。
+    // 刻意不再走 DataProviderRegistry::instance()——那个函数内静态在多模块
+    // 链接（插件 DLL）时会各持一份，插件注册的 Provider 主程序看不见。
+    // 线程约定：注册只在启动阶段的主线程做，运行期 worker 只调用 const 方法。
+    core::DataProviderRegistry &providerRegistry() { return m_providerRegistry; }
+    const core::DataProviderRegistry &providerRegistry() const { return m_providerRegistry; }
 
     // ---- 数据库图层（只读显示快照，独立于 OSM 文件图层）----
     // 刻意不与 FileLayer 混在一个列表：文件图层承载解析/编辑/导出/拓扑语义，
@@ -371,6 +380,7 @@ private:
     QVector<app::FileLayer> m_fileLayers;
     void startExport(const QString &outputPath, const osm::io::SpatialTarget *target);
     QVector<app::VectorLayer> m_vectorLayers;
+    core::DataProviderRegistry m_providerRegistry;
     QString m_activeLayerId;
     QStringList m_pendingFiles;
     bool m_batchLoading = false;

@@ -62,14 +62,32 @@ BrowserWorker::BrowserWorker(QObject *parent)
     qRegisterMetaType<app::VectorLayerResult>();
 }
 
+void BrowserWorker::setProviderRegistry(core::DataProviderRegistry *registry)
+{
+    m_registry = registry;
+}
+
+bool BrowserWorker::requireRegistry(QString *error) const
+{
+    if (m_registry)
+        return true;
+    if (error)
+        *error = QStringLiteral("数据源注册表未初始化");
+    return false;
+}
+
 void BrowserWorker::listPostgres(quint64 requestId,
                                  const PostgresCatalogRequest &request)
 {
     QVector<core::DataProviderLayerInfo> layers;
     QString error;
+    if (!requireRegistry(&error)) {
+        emit postgresLayersListed(requestId, layers, error);
+        return;
+    }
     const core::DataSourceURI uri = makePostgresUri(
         request.host, request.port, request.database, request.userName, request.password);
-    const auto catalog = core::DataProviderRegistry::instance().createCatalog(uri, &error);
+    const auto catalog = m_registry->createCatalog(uri, &error);
     if (catalog && !catalog->listLayers(&layers, &error))
         layers.clear();
     emit postgresLayersListed(requestId, layers, error);
@@ -80,8 +98,12 @@ void BrowserWorker::listSqlite(quint64 requestId,
 {
     QVector<core::DataProviderLayerInfo> layers;
     QString error;
+    if (!requireRegistry(&error)) {
+        emit sqliteLayersListed(requestId, layers, error);
+        return;
+    }
     const core::DataSourceURI uri = makeSqliteUri(request.path);
-    const auto catalog = core::DataProviderRegistry::instance().createCatalog(uri, &error);
+    const auto catalog = m_registry->createCatalog(uri, &error);
     if (catalog && !catalog->listLayers(&layers, &error))
         layers.clear();
     emit sqliteLayersListed(requestId, layers, error);
@@ -94,7 +116,13 @@ void BrowserWorker::loadTableMetadata(quint64 requestId,
     BrowserTableMetadata metadata;
 
     const QString providerKey = request.providerKey.trimmed().toLower();
-    const core::DataProviderRegistry &registry = core::DataProviderRegistry::instance();
+    QString registryError;
+    if (!requireRegistry(&registryError)) {
+        metadata.error = registryError;
+        emit tableMetadataLoaded(requestId, layer, metadata);
+        return;
+    }
+    const core::DataProviderRegistry &registry = *m_registry;
     if (!registry.contains(providerKey)) {
         metadata.error = QStringLiteral("未知的数据源类型: %1").arg(providerKey);
         emit tableMetadataLoaded(requestId, layer, metadata);
@@ -147,7 +175,16 @@ void BrowserWorker::loadTableMetadata(quint64 requestId,
 
 void BrowserWorker::loadVectorTable(quint64 requestId, const app::DatabaseTable &table)
 {
-    app::VectorLayerResult result = app::buildVectorLayer(table);
+    QString registryError;
+    if (!requireRegistry(&registryError)) {
+        app::VectorLayerResult failed;
+        failed.table = table;
+        failed.error = registryError;
+        emit vectorTableLoaded(requestId, failed);
+        return;
+    }
+
+    app::VectorLayerResult result = app::buildVectorLayer(table, *m_registry);
     // 结果会被图层长期持有（保存工程时要用它写连接参数），所以先把密码摘掉：
     // 密码只在这次请求里用一次，没有理由留在内存在图层里
     app::DatabaseTable source = table;

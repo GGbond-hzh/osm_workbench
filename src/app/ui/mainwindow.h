@@ -216,6 +216,7 @@ private:
     // 把问题清单导出成 CSV（面板底部按钮与作业要求的「数据质量报告」共用）
     void actExportIssues();
     void actShowShortcuts();
+    void actShowPluginManager();
     void actShowAbout();
 
     // 辅助

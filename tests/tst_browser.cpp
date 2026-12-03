@@ -3,6 +3,7 @@
 #include "browser/browsersettings.h"
 #include "databasetable.h"
 #include "io/provider/DataSourceURI.h"
+#include "io/provider/DataProviderRegistry.h"
 #include "io/provider/SqlSession.h"
 #include "ui/docks/browserdock.h"
 #include "ui/dialogs/postgresconnectiondialog.h"
@@ -22,6 +23,13 @@
 #include <memory>
 
 namespace {
+
+/** 测试允许用全局注册表：测试目标只链接一份 osm_core，不存在插件那种
+ *  "多模块各持一份静态数据"的分裂。 */
+core::DataProviderRegistry *testRegistry()
+{
+    return &core::DataProviderRegistry::instance();
+}
 
 QTreeWidgetItem *findTopLevelItem(QTreeWidget *tree, const QString &text)
 {
@@ -192,7 +200,7 @@ void TestBrowser::folderListsLoadableFiles()
         file.write("x");
     }
 
-    BrowserDock dock(nullptr, mIni);
+    BrowserDock dock(nullptr, mIni, testRegistry());
     auto *tree = dock.findChild<QTreeWidget *>(QStringLiteral("BrowserTree"));
     QVERIFY(tree);
     QTreeWidgetItem *folder = expandToFolder(tree, dir.path());
@@ -218,7 +226,7 @@ void TestBrowser::osmFileHasNoChildren()
     file.write("<osm version=\"0.6\"/>");
     file.close();
 
-    BrowserDock dock(nullptr, mIni);
+    BrowserDock dock(nullptr, mIni, testRegistry());
     auto *tree = dock.findChild<QTreeWidget *>(QStringLiteral("BrowserTree"));
     QVERIFY(tree);
     QTreeWidgetItem *folder = expandToFolder(tree, dir.path());
@@ -244,7 +252,7 @@ void TestBrowser::osmFileDragPayload()
         file.write("x");
     }
 
-    BrowserDock dock(nullptr, mIni);
+    BrowserDock dock(nullptr, mIni, testRegistry());
     auto *tree = dock.findChild<QTreeWidget *>(QStringLiteral("BrowserTree"));
     QVERIFY(tree);
     QTreeWidgetItem *folder = expandToFolder(tree, dir.path());
@@ -389,7 +397,7 @@ void TestBrowser::dialogEditKeepsId()
 
 void TestBrowser::rootsAndObjectNames()
 {
-    BrowserDock dock(nullptr, mIni);
+    BrowserDock dock(nullptr, mIni, testRegistry());
     QCOMPARE(dock.objectName(), QStringLiteral("BrowserDock"));
     QCOMPARE(dock.allowedAreas(), Qt::AllDockWidgetAreas);
     QVERIFY(dock.minimumWidth() >= 200);
@@ -413,7 +421,7 @@ void TestBrowser::postgresRootShowsSavedConnections()
     profile.userName = QStringLiteral("alice");
     QVERIFY(settings.savePostgresProfile(profile));
 
-    BrowserDock dock(nullptr, mIni);
+    BrowserDock dock(nullptr, mIni, testRegistry());
     auto *tree = dock.findChild<QTreeWidget *>(QStringLiteral("BrowserTree"));
     QVERIFY(tree);
     QTreeWidgetItem *root = findTopLevelItem(tree, QStringLiteral("PostgreSQL"));
@@ -433,7 +441,7 @@ void TestBrowser::addSqliteDatabaseAddsOnce()
     file.write(QByteArrayLiteral("SQLite format 3\0"));
     file.close();
 
-    BrowserDock dock(nullptr, mIni);
+    BrowserDock dock(nullptr, mIni, testRegistry());
     auto *tree = dock.findChild<QTreeWidget *>(QStringLiteral("BrowserTree"));
     QVERIFY(tree);
     QTreeWidgetItem *root = findTopLevelItem(tree, QStringLiteral("SQLite"));
@@ -455,7 +463,7 @@ void TestBrowser::addSqliteDatabaseAddsOnce()
 
 void TestBrowser::addSqliteDatabaseRejectsMissingFile()
 {
-    BrowserDock dock(nullptr, mIni);
+    BrowserDock dock(nullptr, mIni, testRegistry());
     QSignalSpy spy(&dock, &BrowserDock::errorOccurred);
     dock.addSqliteDatabase(mTempDir.filePath(QStringLiteral("missing.sqlite")));
     QCOMPARE(spy.count(), 1);
@@ -528,7 +536,7 @@ void TestBrowser::sqliteTableContextMenuAndPayload()
     QString error;
     QVERIFY2(core::createTable(uri, definition, &error), qPrintable(error));
 
-    BrowserDock dock(nullptr, mIni);
+    BrowserDock dock(nullptr, mIni, testRegistry());
     auto *tree = dock.findChild<QTreeWidget *>(QStringLiteral("BrowserTree"));
     QVERIFY(tree);
     dock.addSqliteDatabase(path);

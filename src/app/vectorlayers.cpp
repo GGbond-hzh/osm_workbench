@@ -432,7 +432,9 @@ QRectF WkbDecodeResult::bounds() const
     return QRectF(QPointF(minLon, minLat), QPointF(maxLon, maxLat));
 }
 
-VectorLayerResult buildVectorLayer(const DatabaseTable &table, std::atomic_bool *cancel)
+VectorLayerResult buildVectorLayer(const DatabaseTable &table,
+                                   const core::DataProviderRegistry &registry,
+                                   std::atomic_bool *cancel)
 {
     VectorLayerResult result;
     result.layerId = table.layerId();
@@ -448,7 +450,6 @@ VectorLayerResult buildVectorLayer(const DatabaseTable &table, std::atomic_bool 
     }
 
     const QString providerKey = table.providerKey.trimmed().toLower();
-    const core::DataProviderRegistry &registry = core::DataProviderRegistry::instance();
     if (!registry.contains(providerKey)) {
         result.error = QStringLiteral("未知的数据源类型：%1").arg(providerKey);
         return result;
