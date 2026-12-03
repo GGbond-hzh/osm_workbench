@@ -1,4 +1,6 @@
 #include "appcontroller.h"
+#include "io/format/navwriter.h"
+#include "io/parser/osmparser.h"
 #include "ui/docks/featureinfodock.h"
 #include "io/format/projectfile.h"
 #include "ui/mainwindow.h"
@@ -88,6 +90,7 @@ class TestProjectWorkflow : public QObject {
     Q_OBJECT
 private slots:
     void reopenedSpatialSelection();
+    void openNavigationFromFileMenu();
     void navigationFormatFeatureImplemented()
     {
         const auto *navExport = app::FeatureCatalog::find(QStringLiteral("file.export.normalized"));
@@ -165,7 +168,7 @@ private slots:
         pan->trigger(); QVERIFY(pan->isChecked());
         search->setText(QStringLiteral("GeoJSON"));
         QCOMPARE(visibleTools(), QStringList{QStringLiteral("job3.export.geojson")});
-        search->setText(QStringLiteral("自定义格式导出"));
+        search->setText(QStringLiteral("可配置文本导出"));
         bool plannedDialogOpened = false;
         QTimer::singleShot(0, &window, [&] {
             if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
@@ -818,6 +821,94 @@ void TestProjectWorkflow::reopenedSpatialSelection()
             QVERIFY(canvas.grab().save(prefix+"-canvas.png"));
             QVERIFY(inspector.grab().save(prefix+"-fields.png"));
         }
+    }
+}
+
+void TestProjectWorkflow::openNavigationFromFileMenu()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString provided = qEnvironmentVariable("G1_GUI_NAV_FILE");
+    const QString filePath = directory.filePath("route.osmnav");
+    if (provided.isEmpty()) {
+        QFile source(QFINDTESTDATA("data/spatial-roundtrip.osm"));
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        auto parser = osm::OsmParser::createForPath(source.fileName());
+        QVERIFY(parser);
+        osm::OsmData osmData;
+        QString error;
+        QVERIFY2(parser->parse(source, osmData, &error), qPrintable(error));
+        osm::nav::NavDataset navigation;
+        QVERIFY2(osm::nav::buildNavDataset(osmData, navigation, nullptr, &error), qPrintable(error));
+        QFile output(filePath);
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        QVERIFY2(osm::nav::NavWriter().write(output, navigation, &error), qPrintable(error));
+    }
+
+    if (!provided.isEmpty()) QVERIFY(QFile::copy(provided, filePath));
+    AppController controller;
+    controller.setFilePath(directory.filePath("source.osm"));
+    app::MainWindow window(&controller);
+    window.resize(1280, 850);
+    window.show();
+    QAction *open = nullptr;
+    for (auto *action : window.findChildren<QAction *>()) {
+        if (action->data().toString() == "file.open.navigation") {
+            open = action;
+            break;
+        }
+    }
+    QVERIFY(open);
+    QVERIFY(open->isEnabled());
+    const auto openFile = [&](const QString &path) {
+        QTimer timer;
+        timer.setSingleShot(true);
+        connect(&timer, &QTimer::timeout, &window, [] {
+            if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+                dialog->reject();
+        });
+        timer.start(3000);
+        QTimer::singleShot(0, &window, [path] {
+            auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            dialog->selectFile(QFileInfo(path).fileName());
+            QVERIFY(QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection));
+        });
+        open->trigger();
+    };
+    QSignalSpy opened(&controller, &AppController::navigationOpened);
+    openFile(filePath);
+    QTRY_COMPARE_WITH_TIMEOUT(opened.size(), 1, 30000);
+    QCOMPARE(controller.vectorLayers().size(), 1);
+    const auto &layer = controller.vectorLayers().first();
+    QVERIFY(layer.navigation);
+    const bool hubei = qEnvironmentVariableIsSet("G1_GUI_NAV_HUBEI");
+    QCOMPARE(layer.scene->features.size(), hubei ? 272872 : 3);
+    QCOMPARE(layer.scene->points.size(), hubei ? 22106 : 1);
+    QVERIFY(layer.scene->bounds.valid);
+    auto *canvas = window.findChild<app::MapCanvasWidget *>();
+    QVERIFY(canvas);
+    if (!hubei) {
+        const QPointF point = layer.scene->points.first();
+        canvas->setBounds({true, point.y()-.01, point.x()-.01, point.y()+.01, point.x()+.01});
+        QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, canvas->rect().center());
+        QTRY_COMPARE(canvas->selectedElement().id(), 13);
+        const auto tags = canvas->selectedElement().tags();
+        QVERIFY(std::any_of(tags.begin(), tags.end(), [](const auto &tag) {
+            return tag.key == "name" && tag.value == "新站名";
+        }));
+        const auto road = std::find_if(layer.scene->features.cbegin(), layer.scene->features.cend(),
+                                       [](const auto &feature) { return feature.id == 100; });
+        QVERIFY(road != layer.scene->features.cend());
+        QVERIFY(std::any_of(road->tags.cbegin(), road->tags.cend(), [](const auto &tag) {
+            return tag.key == "maxspeed" && tag.value == "40";
+        }));
+    }
+    const QString evidence = qEnvironmentVariable("G1_GUI_NAV_EVIDENCE");
+    if (!evidence.isEmpty()) {
+        canvas->setBounds(layer.scene->bounds);
+        QTest::qWait(2000);
+        QVERIFY(canvas->grab().save(evidence));
     }
 }
 

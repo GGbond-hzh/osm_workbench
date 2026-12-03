@@ -82,6 +82,7 @@ public:
     // 都要额外分支判断。
     const QVector<app::VectorLayer> &vectorLayers() const { return m_vectorLayers; }
     bool addVectorLayer(const app::VectorLayer &layer);
+    void openNavigation(const QString &path);
     bool removeVectorLayer(const QString &id);
     void setVectorLayerVisible(const QString &id, bool visible);
     void moveVectorLayer(const QString &id, int offset);
@@ -266,6 +267,8 @@ signals:
     void exportFinished(const QString &path, double elapsedMs, qint64 nodes, qint64 ways,
                         qint64 relations, int workspaceLayers);
     void spatialReport(const QString &report);
+    void navigationOpened(const QString &layerId, qint64 roads, qint64 pois);
+    void navigationOpenFailed(const QString &message);
     void exportFailed(const QString &message);
     // 重投影图层：进度、完成、失败或取消
     void reprojectProgress(int percent);
@@ -388,6 +391,8 @@ private:
     QThread *m_thread = nullptr;
     ParseWorker *m_worker = nullptr;
     QThread *m_exportThread = nullptr;
+    QThread *m_navigationThread = nullptr;
+    std::atomic_bool m_navigationCancel{false};
     ExportWorker *m_exportWorker = nullptr;
     QStringList m_exportLayerIds;
     QThread *m_reprojectThread = nullptr;

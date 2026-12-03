@@ -2,6 +2,8 @@
 
 在工作台左侧勾选数据图层，应用属性编辑或清洗后，从“文件”菜单导出导航文件、GeoJSON，或在“导出到数据库”中选择 SQLite 或 PostgreSQL。空间库默认采用 EPSG:4326，也可统一转换至 EPSG:3857。PostgreSQL 需要可连接的 PostGIS 数据库及新建 schema 的权限。每次使用新的 schema 名称。
 
+通过「文件 → 打开导航文件 (.osmnav)…」可读回导航文件。路网与 POI 作为一个只读图层显示。用箭头点选，可查看名称、道路方向、限速、POI 分类和地址等文件内字段。重新打开同一路径可刷新图层，工程文件暂不保存这类只读图层。
+
 ## 命令行
 
 ```sh
@@ -11,7 +13,7 @@ osm_cli sample.osm --sqlite sample.sqlite
 osm_cli sample.osm --pg-schema osm_export
 ```
 
-数据库连接使用 PGHOST、PGPORT、PGDATABASE、PGUSER 及 libpq 凭据。文件名应分别指定。构建完整功能需要 Qt、GEOS、支持 RTree 和扩展加载的 SQLite、可运行的 mod_spatialite 及 PostgreSQL 客户端开发库。Windows 可用 scripts/deploy-spatial-runtime.ps1 从一套兼容的 GIS 运行环境部署原生依赖，再用 Qt 自带的 windeployqt 部署工作台。如在发行目录运行离屏测试，platforms 目录还需包含同一 Qt 版本的 qoffscreen.dll。
+数据库连接使用 PGHOST、PGPORT、PGDATABASE、PGUSER 及 libpq 凭据。命令行会在写出前拒绝与输入文件重合的路径，以及多个输出共用的文件名。构建完整功能需要 Qt、GEOS、支持 RTree 和扩展加载的 SQLite、可运行的 mod_spatialite 及 PostgreSQL 客户端开发库。Windows 可用 scripts/deploy-spatial-runtime.ps1 从一套兼容的 GIS 运行环境部署原生依赖，再用 Qt 自带的 windeployqt 部署工作台。如在发行目录运行离屏测试，platforms 目录还需包含同一 Qt 版本的 qoffscreen.dll。
 
 ## 空间库的读法
 

@@ -317,6 +317,7 @@ void MainWindow::buildMenus()
     fileMenu->addAction(m_actions.value(QStringLiteral("file.new")));
     fileMenu->addAction(m_actions.value(QStringLiteral("file.project.open")));
     fileMenu->addAction(m_actions.value(QStringLiteral("file.open")));
+    fileMenu->addAction(m_actions.value(QStringLiteral("file.open.navigation")));
     m_recentMenu = fileMenu->addMenu(tr("最近打开"));
     rebuildRecentMenu();
     fileMenu->addSeparator();
@@ -778,6 +779,24 @@ void MainWindow::connectController()
     connect(m_ctrl, &AppController::exportFailed, this, &MainWindow::onExportFailed);
     connect(m_ctrl, &AppController::reprojectProgress, this,
             &MainWindow::onReprojectProgress);
+    connect(m_ctrl, &AppController::navigationOpened, this,
+            [this](const QString &layerId, qint64 roads, qint64 pois) {
+        const auto &layers = m_ctrl->vectorLayers();
+        const auto layer = std::find_if(layers.cbegin(), layers.cend(),
+                                        [&layerId](const auto &item) { return item.id == layerId; });
+        if (layer == layers.cend()) return;
+        if (layer->scene->bounds.valid) m_canvas->setBounds(layer->scene->bounds);
+        const auto message = tr("已打开导航文件 %1（道路 %2，POI %3）")
+                                 .arg(layer->name, formatCount(roads), formatCount(pois));
+        addEvent(message, EventKind::Success);
+        setStatusText(message, QStringLiteral("green"));
+    });
+    connect(m_ctrl, &AppController::navigationOpenFailed, this, [this](const QString &error) {
+        addEvent(error, EventKind::Warning);
+        setStatusText(error, QStringLiteral("red"));
+        if (error != tr("已取消导航文件读取"))
+            showNotice(this, QMessageBox::Warning, tr("打开导航文件失败"), error);
+    });
     connect(m_ctrl, &AppController::reprojectFinished, this,
             &MainWindow::onReprojectFinished);
     connect(m_ctrl, &AppController::reprojectFailed, this,
@@ -875,6 +894,7 @@ void MainWindow::registerHandlers()
         { QStringLiteral("tool.zoomout"), [this] { m_canvas->setTool(MapCanvasWidget::Tool::ZoomOut); } },
         { QStringLiteral("file.new"), [this] { actNewWorkspace(); } },
         { QStringLiteral("file.open"), [this] { actOpenFile(); } },
+        { QStringLiteral("file.open.navigation"), [this] { actOpenNavigation(); } },
         { QStringLiteral("file.project.open"), [this] { actOpenProject(); } },
         { QStringLiteral("file.project.save"), [this] { actSaveProject(); } },
         { QStringLiteral("file.project.saveas"), [this] { actSaveProjectAs(); } },
@@ -1090,6 +1110,15 @@ void MainWindow::actNewWorkspace()
     addEvent(tr("已新建工作区"), EventKind::Info);
     setStatusText(tr("就绪"), QString());
     updateWindowTitle();
+}
+
+void MainWindow::actOpenNavigation()
+{
+    const QString current = m_ctrl->filePath();
+    const QString startDir = current.isEmpty() ? QDir::homePath() : QFileInfo(current).absolutePath();
+    const auto path = QFileDialog::getOpenFileName(this, tr("打开导航文件"), startDir,
+                                                   tr("导航文件 (*.osmnav)"));
+    if (!path.isEmpty()) m_ctrl->openNavigation(path);
 }
 
 void MainWindow::actOpenFile()
@@ -2233,7 +2262,7 @@ void MainWindow::actShowNavigationFormatInfo()
         "<p><b>标准化导航数据格式 .osmnav v1 已实现。</b></p>"
         "<p>文件由 256 字节定长头、元数据、路网记录、POI 记录、"
         "ID 偏移索引和名称倒排索引组成，坐标固定为 EPSG:4326、经度在前。</p>"
-        "<p><b>桌面界面</b>：使用「文件 → 标准化导航数据导出…」，"
+        "<p><b>桌面界面</b>：使用「文件 → 导出为 .osmnav（自定义导航格式）…」，"
         "或工具栏「导出…」选择 .osmnav。导出针对左侧勾选的文件图层，"
         "后台执行并支持取消。</p>"
         "<p><b>命令行</b>：<code>osm_cli input.osm --nav output.osmnav</code></p>"
@@ -2258,7 +2287,7 @@ void MainWindow::actShowManual()
         "「标签分布」显示出现次数最多的标签键，「解析信息」汇总文件与范围信息，"
         "「事件日志」记录每一步操作。</li>"
         "<li><b>导出结果</b>：点工具栏的「导出…」，在保存对话框里选择格式"
-        "（OSMX / JSON / 标准化导航数据 .osmnav）；菜单「文件 → 标准化导航数据导出…」"
+        "（OSMX / JSON / 标准化导航数据 .osmnav）；菜单「文件 → 导出为 .osmnav（自定义导航格式）…」"
         "可直接指定格式。导出左侧勾选的完整文件图层，多个文件合并为一个；节点、路径、关系子项仅控制显示。"
         "中央画布按实际经纬度叠加多个文件的道路、建筑、水域等要素，"
         "图层面板还可分别控制每个文件的节点、路径和关系。</li>"
@@ -3115,7 +3144,7 @@ void MainWindow::updateActionStates()
     m_actions.value(QStringLiteral("file.export.choose"))->setText(tr("导出勾选图层…"));
     m_actions.value(QStringLiteral("file.export.osmx"))->setText(tr("导出勾选图层为 OSMX…"));
     m_actions.value(QStringLiteral("file.export.json"))->setText(tr("导出勾选图层为 JSON…"));
-    m_actions.value(QStringLiteral("file.export.normalized"))->setText(tr("导出勾选图层为标准化导航数据…"));
+    m_actions.value(QStringLiteral("file.export.normalized"))->setText(tr("导出为 .osmnav（自定义导航格式）…"));
 
     auto setEnabled = [this](const char *id, bool enabled) {
         if (QAction *action = m_actions.value(QString::fromLatin1(id)))
@@ -3124,6 +3153,7 @@ void MainWindow::updateActionStates()
 
     setEnabled("file.new", !busy);
     setEnabled("file.open", !busy && !m_ctrl->editing());
+    setEnabled("file.open.navigation", !busy && !m_ctrl->editing());
     setEnabled("file.project.open", !busy && !m_ctrl->editing());
     setEnabled("file.project.save", !busy);
     setEnabled("file.project.saveas", !busy);

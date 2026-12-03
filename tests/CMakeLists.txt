@@ -80,6 +80,13 @@ add_test(NAME cli_nav_smoke
 set_tests_properties(cli_nav_smoke PROPERTIES
     PASS_REGULAR_EXPRESSION "导航数据已写入:.*路网 1、POI 1")
 
+add_test(NAME cli_export_path_conflicts
+    COMMAND ${CMAKE_COMMAND}
+        -DCLI=$<TARGET_FILE:osm_cli>
+        -DSAMPLE=${CMAKE_SOURCE_DIR}/data/sample/sample.osm
+        -DCASE_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli_export_path_conflicts
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_export_path_conflicts.cmake)
+
 # tst_exportworker 直接编译 app 侧的 ExportWorker 实现
 qt_add_executable(tst_exportworker
     tst_exportworker.cpp

@@ -1,4 +1,7 @@
 #include "vectorlayers.h"
+#include "io/format/navreader.h"
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 
@@ -610,6 +613,98 @@ VectorLayerResult buildVectorLayer(const DatabaseTable &table, std::atomic_bool 
         result.warning = notes.join(QLatin1Char('\n'));
 
     result.scene = scene;
+    return result;
+}
+
+VectorLayerResult buildNavigationLayer(const QString &path, std::atomic_bool *cancel,
+                                       const std::function<void(double)> &progress)
+{
+    VectorLayerResult result;
+    const QFileInfo info(path);
+    result.sourceText = info.canonicalFilePath();
+    result.layerId = QStringLiteral("osmnav:") + result.sourceText;
+    result.displayName = info.fileName();
+    result.crsAuthId = QStringLiteral("EPSG:4326");
+    result.geometryTypeName = QStringLiteral("Point / LineString");
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        result.error = file.errorString();
+        return result;
+    }
+
+    osm::nav::NavDataset data;
+    osm::nav::NavReader reader;
+    if (!reader.read(file, data, nullptr, &result.error, [&](double value) {
+        if (progress) progress(value * 0.65);
+    }, cancel)) return result;
+
+    const auto cancelled = [&] { return cancel && cancel->load(); };
+    const auto appendTag = [](QVector<osm::Tag> &tags, const QString &key, const QString &value) {
+        if (!value.isEmpty()) tags.append(osm::Tag{key, value});
+    };
+    result.featureCount = data.roads.size() + data.pois.size();
+    auto scene = std::make_shared<MapScene>();
+    scene->densePoints = true;
+    scene->features.reserve(data.roads.size());
+    scene->points.reserve(data.pois.size());
+    scene->pointIds.reserve(data.pois.size());
+    using namespace osm::nav;
+    for (const auto &road : data.roads) {
+        if (cancelled()) return result;
+        MapFeature feature;
+        feature.id = road.sourceWayId;
+        feature.layer = 1;
+        feature.referenceCount = road.points.size();
+        feature.style = (road.roadClass >= NavRoadClass::Motorway && road.roadClass <= NavRoadClass::Primary)
+            ? MapFeature::MajorRoad : MapFeature::Road;
+        feature.path.moveTo(road.points.first().lon, road.points.first().lat);
+        for (qsizetype i = 1; i < road.points.size(); ++i)
+            feature.path.lineTo(road.points[i].lon, road.points[i].lat);
+        feature.bounds = feature.path.boundingRect();
+        includeBounds(&scene->bounds, feature.bounds);
+
+        auto &tags = feature.tags;
+        appendTag(tags, "name", road.name);
+        appendTag(tags, "ref", road.ref);
+        appendTag(tags, "highway", road.highway);
+        const auto direction = road.direction == NavRoadDirection::Forward ? "yes"
+                             : road.direction == NavRoadDirection::Backward ? "-1" : "no";
+        appendTag(tags, "oneway", QString::fromLatin1(direction));
+        if (road.speedLimitKph) appendTag(tags, "maxspeed", QString::number(road.speedLimitKph));
+        if (road.flags & kRoadFlagBridge) appendTag(tags, "bridge", "yes");
+        if (road.flags & kRoadFlagTunnel) appendTag(tags, "tunnel", "yes");
+        if (road.flags & kRoadFlagRoundabout) appendTag(tags, "junction", "roundabout");
+        appendTag(tags, "start_node", QString::number(road.startNodeId()));
+        appendTag(tags, "end_node", QString::number(road.endNodeId()));
+        for (const auto &tag : tags) ++scene->tagKeyCounts[tag.key];
+        scene->features.append(std::move(feature));
+    }
+
+    const QStringList categoryKeys{"category", "amenity", "shop", "tourism", "leisure", "office",
+                                   "healthcare", "historic", "public_transport"};
+    for (const auto &poi : data.pois) {
+        if (cancelled()) return result;
+        QVector<osm::Tag> tags;
+        appendTag(tags, "name", poi.name);
+        appendTag(tags, categoryKeys.value(int(poi.category), QStringLiteral("category")), poi.categoryValue);
+        appendTag(tags, "address", poi.address);
+        const QPointF point(poi.lon, poi.lat);
+        includeBounds(&scene->bounds, QRectF(point, point));
+        if (!tags.isEmpty()) scene->pointTags.insert(scene->points.size(), tags);
+        for (const auto &tag : tags) ++scene->tagKeyCounts[tag.key];
+        scene->points.append(point);
+        scene->pointIds.append(poi.sourceNodeId);
+    }
+    if (!result.featureCount) {
+        result.error = QObject::tr("文件中没有道路或 POI。");
+        return result;
+    }
+    data = {};
+    if (!prepareMapScene(*scene, cancel, [&](double value) {
+        if (progress) progress(0.7 + value * 0.3);
+    })) return result;
+    result.importedCount = result.featureCount;
+    result.scene = std::move(scene);
     return result;
 }
 

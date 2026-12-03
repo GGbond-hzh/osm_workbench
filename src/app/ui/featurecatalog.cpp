@@ -111,6 +111,9 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
           tr("写 HKEY_CURRENT_USER\\Software\\Classes：扩展名 → ProgID → 本程序 open 命令，"
              "并调用 SHChangeNotify 通知外壳刷新；不需要管理员权限"),
           tr("资源管理器里双击 .osmwp 直接启动本程序"), {}));
+    add(D(F(QStringLiteral("file.open.navigation"), tr("打开导航文件 (.osmnav)…"), kFile, Impl, NoJob,
+             QStringLiteral("open"), {}, 21),
+          tr("读取 .osmnav 的道路、POI 和导航属性，在地图中显示只读图层")));
     add(D(F(QStringLiteral("file.open"), tr("打开 OSM 文件…"), kFile, Impl, NoJob,
              QStringLiteral("open"), QStringLiteral("file"), 20, QKeySequence::Open, tr("打开…")),
           tr("选择 .osm / .pbf / .osmx 文件作为当前工作文件，可拖放到窗口直接打开")));
@@ -133,7 +136,7 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     add(D(F(QStringLiteral("file.export.json"), tr("导出为 JSON…"), kFile, Impl, NoJob,
              {}, {}, 70, QKeySequence(Qt::CTRL | Qt::Key_E)),
           tr("把当前数据导出为 JSON，采用流式写出以控制大文件的内存峰值")));
-    add(D(F(QStringLiteral("file.export.normalized"), tr("标准化导航数据导出…"), kFile, Impl, J3,
+    add(D(F(QStringLiteral("file.export.normalized"), tr("导出为 .osmnav（自定义导航格式）…"), kFile, Impl, J3,
              QStringLiteral("export"), {}, 80),
           tr("按 .osmnav v1 导出路网 / POI / ID 偏移索引和名称倒排索引"),
           tr("后台合并左侧勾选的完整文件图层，先按 OSM way/node 规范化路网和 POI，"
@@ -402,7 +405,7 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
           tr("生成 EPSG:4326 的点、线和多面图层，保留完整标签、路径节点顺序、关系成员及角色。"),
           tr("带空间索引的 SpatiaLite 数据库"),
           { QStringLiteral("src/core/io/format/spatialstore.cpp") }));
-    add(D(F(QStringLiteral("job3.export.custom"), tr("自定义格式导出…"), g3b, Plan, J3,
+    add(D(F(QStringLiteral("job3.export.custom"), tr("可配置文本导出…"), g3b, Plan, J3,
              {}, {}, 40),
           tr("按用户配置的字段与分隔符导出为文本表格"),
           tr("复用标准化格式的字段定义，在导出配置界面中勾选输出字段、选择分隔符"
