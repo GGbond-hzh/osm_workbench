@@ -17,6 +17,16 @@ project(osm_workbench VERSION 0.1 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# 工程版本号压成一个整数（major*10000 + minor*100 + patch），供插件 ABI 校验用。
+# project() 只写了 "0.1"，patch 为空，这里补 0，否则 math(EXPR) 会报语法错。
+set(_osm_version_patch "${PROJECT_VERSION_PATCH}")
+if(_osm_version_patch STREQUAL "")
+    set(_osm_version_patch 0)
+endif()
+math(EXPR OSM_WB_VERSION_NUMBER
+     "${PROJECT_VERSION_MAJOR}*10000 + ${PROJECT_VERSION_MINOR}*100 + ${_osm_version_patch}")
+message(STATUS "Project version number for plugin ABI: ${OSM_WB_VERSION_NUMBER}")
+
 # Qt 位置按各自的开发环境配置：优先用 -DCMAKE_PREFIX_PATH（预设/IDE 工具链传入），
 # 否则读环境变量 OSM_QT_ROOT（见 README「构建与运行」）。仓库里不保存机器绝对路径。
 if(NOT CMAKE_PREFIX_PATH AND DEFINED ENV{OSM_QT_ROOT})
@@ -204,12 +214,13 @@ add_subdirectory(src/core)
 add_subdirectory(src/app)
 add_subdirectory(src/cli)
 
+
 enable_testing()
 add_subdirectory(tests)
 
 include(GNUInstallDirs)
-install(TARGETS osm_workbench osm_cli
-    BUNDLE  DESTINATION .
+install(TARGETS osm_workbench osm_cli osm_core
+    BUNDLE DESTINATION .
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
 )

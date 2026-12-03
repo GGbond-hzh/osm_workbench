@@ -795,7 +795,7 @@ void TestProjectWorkflow::reopenedSpatialSelection()
     const QStringList values=tail ? QStringList{"尾部控制点"} : QStringList{"几何标签","asphalt","七号"};
     for (int i=0;i<names.size();++i) {
         table.name=names[i]; table.wkbTypeName=types[i];
-        const auto layer=app::buildVectorLayer(table);
+        const auto layer=app::buildVectorLayer(table, core::DataProviderRegistry::instance());
         QVERIFY2(layer.scene,qPrintable(layer.error));
         app::MapCanvasWidget canvas;
         canvas.resize(840,600); canvas.setMapLayers({{table.name,layer.scene,7}});

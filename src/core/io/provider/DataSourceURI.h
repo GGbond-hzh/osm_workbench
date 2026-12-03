@@ -13,13 +13,15 @@
 
 #pragma once
 
+#include "osmcore_export.h"
+
 #include <QtCore/qstring.h>
 #include <QtCore/qstringlist.h>
 #include <QtCore/qurl.h>
 
 namespace core {
 
-class DataSourceURI
+class OSM_CORE_EXPORT DataSourceURI
 {
 public:
     DataSourceURI() = default;

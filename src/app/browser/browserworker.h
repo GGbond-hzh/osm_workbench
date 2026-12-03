@@ -60,6 +60,8 @@ Q_DECLARE_METATYPE(app::SqliteCatalogRequest)
 Q_DECLARE_METATYPE(app::TableMetadataRequest)
 Q_DECLARE_METATYPE(app::BrowserTableMetadata)
 
+namespace core { class DataProviderRegistry; }
+
 namespace app {
 
 class BrowserWorker : public QObject
@@ -68,6 +70,17 @@ class BrowserWorker : public QObject
 
 public:
     explicit BrowserWorker(QObject *parent = nullptr);
+
+    /**
+     * 注入数据源注册表（不能为空）。
+     *
+     * 必须在 moveToThread 之前调用：注册表归 AppController 所有，只在启动阶段
+     * 被写入；worker 运行期只调用 contains/createProvider/createCatalog 这些
+     * const 方法，因此跨线程读是安全的。这里刻意不提供默认值，也不回退到
+     * DataProviderRegistry::instance()——回退会让"注册表所有权唯一"这件事
+     * 在插件场景下悄悄失效。
+     */
+    void setProviderRegistry(core::DataProviderRegistry *registry);
 
 public slots:
     void listPostgres(quint64 requestId, const PostgresCatalogRequest &request);
@@ -87,6 +100,12 @@ signals:
                              const core::DataProviderLayerInfo &layer,
                              const app::BrowserTableMetadata &metadata);
     void vectorTableLoaded(quint64 requestId, const app::VectorLayerResult &result);
+
+private:
+    /** 注册表缺失时的统一失败文案；返回 false 表示调用方应立即中止。 */
+    bool requireRegistry(QString *error) const;
+
+    core::DataProviderRegistry *m_registry = nullptr;
 };
 
 } // namespace app

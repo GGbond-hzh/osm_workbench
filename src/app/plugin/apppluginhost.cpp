@@ -1,0 +1,111 @@
+// ============================================================================
+// app/plugin/apppluginhost.cpp —— 宿主能力的实现
+// 所属：src/app（osm_workbench 可执行目标）
+//
+// 作用：把 core::plugin::FeatureContribution 翻译成 app::FeatureSpec，
+//       写进功能目录，并把处理器放进 ActionRegistry。
+// 思路：两层职责分开——FeatureCatalog 管"功能存在且可被发现"，ActionRegistry
+//       管"点了之后干什么"。插件功能与内置功能的差别只在处理器存放位置：
+//       内置 lambda 捕获 MainWindow*（随窗口销毁），插件 lambda 是进程级的。
+// 注意：本文件会在 QKeySequence 上做一次字符串转换，这是整个插件链路里唯一
+//       接触 QtGui 的环节——core 侧的接口因此保持 QtCore-only。
+// ============================================================================
+
+#include "plugin/apppluginhost.h"
+
+#include "io/provider/DataProviderRegistry.h"
+#include "ui/actionregistry.h"
+#include "ui/featurecatalog.h"
+
+#include <QtCore/qdebug.h>
+#include <QtGui/qkeysequence.h>
+
+#include <utility>
+
+namespace app {
+
+AppPluginHost::AppPluginHost(core::DataProviderRegistry *providers)
+    : m_providers(providers)
+{
+}
+
+core::DataProviderRegistry &AppPluginHost::providers()
+{
+    // 调用方保证非空（main.cpp 传的是 AppController 的成员）；这里不兜底，
+    // 因为回退到全局单例正好会毁掉"注册表唯一"这个前提。
+    Q_ASSERT(m_providers);
+    return *m_providers;
+}
+
+bool AppPluginHost::registerFeature(const core::plugin::FeatureContribution &spec,
+                                    std::function<void()> handler,
+                                    QString *error)
+{
+    if (!handler) {
+        if (error)
+            *error = QStringLiteral("功能 %1 没有处理器").arg(spec.id);
+        return false;
+    }
+
+    FeatureSpec feature;
+    feature.id = spec.id;
+    feature.title = spec.title;
+    feature.menuPath = spec.menuPath;
+    feature.status = FeatureStatus::Implemented;
+    feature.job = FeatureJob::None;
+    // 插件命令一律进顶级的「插件」菜单，不混进「工具」——否则内置功能与插件
+    // 命令会挤在同一个列表里，用户没法一眼看出哪些是装上去的。
+    feature.menu = FeatureMenu::Plugins;
+    feature.summary = spec.summary;
+    feature.iconKey = spec.iconKey;
+    feature.toolbarText = spec.toolbarText;
+    feature.toolbarGroup = spec.inToolbar ? QStringLiteral("plugin") : QString();
+    feature.order = spec.order;
+
+    if (!spec.shortcut.isEmpty()) {
+        const QKeySequence sequence(spec.shortcut);
+        if (sequence.isEmpty()) {
+            // 快捷键写错不该让整条命令失效，但要让作者知道
+            const QString note =
+                QStringLiteral("插件功能 %1 的快捷键 \"%2\" 无法解析，已忽略")
+                    .arg(spec.id, spec.shortcut);
+            m_warnings.append(note);
+            qWarning().noquote() << note;
+        } else {
+            feature.shortcut = sequence;
+        }
+    }
+
+    if (!FeatureCatalog::registerFeature(feature)) {
+        if (error) {
+            *error = FeatureCatalog::frozen()
+                         ? QStringLiteral("功能目录已冻结，无法再注册 %1").arg(spec.id)
+                         : QStringLiteral("功能 %1 注册失败（id 重复或 menuPath 不含 '/'）")
+                               .arg(spec.id);
+        }
+        return false;
+    }
+
+    ActionRegistry::instance().registerHandler(spec.id, std::move(handler));
+    return true;
+}
+
+void AppPluginHost::log(const QString &message)
+{
+    qInfo().noquote() << "[plugin]" << message;
+}
+
+void AppPluginHost::warn(const QString &message)
+{
+    m_warnings.append(message);
+    qWarning().noquote() << "[plugin]" << message;
+}
+
+core::plugin::BuildKey AppPluginHost::buildKey() const
+{
+    // BuildKey 的实现在 osm_core 里，因此返回的是"core 这一份二进制"的工具链
+    // 与版本信息——它正是插件必须匹配的那个 ABI。
+    return core::plugin::BuildKey::current();
+}
+
+} // namespace app

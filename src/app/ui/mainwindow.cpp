@@ -30,6 +30,7 @@
 #include "data/geometry/CrsCatalog.h"
 #include "ui/dialogs/databaseconnectdialog.h"
 #include "ui/dialogs/layerpropertiesdialog.h"
+#include "ui/dialogs/pluginmanagerdialog.h"
 #include "ui/dialogs/reprojectdialog.h"
 #include "ui/docks/coordinatedock.h"
 #include "ui/docks/eventlogdock.h"
@@ -47,6 +48,7 @@
 #include "ui/docks/topologydock.h"
 #include "ui/docks/toolboxdock.h"
 #include "ui/widgets/taskprogresswidget.h"
+#include "ui/actionregistry.h"
 #include "ui/featurecatalog.h"
 #include "ui/formatutils.h"
 #include "ui/icons.h"
@@ -104,8 +106,11 @@ QString databaseConnectionKey(const osm::project::DatabaseSource &source)
         .arg(source.database, source.userName);
 }
 
-// 布局状态版本号：布局结构有破坏性变更时递增，可让旧设置自动失效
-constexpr int kLayoutStateVersion = 4;
+// 布局状态版本号：布局结构有破坏性变更时递增，可让旧设置自动失效。
+// 5：旧布局里可能存着「坐标转换」面板的浮窗状态，而 readSettings() 里那段
+//    事后补救已经删除（它会在 restoreState() 之后重复停靠，触发 Qt 内部崩溃）。
+//    递增版本让这批旧布局一次性作废，改用 buildDocks() 的默认布局。
+constexpr int kLayoutStateVersion = 5;
 // 超过该体积的文件在解析前弹确认框（10 MB）
 constexpr qint64 kLargeFileConfirmBytes = 10 * 1024 * 1024;
 // Browser 拖放的「文件较大」提示阈值（200 MiB）。仅用于 confirmBrowserFileDrop，
@@ -249,9 +254,7 @@ MainWindow::MainWindow(AppController *ctrl, QWidget *parent)
     buildStatusBar();
     registerHandlers();
     connectController();
-
     readSettings();   // 恢复几何/布局/主题/最近文件（会覆盖默认可见性）
-
     refreshIcons();
     updateActionStates();
     updateWindowTitle();
@@ -415,6 +418,8 @@ void MainWindow::buildMenus()
     QHash<QString, QVector<const FeatureSpec *>> grouped;
 
     for (const FeatureSpec &spec : FeatureCatalog::all()) {
+        if (spec.menu != FeatureMenu::Tools)   // 插件命令归「插件」菜单
+            continue;
         const int slash = spec.menuPath.indexOf(QLatin1Char('/'));
         if (slash < 0)
             continue;
@@ -439,6 +444,41 @@ void MainWindow::buildMenus()
     }
     if (subOrder.isEmpty())
         toolsMenu->setEnabled(false);
+
+    // ---------------- 插件 ----------------
+    // 固定项「管理并安装插件…」常驻；插件贡献的命令按 menuPath 第二段分子菜单。
+    // 与 QGIS 的插件菜单一致：插件命令是"装上去的东西"，不和内置功能混在「工具」里，
+    // 这样用户一眼就能分清哪些能力是程序自带的、哪些是后来装的。
+    QMenu *pluginsMenu = bar->addMenu(tr("插件(&P)"));
+    pluginsMenu->addAction(m_actions.value(QStringLiteral("plugin.manager")));
+    pluginsMenu->addSeparator();
+
+    QVector<QString> pluginSubOrder;
+    QHash<QString, QVector<const FeatureSpec *>> pluginGroups;
+    for (const FeatureSpec &spec : FeatureCatalog::all()) {
+        if (spec.menu != FeatureMenu::Plugins)
+            continue;
+        const int slash = spec.menuPath.indexOf(QLatin1Char('/'));
+        if (slash < 0)
+            continue;   // 固定项已经单独放过，这里只处理插件带来的命令
+        const QString sub = spec.menuPath.mid(slash + 1);
+        if (sub.isEmpty())
+            continue;
+        if (!pluginGroups.contains(sub))
+            pluginSubOrder.append(sub);
+        pluginGroups[sub].append(&spec);
+    }
+    for (const QString &sub : std::as_const(pluginSubOrder)) {
+        QMenu *menu = pluginsMenu->addMenu(sub);
+        for (const FeatureSpec *spec : pluginGroups.value(sub)) {
+            if (QAction *action = m_actions.value(spec->id))
+                menu->addAction(action);
+        }
+    }
+    if (pluginSubOrder.isEmpty()) {
+        QAction *hint = pluginsMenu->addAction(tr("（未安装插件）"));
+        hint->setEnabled(false);
+    }
 
     // ---------------- 窗口 ----------------
     QMenu *windowMenu = bar->addMenu(tr("窗口"));
@@ -491,6 +531,29 @@ void MainWindow::buildToolBars()
         if (auto *action = findChild<QAction *>(QStringLiteral("OpenComponent_%1").arg(QString::fromLatin1(id))))
             components->addAction(action);
     m_toolbars.insert(QStringLiteral("components"), components);
+
+    // 插件工具栏：只在真的有插件命令时才建，否则会留一条空 toolbar。
+    // 插件贡献的 action 带 toolbarGroup="plugin"，inToolbar() 为真。
+    QVector<const FeatureSpec *> pluginTools;
+    for (const FeatureSpec &spec : FeatureCatalog::all()) {
+        if (spec.menu == FeatureMenu::Plugins && spec.inToolbar())
+            pluginTools.append(&spec);
+    }
+    if (!pluginTools.isEmpty()) {
+        auto *pluginBar = new QToolBar(tr("插件"), this);
+        pluginBar->setObjectName(QStringLiteral("ToolBar_plugins"));
+        pluginBar->setMovable(true);
+        pluginBar->setIconSize(QSize(18, 18));
+        pluginBar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        addToolBar(Qt::TopToolBarArea, pluginBar);
+        for (const FeatureSpec *spec : pluginTools) {
+            if (QAction *action = m_actions.value(spec->id)) {
+                action->setIconText(spec->toolbarLabel());
+                pluginBar->addAction(action);
+            }
+        }
+        m_toolbars.insert(QStringLiteral("plugins"), pluginBar);
+    }
 }
 
 void MainWindow::buildDocks()
@@ -508,7 +571,7 @@ void MainWindow::buildDocks()
     setCentralWidget(workspace);
 
     // ---- 左侧：Browser 在上，Layers 在下 ----
-    m_browserDock = new BrowserDock(this);
+    m_browserDock = new BrowserDock(this, QString(), &m_ctrl->providerRegistry());
     addDockWidget(Qt::LeftDockWidgetArea, m_browserDock);
     m_layersDock = new LayersDock(m_ctrl, this);
     // 最小宽度是停靠面板宽度的「地板」：只靠 resizeDocks() 定宽并不可靠，
@@ -930,6 +993,7 @@ void MainWindow::registerHandlers()
         { QStringLiteral("help.manual"), [this] { actShowManual(); } },
         { QStringLiteral("help.roadmap"), [this] { actShowRoadmap(); } },
         { QStringLiteral("help.shortcuts"), [this] { actShowShortcuts(); } },
+        { QStringLiteral("plugin.manager"), [this] { actShowPluginManager(); } },
         { QStringLiteral("help.about"), [this] { actShowAbout(); } },
     };
 }
@@ -948,11 +1012,19 @@ void MainWindow::triggerFeature(const QString &id)
         const auto it = m_handlers.constFind(id);
         if (it != m_handlers.constEnd()) {
             (*it)();
-        } else {
-            // 目录标了「已实现」却没有处理器——属于开发期疏漏，明确报出来
-            qWarning("功能 %s 标记为已实现，但未在 registerHandlers() 中注册处理器",
-                     qPrintable(id));
+            return;
         }
+        // 插件登记的功能不在本窗口的处理器表里：它们由插件在窗口构造之前
+        // 注册，生命周期与进程一致，统一放在 ActionRegistry。两类处理器
+        // 分开路由——内置的 lambda 捕获了 this，不能放进全局表（多窗口并存
+        // 时会串场），见 actionregistry.h 的注释。
+        if (const auto pluginHandler = ActionRegistry::instance().handler(id)) {
+            pluginHandler();
+            return;
+        }
+        // 目录标了「已实现」却没有处理器——属于开发期疏漏，明确报出来
+        qWarning("功能 %s 标记为已实现，但未在 registerHandlers() 或插件中注册处理器",
+                 qPrintable(id));
         return;
     }
 
@@ -2311,6 +2383,14 @@ void MainWindow::actShowManual()
     showNotice(this, QMessageBox::Information, tr("使用说明"), text, true);
 }
 
+void MainWindow::actShowPluginManager()
+{
+    // 对话框自己读 PluginManager 的单例，不经过 MainWindow 转发：插件加载发生在
+    // 窗口构造之前，这份数据本来就不属于窗口。
+    PluginManagerDialog dialog(this);
+    dialog.exec();
+}
+
 void MainWindow::actShowShortcuts()
 {
     QStringList rows;
@@ -3444,15 +3524,14 @@ void MainWindow::readSettings()
     }
     settings.endGroup();
 
-    // 旧版本可能把「坐标转换」面板保存成屏幕左上角的浮窗（它当时没有先加入
-    // 停靠区就 tabify）。这个面板只是工具入口，统一收回右侧工具箱的标签页并
-    // 默认隐藏，等用户从工具箱/菜单调用时再显示。
-    if (m_coordinateDock) {
-        m_coordinateDock->setFloating(false);
-        addDockWidget(Qt::RightDockWidgetArea, m_coordinateDock);
-        tabifyDockWidget(m_toolboxDock, m_coordinateDock);
-        m_coordinateDock->hide();
-    }
+    // 这里原本还有一段「把坐标转换面板收回工具箱」的补救代码，用于修复旧版本
+    // 保存下来的浮窗布局。现在不再需要：buildDocks() 已经先 addDockWidget 再
+    // tabify，而布局版本号递增会让那批旧布局直接失效。
+    //
+    // 删掉它不只是清理：在 restoreState() 之后重复 addDockWidget + tabifyDockWidget
+    // 会踩到 Qt 的停靠内部，表现为启动时约 7/8 概率在 Qt6Widgets.dll 里访问违例
+    // （崩溃点随布局状态而定，很难复现成固定栈）。保持停靠结构只在 buildDocks()
+    // 建立一次，是更可靠的约束。
 }
 
 void MainWindow::writeSettings()

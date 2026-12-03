@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include "osmcore_export.h"
+
 #include "DataProvider.h"
 
 #include <QtCore/qstring.h>
@@ -31,7 +33,7 @@ class DataProviderCatalog;
 class DataSourceURI;
 class SqliteFeatureIteratorBackend;
 
-class SqliteDataProvider : public DataProvider
+class OSM_CORE_EXPORT SqliteDataProvider : public DataProvider
 {
     Q_OBJECT
 public:

@@ -107,6 +107,33 @@ target_include_directories(tst_editmodel PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
 target_link_libraries(tst_editmodel PRIVATE osm_core Qt6::Test)
 add_test(NAME tst_editmodel COMMAND tst_editmodel)
 
+# 功能目录的运行期追加与冻结（插件机制的进程内基础）：只编 featurecatalog.cpp，
+# 不牵界面。FeatureSpec 里的 QKeySequence 属于 QtGui，因此链 Qt6::Gui。
+qt_add_executable(tst_featurecatalog
+    tst_featurecatalog.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/featurecatalog.cpp
+)
+target_include_directories(tst_featurecatalog PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_featurecatalog PRIVATE osm_core Qt6::Test Qt6::Gui)
+add_test(NAME tst_featurecatalog COMMAND tst_featurecatalog -platform offscreen)
+
+# 插件 ABI：BuildKey 的比较语义与 IPlugin 接口可实现性。
+# 只依赖 QtCore——这个用例本身就在守"core::plugin 不得引入 QtGui"这条线。
+qt_add_executable(tst_pluginabi tst_pluginabi.cpp)
+target_link_libraries(tst_pluginabi PRIVATE osm_core Qt6::Test)
+add_test(NAME tst_pluginabi COMMAND tst_pluginabi)
+
+# 插件加载链路：直接编译 app 侧的 PluginManager（不牵界面）。
+# 插件 DLL 由独立的插件工程构建，目录通过环境变量 OSM_WB_TEST_PLUGIN_DIR 传入；
+# 未设置时用例 QSKIP——仓库里不保存本机路径。
+qt_add_executable(tst_pluginhost
+    tst_pluginhost.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/plugin/pluginmanager.cpp
+)
+target_include_directories(tst_pluginhost PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_pluginhost PRIVATE osm_core Qt6::Test)
+add_test(NAME tst_pluginhost COMMAND tst_pluginhost)
+
 # 标注引擎：直接编译 app 侧实现。字体度量需要 QGuiApplication，测试 main 里
 # 设 QT_QPA_PLATFORM=offscreen，因此不需要真实显示环境。
 qt_add_executable(tst_labelengine
@@ -346,7 +373,9 @@ if(WIN32)
     # 顺序即 DLL 解析优先级：Qt → GEOS → SQLite → SpatiaLite → PostgreSQL。
     # GEOS 放在 SpatiaLite 目录之前，让 mod_spatialite 复用项目已加载的
     # geos_c.dll；sqlite3.dll 优先取 OSM_SQLITE_ROOT\bin（与头文件同源）。
-    set(_osm_path "$<TARGET_FILE_DIR:Qt6::Core>")
+    # osm_core 现在是 DLL：测试进程启动时同样要能找到它（生成器不同，
+    # 产物目录也不同，所以显式把它的目录排在最前面）。
+    set(_osm_path "$<TARGET_FILE_DIR:osm_core>;$<TARGET_FILE_DIR:Qt6::Core>")
     if(OSM_WB_WITH_GEOS)
         string(APPEND _osm_path ";$<TARGET_FILE_DIR:GEOS::geos_c>")
     endif()

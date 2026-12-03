@@ -85,9 +85,11 @@ private:
     BrowserDock *mDock = nullptr;
 };
 
-BrowserDock::BrowserDock(QWidget *parent, const QString &settingsFile)
+BrowserDock::BrowserDock(QWidget *parent, const QString &settingsFile,
+                         core::DataProviderRegistry *registry)
     : QDockWidget(tr("数据源"), parent)
     , mSettings(settingsFile)
+    , mRegistry(registry)
 {
     setObjectName(QStringLiteral("BrowserDock"));
     setAccessibleName(tr("数据源"));
@@ -114,11 +116,11 @@ BrowserDock::BrowserDock(QWidget *parent, const QString &settingsFile)
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
             &BrowserDock::refreshIcons);
 
-    // 先确保内置 Provider/Catalog 完成惰性注册，再启动 worker 线程
-    core::DataProviderRegistry::instance();
-
+    // 注册表由 AppController 持有并已注册好内置 Provider/Catalog（构造顺序保证：
+    // MainWindow 拿到的 controller 早已构造完成），这里只把指针交给 worker。
     mThread = new QThread(this);
     mWorker = new BrowserWorker;
+    mWorker->setProviderRegistry(mRegistry);
     mWorker->moveToThread(mThread);
     connect(mThread, &QThread::finished, mWorker, &QObject::deleteLater);
     connect(this, &BrowserDock::postgresListRequested, mWorker,

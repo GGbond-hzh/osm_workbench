@@ -95,13 +95,20 @@ ToolboxDock::ToolboxDock(const QHash<QString, QAction *> &actions,
     for (const FeatureSpec &spec : FeatureCatalog::all()) {
         // Keep implemented and planned processing modules. Ordinary workspace
         // commands stay in the menus/toolbars, sharing their existing actions.
+        // 插件命令也进工具箱：它们是"用户装进来的工具"，与内置处理模块同质，
+        // 单独归到「插件」分组，一眼能看出哪些是装上去的。
+        // 「管理并安装插件…」是管理入口，不是工具，不要进工具箱
+        if (spec.id == QLatin1String("plugin.manager"))
+            continue;
+        const bool isPlugin = spec.menu == FeatureMenu::Plugins;
         if (spec.id.startsWith(QLatin1String("edit.")) ||
-            (spec.job != FeatureJob::Job2CleanQa && spec.job != FeatureJob::Job3GeoExport &&
-             spec.job != FeatureJob::Job4Toolkit)) continue;
+            (!isPlugin && spec.job != FeatureJob::Job2CleanQa &&
+             spec.job != FeatureJob::Job3GeoExport && spec.job != FeatureJob::Job4Toolkit)) continue;
         QAction *action = actions.value(spec.id);
         if (!action) continue;
         QString group;
-        if (spec.id.startsWith(QLatin1String("job2.topology."))) group = tr("数据检查/拓扑检查");
+        if (isPlugin) group = tr("插件");
+        else if (spec.id.startsWith(QLatin1String("job2.topology."))) group = tr("数据检查/拓扑检查");
         else if (spec.id.startsWith(QLatin1String("job2.attr."))) group = tr("数据检查/道路属性分析");
         else if (spec.id.startsWith(QLatin1String("job2.quality."))) group = tr("数据质量/评分与报告");
         else if (spec.id.startsWith(QLatin1String("job2.clean."))) group = tr("数据质量/自动清洗");

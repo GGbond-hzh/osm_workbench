@@ -18,6 +18,8 @@ class QTreeWidget;
 class QTreeWidgetItem;
 QT_END_NAMESPACE
 
+namespace core { class DataProviderRegistry; }
+
 namespace app {
 
 class BrowserTree;
@@ -27,8 +29,11 @@ class BrowserDock : public QDockWidget
     Q_OBJECT
 
 public:
-    explicit BrowserDock(QWidget *parent = nullptr,
-                         const QString &settingsFile = QString());
+    /** registry 不能为空：由 MainWindow 传入 AppController 持有的那一份。
+     *  这里不给默认值，避免调用方漏传后退化成全局单例。 */
+    BrowserDock(QWidget *parent,
+                const QString &settingsFile,
+                core::DataProviderRegistry *registry);
     ~BrowserDock() override;
 
     void addSqliteDatabase(const QString &path);
@@ -179,6 +184,7 @@ private:
     BrowserTree *mTree = nullptr;
     BrowserWorker *mWorker = nullptr;
     QThread *mThread = nullptr;
+    core::DataProviderRegistry *mRegistry = nullptr;
     QHash<QTreeWidgetItem *, NodeData> mNodes;
     QHash<quint64, QTreeWidgetItem *> mPending;
     QHash<quint64, QString> mPendingPasswords;

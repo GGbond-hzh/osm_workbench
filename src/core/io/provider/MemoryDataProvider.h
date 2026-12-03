@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include "osmcore_export.h"
+
 #include "DataProvider.h"
 
 #include <QtCore/qhash.h>
@@ -27,7 +29,7 @@ namespace core {
 class DataSourceURI;
 class MemoryFeatureIteratorBackend;
 
-class MemoryDataProvider : public DataProvider
+class OSM_CORE_EXPORT MemoryDataProvider : public DataProvider
 {
     Q_OBJECT
 public:

@@ -10,13 +10,15 @@
 
 #pragma once
 
+#include "osmcore_export.h"
+
 #include "data/feature/Feature.h"
 
 #include <QtCore/qstring.h>
 
 namespace core {
 
-class FeatureIteratorBackend
+class OSM_CORE_EXPORT FeatureIteratorBackend
 {
 public:
     virtual ~FeatureIteratorBackend() = default;

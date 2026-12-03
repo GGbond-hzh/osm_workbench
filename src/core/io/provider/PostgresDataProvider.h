@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include "osmcore_export.h"
+
 #include "DataProvider.h"
 
 #include <QtCore/qset.h>
@@ -31,7 +33,7 @@ class DataProviderCatalog;
 class DataSourceURI;
 class PostgresFeatureIteratorBackend;
 
-class PostgresDataProvider : public DataProvider
+class OSM_CORE_EXPORT PostgresDataProvider : public DataProvider
 {
     Q_OBJECT
 public:

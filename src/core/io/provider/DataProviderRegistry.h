@@ -2,12 +2,13 @@
 // core/io/provider/DataProviderRegistry.h —— Provider 工厂注册表
 //
 // 职责：按 DataSourceURI 的 scheme（providerKey）分发到具体 Provider 的
-//       创建函数。全局实例 instance() 惰性注册内置项；也可构造空表用于
-//       测试或嵌入自定义 Provider。
-// 用法：
+//       创建函数。表可以由宿主持有（应用里唯一一份由 AppController 持有）；
+//       也可构造空表用于测试或嵌入自定义 Provider。
+// 用法（应用代码）：
 //   QString error;
-//   auto provider = DataProviderRegistry::instance().createProvider(
+//   auto provider = registry.createProvider(          // registry 由宿主传入
 //       QStringLiteral("memory:?crs=EPSG:4326&field=name:String"), &error);
+// 用法（仅测试）：DataProviderRegistry::instance() 见下方注释。
 // 语义：
 //   - key 大小写不敏感，统一转小写；
 //   - 重复注册覆盖旧工厂（应用可替换内置实现），空 key/空工厂直接拒绝；
@@ -17,6 +18,8 @@
 // ============================================================================
 
 #pragma once
+
+#include "osmcore_export.h"
 
 #include "DataSourceURI.h"
 
@@ -32,7 +35,7 @@ namespace core {
 class DataProvider;
 class DataProviderCatalog;
 
-class DataProviderRegistry
+class OSM_CORE_EXPORT DataProviderRegistry
 {
 public:
     /** 工厂：解析 URI（Provider 自定义参数）并创建实例。失败返回 nullptr。 */
@@ -45,7 +48,12 @@ public:
     /** 空注册表（测试用）；内置 Provider 由 registerBuiltinProviders() 加入。 */
     DataProviderRegistry() = default;
 
-    /** 全局实例：首次访问时注册内置 Provider。 */
+    /** 全局实例：首次访问时注册内置 Provider。
+     *
+     *  **仅测试与单模块场景使用**。应用代码（尤其是将来的插件）必须改用
+     *  宿主注入的实例：函数内 static 在"库被链接进多个模块"时会各持一份，
+     *  插件注册的 Provider 写进自己的副本，主程序永远看不见。
+     *  可执行程序的唯一宿主是 AppController::providerRegistry()。 */
     static DataProviderRegistry &instance();
 
     /** 注册/覆盖 key 对应的工厂；key 为空或 factory 为空返回 false。 */

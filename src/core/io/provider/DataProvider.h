@@ -19,6 +19,8 @@
 
 #pragma once
 
+#include "osmcore_export.h"
+
 #include "FeatureIterator.h"
 #include "FeatureRequest.h"
 #include "data/feature/Feature.h"
@@ -47,7 +49,7 @@ enum class DataProviderCapability {
 };
 Q_DECLARE_FLAGS(DataProviderCapabilities, DataProviderCapability)
 
-class DataProvider : public QObject
+class OSM_CORE_EXPORT DataProvider : public QObject
 {
     Q_OBJECT
 public:

@@ -72,6 +72,12 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     browser/browserworker.cpp
     browser/browserworker.h
 
+    # ---- 插件宿主与加载器 ----
+    plugin/apppluginhost.cpp
+    plugin/apppluginhost.h
+    plugin/pluginmanager.cpp
+    plugin/pluginmanager.h
+
     # ---- 界面外壳 ----
     ui/mainwindow.cpp
     ui/mainwindow.h
@@ -88,6 +94,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/formatutils.h
     ui/dialogs/databaseconnectdialog.cpp
     ui/dialogs/databaseconnectdialog.h
+    ui/dialogs/pluginmanagerdialog.cpp
+    ui/dialogs/pluginmanagerdialog.h
     ui/dialogs/postgresconnectiondialog.cpp
     ui/dialogs/postgresconnectiondialog.h
     ui/dialogs/sqlconsoledialog.cpp
