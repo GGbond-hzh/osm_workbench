@@ -100,6 +100,10 @@ LonLat CoordinateTransform::convert(const LonLat &point, GeoDatum from, GeoDatum
     if (to == GeoDatum::Wgs84)
         return wgs84;
 
+    // CGCS2000 与 WGS84 的椭球差异只有 0.1 mm 量级，内建转换按同一坐标处理
+    if (to == GeoDatum::Cgcs2000)
+        return wgs84;
+
     const LonLat gcj02 = wgs84ToGcj02(wgs84);
     if (to == GeoDatum::Gcj02)
         return gcj02;
@@ -217,6 +221,8 @@ QString CoordinateTransform::datumName(GeoDatum datum)
         return QStringLiteral("GCJ02");
     case GeoDatum::Bd09:
         return QStringLiteral("BD09");
+    case GeoDatum::Cgcs2000:
+        return QStringLiteral("CGCS2000");
     }
     return QString();
 }

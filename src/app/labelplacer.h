@@ -23,6 +23,7 @@
 #include <QSize>
 #include <QTransform>
 #include <QVector>
+#include <functional>
 
 namespace app {
 
@@ -57,7 +58,8 @@ struct PlacedLabel {
 class LabelPlacer {
 public:
     LabelPlacer(const QSize &viewport, double devicePixelRatio, const QTransform &transform,
-                const LabelPlacementOptions &options, bool dark);
+                const LabelPlacementOptions &options, bool dark,
+                std::function<bool()> cancelled = {});
 
     // 收集一个图层（或独立场景）的可见候选。多图层共用同一个 placer，
     // 才能做到跨图层统一排序、互不压盖。
@@ -104,6 +106,7 @@ private:
     QTransform m_transform;
     LabelPlacementOptions m_options;
     bool m_dark = false;
+    std::function<bool()> m_cancelled;
     // 等价 OSM 缩放级别，由屏幕尺度换算而来。不能用画布的 zoom 倍数：
     // 那是「相对全图适配」的放大倍数，同一个倍数在 3km 城区和 400km 省域
     // 意味着完全不同的比例尺，拿它跟 minZoom 比会在小范围文件上满屏 POI。

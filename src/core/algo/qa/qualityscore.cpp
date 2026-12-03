@@ -27,6 +27,9 @@ QualityOptions qualityPreset(QualityProfile profile)
 QString validateQualityOptions(const QualityOptions &options)
 {
     if (qualityProfileName(options.profile).isEmpty()) return QStringLiteral("未知评分方案");
+    if (options.roadToleranceMeters != 0 && (!std::isfinite(options.roadToleranceMeters)
+        || options.roadToleranceMeters < 2 || options.roadToleranceMeters > 100))
+        return QStringLiteral("道路匹配容差应在 2–100 米之间");
     if (!options.evaluatedAt.isValid() || !std::isfinite(options.freshnessHalfLifeDays) || options.freshnessHalfLifeDays <= 0)
         return QStringLiteral("评分时间或时效半衰期无效");
     if (!std::isfinite(options.recentDays) || !std::isfinite(options.staleDays)
@@ -61,6 +64,7 @@ bool comparableQualityReports(const QualityReport &a, const QualityReport &b)
         && a.weights == b.weights && a.freshnessHalfLifeDays == b.freshnessHalfLifeDays
         && a.recentDays == b.recentDays && a.staleDays == b.staleDays && a.evaluatedAt == b.evaluatedAt
         && a.evidenceFile == b.evidenceFile
+        && a.referenceAccuracy == b.referenceAccuracy
         && a.externalEvidence.value("fingerprint") == b.externalEvidence.value("fingerprint");
 }
 bool comparableQualityTotals(const QualityReport &a, const QualityReport &b)
@@ -109,6 +113,25 @@ QualityReport scoreQuality(const OsmData &data, const TopologyReport &topology,
         return fail(QStringLiteral("检测报告与当前数据规模不一致，请重新检查"));
 
     QualityMetric refs{QStringLiteral("节点/成员引用完整率")};
+    out.referenceChecks = {{{QStringLiteral("way"), QStringLiteral("node")},
+        {QStringLiteral("relation"), QStringLiteral("node")},
+        {QStringLiteral("relation"), QStringLiteral("way")},
+        {QStringLiteral("relation"), QStringLiteral("relation")}}};
+    const auto reference = [&](int category, qint64 parent, qint64 target, bool exists) {
+        auto &check = out.referenceChecks[category];
+        ++refs.checked; ++check.checked;
+        if (!exists) {
+            ++refs.failed; ++check.missing;
+            // Stable smallest (parent ID, target ID) occurrences across QHash seeds.
+            // Diagnostic examples are deliberately bounded, not a random sample.
+            const std::array<qint64, 2> sample{{parent, target}};
+            const auto pos = std::lower_bound(check.missingSamples.begin(), check.missingSamples.end(), sample);
+            if (check.missingSamples.size() < 20 || pos != check.missingSamples.end()) {
+                check.missingSamples.insert(pos, sample);
+                if (check.missingSamples.size() > 20) check.missingSamples.removeLast();
+            }
+        }
+    };
     QualityMetric coords{QStringLiteral("坐标合法率")};
     QualityMetric shapes{QStringLiteral("路径节点序列有效率")};
     QualityMetric segments{QStringLiteral("已知坐标线段有效率")};
@@ -206,10 +229,9 @@ QualityReport scoreQuality(const OsmData &data, const TopologyReport &topology,
         auto previous = data.nodes.constEnd();
         for (qint64 id : way.nodeIds) {
             if (!tick()) return fail(QStringLiteral("质量评分已取消"));
-            ++refs.checked;
-            if (!data.nodes.contains(id)) ++refs.failed;
-            if (id != way.nodeIds.first()) distinct = true;
             const auto current = data.nodes.constFind(id);
+            reference(0, way.id, id, current != data.nodes.constEnd());
+            if (id != way.nodeIds.first()) distinct = true;
             if (previous != data.nodes.constEnd() && current != data.nodes.constEnd()
                 && validCoordinate(*previous) && validCoordinate(*current)) {
                 ++segments.checked;
@@ -227,17 +249,21 @@ QualityReport scoreQuality(const OsmData &data, const TopologyReport &topology,
         if (!inspect(relation)) return fail(QStringLiteral("质量评分已取消"));
         for (const auto &member : relation.members) {
             if (!tick()) return fail(QStringLiteral("质量评分已取消"));
-            ++refs.checked;
             bool exists = false;
+            int category = 0;
             switch (member.type) {
-            case RelationMember::Type::Node: exists = data.nodes.contains(member.ref); break;
-            case RelationMember::Type::Way: exists = data.ways.contains(member.ref); break;
-            case RelationMember::Type::Relation: exists = data.relations.contains(member.ref); break;
+            case RelationMember::Type::Node: category = 1; exists = data.nodes.contains(member.ref); break;
+            case RelationMember::Type::Way: category = 2; exists = data.ways.contains(member.ref); break;
+            case RelationMember::Type::Relation: category = 3; exists = data.relations.contains(member.ref); break;
             }
-            if (!exists) ++refs.failed;
+            reference(category, relation.id, member.ref, exists);
         }
     }
     out.dimensions[0].metrics = {refs};
+    out.evidenceNotes.append(QStringLiteral("缺失引用按出现次数分类：道路→节点 %1；关系→节点 %2；关系→道路 %3；关系→关系 %4。"
+        "分类及对象 ID 样例用于追查，不直接证明缺失原因；JSON 报告每类最多保留 20 条样例。")
+        .arg(out.referenceChecks[0].missing).arg(out.referenceChecks[1].missing)
+        .arg(out.referenceChecks[2].missing).arg(out.referenceChecks[3].missing));
     if (options.profile != QualityProfile::General && (out.profileElementCount == 0 || required.isEmpty()))
         out.evidenceNotes.append(QStringLiteral("业务属性方案无适用对象或未配置必需属性，相关属性未评估。"));
     if (options.profile == QualityProfile::General)
@@ -259,6 +285,29 @@ QualityReport scoreQuality(const OsmData &data, const TopologyReport &topology,
     auto &time = out.dimensions[3];
     time.available = out.timestampCount > 0;
     if (time.available) time.score = freshness / out.timestampCount;
+    out.intrinsicAccuracy = out.dimensions[1];
+    if (!options.evidenceFile.isEmpty()) {
+        QString evidenceError;
+        out.externalEvidence = evaluateQualityEvidence(data, options.evidenceFile, cancel, &evidenceError,
+                                                       options.roadRegion, options.roadToleranceMeters);
+        if (!evidenceError.isEmpty()) return fail(evidenceError);
+        const auto road = out.externalEvidence.value("roadComparison").toObject();
+        out.referenceAccuracy = road.value("scoreAccuracyRequested").toBool();
+        if (out.referenceAccuracy) {
+            auto &accuracy = out.dimensions[1];
+            accuracy = {QStringLiteral("准确性（道路参照符合率）")};
+            const auto score = road.value("osmAgreementPercent");
+            accuracy.available = score.isDouble();
+            if (accuracy.available) accuracy.score = score.toDouble();
+            out.evidenceNotes[0] = QStringLiteral("准确性已采用道路外部参照符合率：匹配的 OSM 道路长度 / 可评估 OSM 道路长度 × 100%。"
+                "这是相对于所给参照、道路类型和容差的几何符合程度，不是实测真值准确率；无可评估道路时记 N/A，不回退成规则高分。");
+            out.evidenceNotes[3] = QStringLiteral("完整性、一致性和时效性评价整份输入；准确性仅覆盖声明区域内筛选出的道路，"
+                "因此总分为范围受限的参考总分，不能代表全要素真实准确率。");
+            out.evidenceNotes.append(QStringLiteral("原坐标与路径规则检查已独立保留，不与参照符合率混合平均。来源独立性、比例尺、日期及坐标转换限制见外部证据。"));
+        } else {
+            out.evidenceNotes.append(QStringLiteral("外部参照为独立的局部补充评价，不改变整份文件的规则总分；来源独立性和快照时间为用户声明。"));
+        }
+    }
     double usedWeight = 0;
     for (int i = 0; i < 4; ++i) if (out.dimensions[i].available) {
         ++out.availableDimensions;
@@ -267,12 +316,6 @@ QualityReport scoreQuality(const OsmData &data, const TopologyReport &topology,
     if (usedWeight > 0) for (int i = 0; i < 4; ++i) if (out.dimensions[i].available)
         out.total += out.dimensions[i].score * (options.weights[i] / usedWeight);
     out.total = std::clamp(out.total, 0.0, 100.0);
-    if (!options.evidenceFile.isEmpty()) {
-        QString evidenceError;
-        out.externalEvidence = evaluateQualityEvidence(data, options.evidenceFile, cancel, &evidenceError);
-        if (!evidenceError.isEmpty()) return fail(evidenceError);
-        out.evidenceNotes.append(QStringLiteral("外部参照为独立的局部补充评价，不改变整份文件的规则总分；来源独立性和快照时间为用户声明。"));
-    }
     if (cancelled()) return fail(QStringLiteral("质量评分已取消"));
     if (progress) progress(1);
     return out;

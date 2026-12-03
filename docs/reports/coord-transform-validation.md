@@ -1,6 +1,6 @@
 # 坐标转换与投影转换精度验证
 
-验证日期：2026-11-11（北京时间）。图层批量模式与 GUI 面板的「重投影图层」于 2026-11-12 补充并实测。验证对象为分支 `feature/job3-coord-transform` 的工作区代码（提交前）。实现范围是 `core::CoordinateTransform`、`osm_cli` 的 `--coord` / `--project` 选项（点表模式与 `--input` 图层批量模式），以及 GUI「坐标转换」停靠面板：重投影先生成**完整的只读内存图层**（对应 QGIS 的 Reproject Layer，不抽样），需要时再从图层列表「导出图层…」写盘（CSV / OSMX / JSON）；不含渲染坐标系改造与 GeoJSON 等其它导出格式。
+验证日期：2026-11-11（北京时间）。图层批量模式与 GUI 面板的「重投影图层」于 2026-11-12 补充并实测。验证对象为分支 `feature/job3-coord-transform` 的工作区代码（提交前）。实现范围是 `core::CoordinateTransform` / `core::CrsCatalog`、`osm_cli` 的 `--coord` / `--project` 选项（点表模式与 `--input` 图层批量模式），以及 GUI 的两个独立坐标工具（基准面转换 / 投影转换，投影目标按 WGS 84 / CGCS2000 分组折叠）：重投影先生成**完整的只读内存图层**（对应 QGIS 的 Reproject Layer，不抽样），需要时再从图层列表「导出图层…」写盘（CSV / OSMX / JSON）。可转换坐标系包括 WGS84、CGCS2000、GCJ02、BD09，以及 EPSG:3857、EPSG:3395、WGS84 UTM 1–60 带（南北半球）与 CGCS2000 3° 高斯-克吕格 CM 75E–135E。
 
 ## 一、口径与公式
 
@@ -96,6 +96,21 @@
 | 0, 85.05112878 | 0, 20037508.3430 | 0, 20037508.34303882 | 本程序纬度常量取 8 位小数，y 相差 0.00025 m（0.25 mm） |
 | 0, 89 | 0, 20037508.3430，备注「纬度超限」 | 0, 30240971.95838615 | EPSG:3857 的实用范围到 ±85.05112878°；pyproj 按公式外推，不适用于瓦片坐标 |
 
+### 扩展投影坐标系（UTM / CGCS2000 高斯-克吕格 / World Mercator）
+
+`core::CrsCatalog` 用椭球横轴墨卡托/墨卡托级数实现，没有引入 PROJ。下表的参考值来自 pyproj 3.7.2（`always_xy=True`），单元测试 `crsCatalogProjectionsMatchProj` 以 **1 mm** 为容差断言：
+
+| 坐标系 | 输入 (WGS84) | 本程序输出 | pyproj 输出 | 最大差 |
+|---|---|---|---|---|
+| EPSG:32650（UTM 50N） | 114.0, 30.0 | 210590.346764, 3322575.904385 | 210590.346764, 3322575.904385 | < 0.001 m |
+| EPSG:32650 | 116.3912757, 39.9062170 | 447968.286861, 4417525.630082 | 447968.286861, 4417525.630082 | < 0.001 m |
+| EPSG:32750（UTM 50S） | 114.0, 30.0 | 210590.346764, 13322575.904385 | 同左 | < 0.001 m |
+| EPSG:4547（CGCS2000 3° GK CM 114E） | 114.0, 30.0 | 500000.000000, 3320113.397845 | 同左 | < 0.001 m |
+| EPSG:4547 | 116.3912757, 39.9062170 | 704489.960769, 4421854.412605 | 同左 | < 0.001 m |
+| EPSG:3395（World Mercator） | 114.0, 30.0 | 12690421.950433, 3482189.085409 | 同左 | < 0.001 m |
+
+反算在级数结果上再做两次正算修正，`crsCatalogRoundTrip` 对中国范围 1° 网格断言往返误差 **< 1e-9°**（约 0.1 mm）。CGCS2000 与 WGS84 的椭球差异在 0.1 mm 量级，内建转换按同一坐标处理（`GeoDatum::Cgcs2000` 的基准面转换为恒等），对作业精度没有影响；如需严格七参数转换，仍需 PROJ 与当地参数。
+
 ## 五、往返误差统计
 
 网格：中国矩形 `[72.004, 137.8347] × [0.8293, 55.8271]`，0.5° 步长，共 14,520 点；3857 网格为经度 −180°–180°、纬度 −85°–85°，5° 步长，共 2,555 点。往返经 `osm_cli` 的 CSV 通道（8 位小数），因此统计下限受文本精度限制（8 位小数约 1 mm），不是双精度算法误差。
@@ -137,6 +152,8 @@ GUI 路径由 `tst_projectworkflow::reprojectLayerFromDialogAndExport` 覆盖：
 - **完整内存图层**：`tst_layers::reprojectLayerBuildsFullSceneAndExports` 用 15 万节点 + 3 万路径断言场景点数/路径数与源数据完全一致（没有 12 万 / 2 万上限），目标坐标保留在 `OsmData` 里，导出 CSV 为全部 150,000 行；`tst_layers::mercatorLayerKeepsTargetValuesAndDisplaysInLonLat` 断言 3857 模式下数据是米制值、场景仍落在经纬度范围。
 - **真数据验收**：`tst_layers.reprojectRealPbfAcceptance`（设 `OSM_REPROJECT_PBF` 后运行）对湖北 9,020,637 节点做一次完整重投影，实测 32.0 s、峰值工作集 3.26 GB，场景点 9,020,637 / 路径 588,624；随后导出 CSV 用 26.0 s、313 MB，峰值 3.32 GB。
 
+扩展坐标系与工具入口另有专门断言：`tst_coordinate_transform::crsCatalogProjectionsMatchProj`（UTM / CGCS2000 GK / World Mercator 对照 pyproj，1 mm 容差）与 `crsCatalogRoundTrip`；`tst_layers::utmLayerKeepsMetersAndDisplaysInLonLat`（UTM 图层的目标数据与经纬度显示场景）；`tst_projectworkflow::reprojectDialogFiltersTargetsByTool`（基准面工具只列地理坐标系、投影工具只列投影坐标系，且投影目标分为 WGS 84 / CGCS2000 两组）。
+
 分层测试与各项实测数字汇总见 [coord-transform-test-summary.md](coord-transform-test-summary.md)。
 
 本地结果见 `build/gui-check/tst_coord.txt`（QtTest 文本输出）。全量 CTest 共 35 个测试目标，34 个通过、1 个失败：`tst_browser` 的 `sqliteTableContextMenuAndPayload` 报「本次构建未启用 SQLite 支持，未找到 sqlite3 库文件」，属于本机未启用 SQLite 的既有环境问题，与坐标转换无关。
@@ -149,7 +166,7 @@ GUI 路径由 `tst_projectworkflow::reprojectLayerFromDialogAndExport` 覆盖：
 4. **境外 BD09 仍会偏移约 0.8–1.0 km**。BD09 是百度坐标系的固定极坐标变换，没有「境外不偏移」的约定；把境外 WGS84 转成 BD09 得到的不是 WGS84 原值。
 5. **BD09 反解是近似式**。百度公开的极坐标反解不精确，本程序全精度单元测试与 0.5° 网格实测最大残差 0.22 m，满足 1 m 要求但不适合亚米级应用。
 6. **EPSG:3857 只适用于 Web 制图**。纬度截断到 ±85.05112878°，高纬地区面积变形极大，不是等积/等距投影，不能用于面积量算或大地测量。
-7. **不是大地测量级转换**。没有七参数、基准面旋转与高程，不能替代 PROJ 的 `EPSG:4326 ↔ EPSG:4490` 等椭球基准转换。
+7. **不是大地测量级转换**。没有七参数、基准面旋转与高程，不能替代 PROJ 的 `EPSG:4326 ↔ EPSG:4490` 等椭球基准转换；CGCS2000 与 WGS84 按同一坐标处理（差异 0.1 mm 量级）。扩展投影（UTM / 高斯-克吕格 / World Mercator）用椭球级数实现，与 PROJ 的差在毫米级，但只支持目录里列出的坐标系，任意 EPSG/WKT 仍需 PROJ。
 8. **源坐标系识别是「按规范」而不是「按数值」**。WGS84、GCJ02、BD09 之间只差几百米，单看坐标值无法区分，任何声称能猜出偏移量的做法都只能靠国界数据碰运气。本程序因此只做格式判定：OSM 文件（`.osm/.osmx/.pbf`）的 lat/lon 规范上恒为 WGS84，工作区也不会把 GCJ02 写进 OSM 文件；只有当图层范围明显不是经纬度（|经度| > 180° 或 |纬度| > 90°）时判为「疑似米制投影值」并拒绝转换。拿一份内容其实是 GCJ02、扩展名却是 `.osm` 的文件进来，识别结果仍是 WGS84——这一条在实现里无法自证，只能靠数据来源保证。
 9. **重投影图层是只读内存图层**。它保留完整数据与完整场景（不抽样），可反复导出 CSV / OSMX / JSON，但不参与编辑、拓扑检查与工程保存；源图层移除时一并移除，重开工程也不能恢复（按需重新重投影即可）。Web 墨卡托模式的数据是 EPSG:3857 米制值，画布仍按经纬度绘制（画布没有 CRS 概念），所以位置与源图层重合——这是显示口径，不是转换失败；导出文件里写的是米制 E/N。
 

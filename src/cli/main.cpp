@@ -20,6 +20,7 @@
 #include "io/format/osmjsonexporter.h"
 #include "io/format/navdata.h"
 #include "io/format/navwriter.h"
+#include "io/format/spatialexport.h"
 #include "data/osm/osmdata.h"
 #include "io/parser/osmparser.h"
 #include "algo/qa/topologycheck.h"
@@ -33,6 +34,8 @@
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QDir>
+#include <QSet>
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -775,6 +778,10 @@ int main(int argc, char *argv[])
     parser.addOption(outputOpt);
     parser.addOption(jsonOpt);
     parser.addOption(navOpt);
+    const QCommandLineOption geoOpt("geojson", "导出空间要素与标签到 GeoJSON", "file");
+    const QCommandLineOption sqliteOpt("sqlite", "导出完整空间 SQLite 数据库", "file");
+    const QCommandLineOption pgOpt("pg-schema", "导出到 PostGIS 新 schema（连接使用 PG 环境变量）", "schema");
+    parser.addOptions({geoOpt, sqliteOpt, pgOpt});
     parser.addOption(statsOpt);
     parser.addOption(topologyOpt);
     parser.addOption(topologyCsvOpt);
@@ -795,7 +802,9 @@ int main(int argc, char *argv[])
         QStringLiteral("时效评分半衰期天数"), QStringLiteral("days"));
     const QCommandLineOption qualityAgeBinsOpt(QStringLiteral("quality-age-bins"),
         QStringLiteral("时间分布的近期、中间期上限天数，如 365,1095"), QStringLiteral("days"));
-    parser.addOptions({qualityProfileOpt, qualityRequiredOpt, qualityWeightsOpt, qualityHalfLifeOpt, qualityAgeBinsOpt});
+    const QCommandLineOption qualityAtOpt(QStringLiteral("quality-at"),
+        QStringLiteral("固定评价时点（含 Z 或 ±HH:MM 时区的 ISO 时间，便于复核）"), QStringLiteral("timestamp"));
+    parser.addOptions({qualityProfileOpt, qualityRequiredOpt, qualityWeightsOpt, qualityHalfLifeOpt, qualityAgeBinsOpt, qualityAtOpt});
     const QCommandLineOption evidenceOpt(QStringLiteral("quality-evidence"),
         QStringLiteral("离线参照与提取证据清单 JSON（不改变全量规则总分）"), QStringLiteral("file"));
     parser.addOption(evidenceOpt);
@@ -842,10 +851,47 @@ int main(int argc, char *argv[])
     }
 
     const QString inputPath = args.first();
+    // Validate the entire set before the first file or schema is created.
+    const auto pathKey = [](const QString &path) {
+        const QFileInfo info(path);
+        QString key = info.canonicalFilePath();
+        if (key.isEmpty()) {
+            const QString parent = info.dir().canonicalPath();
+            key = parent.isEmpty() ? info.absoluteFilePath() : QDir(parent).filePath(info.fileName());
+        }
+        key = QDir::cleanPath(key);
+#ifdef Q_OS_WIN
+        key = key.toCaseFolded();
+#endif
+        return key;
+    };
+    QSet<QString> usedPaths{pathKey(inputPath)};
+    if (parser.isSet(evidenceOpt)) usedPaths.insert(pathKey(parser.value(evidenceOpt)));
+    for (const auto &option : {outputOpt, jsonOpt, navOpt, geoOpt, sqliteOpt, topologyCsvOpt, qualityReportOpt}) {
+        if (!parser.isSet(option)) continue;
+        const QString path = parser.value(option);
+        const QString key = pathKey(path);
+        if (path.isEmpty() || usedPaths.contains(key)) {
+            QTextStream(stderr) << "导出路径为空、与输入重合或被多个输出共用: " << path << '\n';
+            return 2;
+        }
+        usedPaths.insert(key);
+    }
     const QStringList profiles{QStringLiteral("general"), QStringLiteral("roads"), QStringLiteral("buildings"), QStringLiteral("poi")};
     const int profileIndex = profiles.indexOf(parser.value(qualityProfileOpt).toLower());
     if (profileIndex < 0) { QTextStream(stderr) << "未知评分方案\n"; return 2; }
     auto qualityOptions = osm::qa::qualityPreset(static_cast<osm::qa::QualityProfile>(profileIndex));
+    if (parser.isSet(qualityAtOpt)) {
+        const auto value = parser.value(qualityAtOpt);
+        static const QRegularExpression timestampPattern(QStringLiteral(
+            "^\\d{4}-\\d{2}-\\d{2}T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d{1,3})?(?:Z|[+-](?:[01]\\d|2[0-3]):[0-5]\\d)$"));
+        const auto at = QDateTime::fromString(value, Qt::ISODateWithMs);
+        if (!timestampPattern.match(value).hasMatch() || !at.isValid()) {
+            QTextStream(stderr) << "评价时点必须是含时区的有效 ISO 时间，例如 2026-11-13T00:00:00Z\n";
+            return 2;
+        }
+        qualityOptions.evaluatedAt = at.toUTC();
+    }
     if (parser.isSet(evidenceOpt)) qualityOptions.evidenceFile = QFileInfo(parser.value(evidenceOpt)).absoluteFilePath();
     if (parser.isSet(qualityRequiredOpt)) qualityOptions.requiredTagGroups = parser.value(qualityRequiredOpt).trimmed().isEmpty()
         ? QStringList{} : parser.value(qualityRequiredOpt).split(QLatin1Char(';'));
@@ -867,7 +913,7 @@ int main(int argc, char *argv[])
     if (!qualityError.isEmpty()) { QTextStream(stderr) << qualityError << '\n'; return 2; }
     const bool wantsQuality = parser.isSet(qualityOpt) || parser.isSet(qualityReportOpt) || parser.isSet(qualityProfileOpt)
         || parser.isSet(qualityRequiredOpt) || parser.isSet(qualityWeightsOpt) || parser.isSet(qualityHalfLifeOpt) || parser.isSet(qualityAgeBinsOpt)
-        || parser.isSet(evidenceOpt);
+        || parser.isSet(evidenceOpt) || parser.isSet(qualityAtOpt);
     QFile in(inputPath);
     if (!in.open(QIODevice::ReadOnly)) {
         QTextStream(stderr) << "无法打开输入文件: " << inputPath << '\n';
@@ -971,6 +1017,32 @@ int main(int argc, char *argv[])
         jsonFile.commit();
     }
 
+    for (const auto &opt : {geoOpt, sqliteOpt, pgOpt}) {
+        if (!parser.isSet(opt)) continue;
+        osm::io::SpatialTarget target;
+        target.path = parser.value(opt);
+        if (opt.names() == pgOpt.names()) {
+            target.kind = osm::io::SpatialTarget::Postgis;
+            target.schema = target.path;
+            target.host = qEnvironmentVariable("PGHOST", "localhost");
+            target.port = qEnvironmentVariable("PGPORT", "5432").toInt();
+            target.user = qEnvironmentVariable("PGUSER");
+            target.database = qEnvironmentVariable("PGDATABASE");
+            target.password = qEnvironmentVariable("PGPASSWORD");
+        } else {
+            target.kind = opt.names() == geoOpt.names() ? osm::io::SpatialTarget::GeoJson : osm::io::SpatialTarget::Spatialite;
+        }
+        try {
+            std::atomic_bool cancel{false};
+            osm::io::SpatialExport writer(target, &cancel);
+            writer.addLayer(inputPath, data);
+            writer.finish();
+            QTextStream(stdout) << writer.counts().summary() << '\n';
+        } catch (const std::exception &e) {
+            QTextStream(stderr) << QString::fromUtf8(e.what()) << '\n';
+            return 1;
+        }
+    }
     if (parser.isSet(navOpt)) {
         osm::nav::NavDataset navData;
         osm::nav::NavBuildReport navReport;
@@ -1036,7 +1108,7 @@ int main(int argc, char *argv[])
     if (wantsQuality) {
         const auto topology = osm::qa::checkTopology(data);
         const auto attributes = osm::qa::checkAttributes(data);
-        qualityOptions.evaluatedAt = QDateTime::currentDateTimeUtc();
+        if (!parser.isSet(qualityAtOpt)) qualityOptions.evaluatedAt = QDateTime::currentDateTimeUtc();
         const auto quality = osm::qa::scoreQuality(data, topology, attributes, qualityOptions);
         if (!quality.ok()) { QTextStream(stderr) << "质量评分失败: " << quality.error << '\n'; return 1; }
         QTextStream out(stdout);

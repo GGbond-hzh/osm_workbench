@@ -164,8 +164,16 @@ endif()
 # 中文翻译。RESOURCE_PREFIX 必须显式写死为 "/i18n"——main.cpp 按
 # ":/i18n/osm_workbench_<locale>" 加载，去掉 QML 模块后默认前缀可能变化，
 # 一旦不匹配程序照常运行、界面静默退回英文，属于很难发现的回归。
+# Qt >= 6.7 defers this call through EVAL, which misparses paths containing
+# parentheses. Process the already-created targets immediately instead.
+# Older Qt versions already process this call immediately.
+set(_osm_translation_options)
+if(Qt6_VERSION VERSION_GREATER_EQUAL "6.7")
+    list(APPEND _osm_translation_options IMMEDIATE_CALL)
+endif()
 qt_add_translations(osm_workbench
-    TS_FILES ${CMAKE_SOURCE_DIR}/resources/osm_workbench_zh_CN.ts
+    ${_osm_translation_options}
+    TS_FILES "${CMAKE_SOURCE_DIR}/resources/osm_workbench_zh_CN.ts"
     RESOURCE_PREFIX "/i18n"
 )
 

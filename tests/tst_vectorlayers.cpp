@@ -12,6 +12,8 @@
 
 #include "databasetable.h"
 #include "vectorlayers.h"
+#include "io/format/spatialexport.h"
+#include "io/parser/osmparser.h"
 
 #include "support/spatialitefixture.h"
 
@@ -107,6 +109,9 @@ class TestVectorLayers : public QObject
 
 private slots:
     void initTestCase();
+    void spatialRoundTrip();
+    void spatialTail();
+    void projectedExportAndRollback();
     void crsWhitelist();
     void geometryTypeWhitelist();
     void rejectsUnsupportedTables();
@@ -369,6 +374,135 @@ void TestVectorLayers::buildsLayerFromWebMercator()
     QVERIFY(std::abs(result.scene->bounds.minLon - 8.0) < 0.05);
     QVERIFY(result.scene->bounds.minLat > 9.0);
     QVERIFY(result.scene->bounds.minLat < 11.0);
+}
+
+void TestVectorLayers::spatialRoundTrip()
+{
+    const bool postgres = qEnvironmentVariableIsSet("G1_TEST_PG_SCHEMA");
+    if (!postgres && !mSpatialite) QSKIP(qPrintable(mProbeError));
+    const auto input = QFINDTESTDATA("data/spatial-roundtrip.osm");
+    QFile source(input);
+    QVERIFY(source.open(QIODevice::ReadOnly));
+    auto parser = osm::OsmParser::createForPath(input);
+    osm::OsmData data;
+    QString error;
+    QVERIFY2(parser->parse(source, data, &error), qPrintable(error));
+    auto table = pointTable(mTempDir.filePath("roundtrip.sqlite"));
+    osm::io::SpatialTarget target;
+    target.kind = osm::io::SpatialTarget::Spatialite;
+    target.path = table.path;
+    if (postgres) {
+        target.kind = osm::io::SpatialTarget::Postgis;
+        table.providerKey = "postgresql";
+        table.host = target.host = qEnvironmentVariable("PGHOST");
+        table.port = target.port = qEnvironmentVariableIntValue("PGPORT");
+        table.userName = target.user = qEnvironmentVariable("PGUSER");
+        table.password = target.password = qEnvironmentVariable("PGPASSWORD");
+        table.database = target.database = qEnvironmentVariable("PGDATABASE");
+        table.schema = target.schema = qEnvironmentVariable("G1_TEST_PG_SCHEMA");
+    }
+    std::atomic_bool cancel{false};
+    try {
+        osm::io::SpatialExport writer(target, &cancel);
+        writer.addLayer("first", data);
+        writer.addLayer("second", data);
+        writer.finish();
+        QCOMPARE(writer.counts().points, 26);
+        QCOMPARE(writer.counts().lines, 6);
+        QCOMPARE(writer.counts().areas, 2);
+    } catch (const std::exception &e) { QFAIL(e.what()); }
+    const QStringList names{"points", "lines", "areas"};
+    const QStringList types{"Point","LineString","MultiPolygon"};
+    const QStringList labels{"新站名","测试路","双院馆"};
+    const QStringList keys{"geom","surface","addr:housenumber"};
+    const QStringList values{"几何标签","asphalt","七号"};
+    for (int i = 0; i < names.size(); ++i) {
+        table.name = names[i]; table.wkbTypeName = types[i];
+        const auto read = buildVectorLayer(table);
+        QVERIFY2(read.scene, qPrintable(read.error));
+        bool matched = false;
+        for (const auto &label : read.scene->labels) matched |= label.text == labels[i];
+        QVERIFY2(matched, qPrintable(names[i] + " label missing"));
+        bool found = false;
+        for (int j = 0; j < (i ? read.scene->features.size() : read.scene->points.size()); ++j) {
+            MapSelection selection{table.name, read.scene, i, j};
+            for (const auto &t : selection.tags()) found |= t.key == keys[i] && t.value == values[i];
+        }
+        QVERIFY2(found, qPrintable(names[i] + " selected field missing"));
+        if (i == 2) {
+            const auto &path = read.scene->features.first().path;
+            QVERIFY(path.contains(QPointF(114.005,30.005)));
+            QVERIFY(!path.contains(QPointF(114.015,30.015)));
+            QVERIFY(path.contains(QPointF(114.07,30.01)));
+        }
+    }
+}
+
+void TestVectorLayers::projectedExportAndRollback()
+{
+    auto table = pointTable(mTempDir.filePath("projected.sqlite"));
+    table.name = "points";
+    table.crsAuthId = "EPSG:3857";
+    osm::io::SpatialTarget target;
+    target.kind = osm::io::SpatialTarget::Spatialite;
+    target.path = table.path; target.srid = 3857;
+    const bool pg = qEnvironmentVariableIsSet("G1_TEST_PG_SCHEMA");
+    if (pg) {
+        table.providerKey = "postgresql"; target.kind = osm::io::SpatialTarget::Postgis;
+        table.host = target.host = qEnvironmentVariable("PGHOST"); table.port = target.port = qEnvironmentVariableIntValue("PGPORT");
+        table.userName = target.user = qEnvironmentVariable("PGUSER"); table.password = target.password = qEnvironmentVariable("PGPASSWORD");
+        table.database = target.database = qEnvironmentVariable("PGDATABASE");
+        table.schema = target.schema = qEnvironmentVariable("G1_TEST_PG_SCHEMA") + "_crs";
+    } else if (!mSpatialite) QSKIP(qPrintable(mProbeError));
+    osm::OsmData data;
+    osm::Node node; node.id=7; node.lon=12690421.95043319; node.lat=3503549.8435043753;
+    node.tags.append(osm::Tag{"name","控制点"}); data.addNode(node);
+    std::atomic_bool cancel{false};
+    auto write = [&](bool abort) {
+        osm::io::SpatialExport writer(target,&cancel);
+        writer.addLayer("control",data,"EPSG:3857");
+        cancel.store(abort);
+        writer.finish();
+    };
+    try {
+        if (pg) {
+            QVERIFY_EXCEPTION_THROWN(write(true), std::runtime_error);
+            cancel.store(false);
+        }
+        write(false);
+        if (pg) { QVERIFY_EXCEPTION_THROWN(write(false), std::runtime_error); }
+        else { QVERIFY_EXCEPTION_THROWN(write(true), std::runtime_error); }
+    } catch (const std::exception &e) { QFAIL(e.what()); }
+    const auto result=buildVectorLayer(table);
+    QVERIFY2(result.scene,qPrintable(result.error));
+    QCOMPARE(result.scene->points.size(),1);
+    QVERIFY(std::abs(result.scene->points[0].x()-114) < 0.000001);
+    QVERIFY(std::abs(result.scene->points[0].y()-30) < 0.000001);
+}
+
+void TestVectorLayers::spatialTail()
+{
+    const auto path = qEnvironmentVariable("G1_TEST_TAIL_SQLITE");
+    const auto schema = qEnvironmentVariable("G1_TEST_TAIL_SCHEMA");
+    if (path.isEmpty() && schema.isEmpty()) QSKIP("optional large fixture");
+    auto table = pointTable(path);
+    table.name = "points";
+    if (!schema.isEmpty()) {
+        table.providerKey = "postgresql"; table.schema = schema;
+        table.host = qEnvironmentVariable("PGHOST"); table.port = qEnvironmentVariableIntValue("PGPORT");
+        table.userName = qEnvironmentVariable("PGUSER"); table.password = qEnvironmentVariable("PGPASSWORD");
+        table.database = qEnvironmentVariable("PGDATABASE");
+    }
+    const auto read = buildVectorLayer(table);
+    QVERIFY2(read.scene, qPrintable(read.error));
+    QVERIFY(read.importedCount > 500000);
+    const int end = read.scene->points.size()-1;
+    const auto p = read.scene->points[end];
+    QVERIFY(read.scene->queryPoints(QRectF(p-QPointF(.001,.001), QSizeF(.002,.002))).contains(end));
+    const MapSelection selection{table.name,read.scene,0,end};
+    bool found = false;
+    for (const auto &t : selection.tags()) found |= t.key == "name" && t.value == "尾部控制点";
+    QVERIFY(found);
 }
 
 QTEST_GUILESS_MAIN(TestVectorLayers)

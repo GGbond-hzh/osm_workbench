@@ -1,0 +1,59 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>道路样本核验</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:#243247;font:15px/1.6 system-ui,sans-serif}main{max-width:1320px;margin:auto;padding:24px}h1{margin:0;font-size:25px}.note{background:#fff4d8;padding:12px 16px;border-radius:8px;margin:16px 0}button,select,input,textarea{font:inherit;border:1px solid #b9c4d1;border-radius:5px;padding:7px;background:white;color:inherit}button{cursor:pointer}button:hover{background:#edf3fa}nav{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:16px 0}nav select{flex:1;min-width:220px}.grid{display:grid;grid-template-columns:1.4fr 1fr;gap:20px}.card{padding:20px;background:white;border-radius:10px;border:1px solid #dde3ea}svg{width:100%;height:460px;background:#fafbfc;border:1px solid #e0e6ec}.legend{display:flex;gap:20px}.red{color:#d23848}.blue{color:#165fa9}label{display:block;margin-top:10px}input,textarea,.card select{width:100%}textarea{height:90px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.6 monospace}.status{padding:10px;background:#eaf1fa}#error{color:#a51c30;white-space:pre-wrap}.hint{font-size:13px;color:#52647c}@media(max-width:900px){.grid{grid-template-columns:1fr}}
+</style>
+<main><h1>道路样本核验</h1><p id="progress"></p>
+<div class="note">全部记录初始为待审核。蓝色是天地图参考，红色是 OSM。候选及名称提示只帮助定位，不自动计为正确。参考观测日期、坐标转换精度尚未核验；请把时间差、立交和平行道路歧义标为“无法判断”并说明原因。</div>
+<nav><button id="prev">上一条</button><select id="choose"></select><button id="next">下一条</button><button id="pending">下一条待审核</button><button id="export">保存审核 CSV</button><button id="import">导入已有 CSV</button><input type="file" id="file" accept=".csv" hidden></nav>
+<p id="error"></p><div class="grid"><section class="card"><div class="legend"><b class="red">━ OSM 路段</b><b class="blue">━ 参考候选（非已确认）</b><span>灰色：其他参考道路</span></div><svg id="map" aria-label="道路叠加示意图"></svg><p class="hint">示意图按 OSM 路段与周围约150米范围显示，无在线底图。不能仅凭图线接近就认定真实位置准确。</p><pre id="details"></pre><h3>前三个候选</h3><pre id="candidates"></pre></section>
+<section class="card"><div id="rule" class="status"></div>
+<label>确认对应的参考 ID<input id="matched_reference_id" list="refids" placeholder="例如 reference:518680；不能判定可留空"></label><datalist id="refids"></datalist>
+<label>位置核验<select id="position_status"><option value="pending">待审核</option><option value="correct">符合要求</option><option value="incorrect">不符合要求</option><option value="unknown">无法判断</option></select></label>
+<label>名称核验<select id="name_status"><option value="pending">待审核</option><option value="correct">正确</option><option value="incorrect">错误</option><option value="unknown">无法判断</option></select></label>
+<label>审核人<input id="reviewer"></label><label>证据来源<input id="evidence_source" placeholder="填写具体资料、图层、影像或调查记录"></label><label>证据观测日期（未知留空）<input type="date" id="evidence_date"></label><label>判断理由<textarea id="reason" placeholder="记录同路段对应依据、名称别名、时间差或无法判断原因"></textarea></label>
+<p class="hint">切换记录时会保留当前页面内的填写内容。关闭前请保存 CSV；建议保存到本次 D 盘核验目录。此页面不发送数据，也不修改原数据。CSV 可交回项目统计工具计算样本指标。</p></section></div></main>
+<script>
+'use strict';
+const DATA=__ROAD_REVIEW_DATA__;
+const $=id=>document.getElementById(id), fields=DATA.editable;
+let rows=DATA.rows.map(r=>({...r})),index=0;
+const original=new Map(DATA.rows.map(r=>[r.sample_id,r]));
+const osm=new Map(DATA.osm.map(r=>[r.id,r]));
+const reference=new Map(DATA.reference.map(r=>[r.id,r]));
+const candidate=new Map(DATA.candidates.map(r=>[r.osmId,r]));
+const policy=DATA.policy, configured=policy.positionAcceptanceMeters!==null;
+for(const row of rows){const option=document.createElement('option');option.textContent=`${row.osm_id} · ${row.osm_name||'无名称'} · ${row.stratum}`;$('choose').append(option);}
+for(const ref of DATA.reference){const option=document.createElement('option');option.value=ref.id;option.label=`${ref.name} / ${ref.class}`;$('refids').append(option);}
+if(!configured)for(const option of $('position_status').options)if(['correct','incorrect'].includes(option.value))option.disabled=true;
+$('rule').textContent=configured?`位置判定阈值：${policy.positionAcceptanceMeters}米；规则：${policy.positionRule}`:'位置达标规则尚未设定：目前只能填写“待审核”或“无法判断”。候选搜索半径不是位置合格阈值。需先根据参考精度与业务要求确认规则，再建立新的核验批次。';
+function stash(){for(const key of fields)rows[index][key]=$(key).value;}
+function show(){const row=rows[index];$('choose').selectedIndex=index;for(const key of fields)$(key).value=row[key];
+ $('details').textContent=`OSM ID：${row.osm_id}\n名称：${row.osm_name||'未填写'}\n编号：${row.osm_ref||'未填写'}\n分类：${row.osm_highway}\n候选状态：${row.candidate_state}\n抽样层：${row.stratum}；层内总数 ${row.population_in_stratum}，抽取 ${row.sample_in_stratum}`;
+ $('candidates').textContent=JSON.stringify(candidate.get(row.osm_id).candidates,null,2);
+ const namesDone=rows.filter(r=>r.name_status!=='pending').length, positionsDone=rows.filter(r=>r.position_status!=='pending').length;
+ $('progress').textContent=`第 ${index+1} / ${rows.length} 条；名称已有审核结果 ${namesDone} 条，位置已有审核结果 ${positionsDone} 条。样本单位为裁剪后的 OSM 路径记录。`;
+ paint();}
+function project(p){const b=policy.coverage,cx=(b[0]+b[2])/2,cy=(b[1]+b[3])/2;return [(p[0]-cx)*111195.0802*Math.cos(cy*Math.PI/180),-(p[1]-cy)*111195.0802];}
+function lineParts(g){return g.type==='LineString'?[g.coordinates]:g.coordinates;}
+function paint(){const road=osm.get(rows[index].osm_id),parts=lineParts(road.geometry),points=parts.flat().map(project);
+ const xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);let x=Math.min(...xs)-150,y=Math.min(...ys)-150,w=Math.max(...xs)-x+150,h=Math.max(...ys)-y+150;
+ const svg=$('map');svg.replaceChildren();svg.setAttribute('viewBox',`${x} ${y} ${w} ${h}`);
+ function draw(geometry,color,width){for(const line of lineParts(geometry)){const el=document.createElementNS('http://www.w3.org/2000/svg','polyline');el.setAttribute('points',line.map(project).map(p=>p.join(',')).join(' '));el.setAttribute('fill','none');el.setAttribute('stroke',color);el.setAttribute('stroke-width',width);el.setAttribute('vector-effect','non-scaling-stroke');svg.append(el);}}
+ for(const ref of DATA.reference)draw(ref.geometry,'#b8c5d3',1.5);
+ const selected=reference.get($('matched_reference_id').value)||reference.get(candidate.get(road.id).candidates[0]?.referenceId);
+ if(selected)draw(selected.geometry,'#165fa9',4);draw(road.geometry,'#d23848',2.5);
+}
+function move(next){stash();index=(next+rows.length)%rows.length;show();}
+$('prev').onclick=()=>move(index-1);$('next').onclick=()=>move(index+1);$('choose').onchange=()=>move($('choose').selectedIndex);
+$('pending').onclick=()=>{stash();for(let i=1;i<=rows.length;i++){const next=(index+i)%rows.length;if((configured&&rows[next].position_status==='pending')||rows[next].name_status==='pending'){move(next);return;}}};
+$('matched_reference_id').oninput=paint;
+function csvCell(v){let s=String(v??'');if(/^[\s]*[=+@-]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';}
+function csvText(){return '\ufeff'+[DATA.columns,...rows.map(r=>DATA.columns.map(k=>r[k]))].map(r=>r.map(csvCell).join(',')).join('\r\n')+'\r\n';}
+function validRows(){for(const row of rows){const states=[row.position_status,row.name_status];if(states.some(s=>s!=='pending')&&['reviewer','evidence_source','reason'].some(k=>!row[k].trim()))throw Error(`记录 ${row.osm_id} 缺审核人、证据来源或理由`);if(states.includes('correct')&&!reference.has(row.matched_reference_id))throw Error(`记录 ${row.osm_id} 标为正确但未指定有效参考 ID`);}}
+$('export').onclick=async()=>{try{stash();validRows();const text=csvText();if(window.showSaveFilePicker){const handle=await showSaveFilePicker({suggestedName:'review-completed.csv',types:[{description:'审核清单 CSV',accept:{'text/csv':['.csv']}}]});const writable=await handle.createWritable();await writable.write(text);await writable.close();}else{const url=URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='review-completed.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);} $('error').textContent='已导出。请用项目的 summarize 命令导入审核结果。';}catch(e){if(e.name!=='AbortError')$('error').textContent=e.message;}};
+function parseCsv(text){text=text.replace(/^\ufeff/,'');let table=[],row=[],cell='',quoted=false;for(let i=0;i<text.length;i++){const c=text[i];if(c==='"'){if(quoted&&text[i+1]==='"'){cell+='"';i++;}else quoted=!quoted;}else if(c===','&&!quoted){row.push(cell);cell='';}else if((c==='\n'||c==='\r')&&!quoted){if(c==='\r'&&text[i+1]==='\n')i++;row.push(cell);if(row.some(v=>v!==''))table.push(row);row=[];cell='';}else cell+=c;}if(quoted)throw Error('CSV 引号未闭合');if(cell||row.length){row.push(cell);table.push(row);}return table;}
+$('import').onclick=()=>$('file').click();
+$('file').onchange=async event=>{try{const file=event.target.files[0];if(!file)return;const table=parseCsv(await file.text());if(JSON.stringify(table[0])!==JSON.stringify(DATA.columns)||table.length-1!==rows.length)throw Error('CSV 列名或样本数量与本批次不同');const imported=[],seen=new Set;for(const values of table.slice(1)){if(values.length!==DATA.columns.length)throw Error('CSV 列数无效');const row=Object.fromEntries(DATA.columns.map((k,i)=>[k,values[i]])),base=original.get(row.sample_id);if(!base||seen.has(row.sample_id))throw Error('未知或重复的样本 ID');for(const key of DATA.fixed){const numeric=['candidate_support_percent','candidate_mean_distance_m'].includes(key)&&row[key]!==''&&base[key]!=='';if(row[key]!==base[key]&&!(numeric&&Number.isFinite(Number(row[key]))&&Number(row[key])===Number(base[key])))throw Error('只可修改审核列，原始样本列已改变');}if(!['pending','correct','incorrect','unknown'].includes(row.position_status)||!['pending','correct','incorrect','unknown'].includes(row.name_status))throw Error('审核状态无效');if(!configured&&['correct','incorrect'].includes(row.position_status))throw Error('本批次尚未设定位置判定规则');seen.add(row.sample_id);imported.push(row);}rows=DATA.rows.map(r=>imported.find(v=>v.sample_id===r.sample_id));index=0;show();$('error').textContent='已导入，保存后再进行正式统计。';}catch(e){$('error').textContent=e.message;}event.target.value='';};
+show();
+</script></html>

@@ -2,7 +2,7 @@
 
 本模块基于现有 OSM 数据、拓扑检查与道路属性检查计算 0–100 分。入口是 `osm::qa::scoreQuality`，GUI 后台检查和 CLI `--quality` 共用实现。评分不修改源数据。
 
-当前交付包含文件内部规则评分和可选的[离线道路参照与提取证据](quality-evidence.md)。后者提供局部道路覆盖、匹配位置偏差和保守的边界归因，独立展示，不改变四维规则总分。湖北实际参照和提取来源仍需核实；具体研究方法与数据覆盖条件见 [参考评价调研](quality-reference-evaluation-research.md)。
+当前交付包含文件内部规则评分和可选的[离线道路参照与提取证据](quality-evidence.md)。外部参照默认独立展示；显式启用 `roadReference.scoreAccuracy` 时，采用按长度计算的道路参照符合率作为准确性维度并重算参考总分，原坐标与路径规则另行保留。支持多个不重叠区域分块汇总，见[天地图评分流程](reference-road-scoring.md)。参照符合率不表示绝对实地准确率；具体研究方法与数据覆盖条件见 [参考评价调研](quality-reference-evaluation-research.md)。
 
 ## 使用
 
@@ -89,6 +89,8 @@ JSON 的 `baselineComparable` 表示是否支持直接比较总分，检查业�
 - 编辑和自动清洗保留原始更新时间，不因本地处理就伪装为刚核验过。
 
 ## 验证
+
+CLI 支持 `--quality-at 2026-11-13T00:00:00Z` 固定评价时点，便于相同输入的参数复核。JSON 的 `referenceDiagnostics` 附四类引用的完整计数及每类最多 20 条对象 ID 样例；分类不改变评分，也不自动断定缺失原因。头部来源核查、参数敏感性脚本及三项现实目标的证据门槛见[本地复核说明](quality-local-validation.md)。
 
 `tst_qualityscore` 检查精确公式、365 天半衰期、缺失/未来时间、引用缺失、标签冲突、退化序列、空数据、报告不匹配、取消、明细截断不影响评分、清洗改善、XML 时间与 OSMX v1/v2 兼容。`tst_pbfparser` 覆盖普通与密集节点、路径和关系的时间、负增量、非默认时间粒度及 zlib。`tst_layers` 覆盖评分缓存、图层切换、编辑失效、清洗前后基线和重新解析；`tst_qualitydashboard` 覆盖评分环、完整/缺轴雷达与主题渲染。
 

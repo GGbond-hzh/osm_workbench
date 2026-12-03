@@ -143,7 +143,12 @@ MapRenderFrame renderMapFrame(const MapRenderRequest &request, MapProgress progr
             } else {
                 // Separate subpaths preserve gaps/missing references. Limit each
                 // batch so a newly requested view can interrupt a long render.
-                if (batchStyle != style || lineBatch.elementCount() >= 8192)
+                // Large stroke outlines make Qt's rasterizer spend much more
+                // time sorting overlapping edges. Bound opaque batches tightly.
+                // Translucent strokes keep their original grouping because
+                // splitting an overlap into separate draws changes its alpha.
+                const int batchLimit = pens[size_t(style)].color().alpha() == 255 ? 128 : 8192;
+                if (batchStyle != style || lineBatch.elementCount() >= batchLimit)
                     flushLines();
                 batchStyle = style;
                 lineBatch.addPath(path);
@@ -190,7 +195,7 @@ MapRenderFrame renderMapFrame(const MapRenderRequest &request, MapProgress progr
     if (!obsolete(request) && request.labelOptions.enabled) {
         painter.setWorldTransform(QTransform());
         LabelPlacer placer(request.size, request.devicePixelRatio, request.transform,
-                           request.labelOptions, dark);
+                           request.labelOptions, dark, [&request] { return obsolete(request); });
         for (const auto &file : files) {
             const int fileLayers = file.elements & request.layers;
             if (file.scene && fileLayers)
@@ -215,15 +220,16 @@ void MapRenderWorker::render(MapRenderRequest request)
         if (file.scene)
             count += file.scene->features.size();
     QImage overview;
-    if (count > 20000) {
+    if (request.needsOverview && count > 20000) {
         auto preview = renderMapOverview(request);
         if (preview.image.isNull() || obsolete(request))
             return;
         overview = preview.image;
         emit rendered(std::move(preview));
     }
-    auto frame = renderMapFrame(request, [this, &overview, &request](MapRenderFrame partial) {
-        if (obsolete(request))
+    MapProgress progress;
+    if (request.needsOverview) progress = [this, &overview, &request](MapRenderFrame partial) {
+        if (obsolete(request) || !request.needsOverview)
             return;
         if (!overview.isNull()) {
             QImage combined = overview.copy();
@@ -233,7 +239,8 @@ void MapRenderWorker::render(MapRenderRequest request)
             partial.image = std::move(combined);
         }
         emit rendered(std::move(partial));
-    });
+    };
+    auto frame = renderMapFrame(request, std::move(progress));
     if (!frame.image.isNull() && !obsolete(request))
         emit rendered(std::move(frame));
 }

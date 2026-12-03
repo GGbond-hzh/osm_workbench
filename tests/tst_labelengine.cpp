@@ -117,6 +117,8 @@ private slots:
     void nearbyPointsUseAlternateDirection();
     void zoomGateHidesMinorLabels();
     void lineLabelFollowsPath();
+    void longClippedRoadAndSubpathGaps();
+    void cancelledPlacement();
     void overlongTextIsDropped();
     void fontShrinksWithZoom();
     void fontShrinksWhenCrowded();
@@ -283,6 +285,62 @@ void TestLabelEngine::lineLabelFollowsPath()
     // 文字应压在 y=300 这条线上（基线偏移很小）。
     for (const auto &glyph : placed.first().glyphs)
         QVERIFY(std::abs(glyph.y() - 300.0) < 12.0);
+}
+
+void TestLabelEngine::longClippedRoadAndSubpathGaps()
+{
+    MapScene scene;
+    scene.bounds = {true, -1e7, -1e7, 1e7, 1e7};
+    MapFeature road;
+    road.id = 1;
+    road.path.moveTo(-1e7, 300);
+    road.path.lineTo(1e7, 300);
+    road.bounds = road.path.boundingRect();
+    scene.features.append(road);
+    LabelCandidate candidate;
+    candidate.featureId = 1;
+    candidate.kind = LabelCandidate::Line;
+    candidate.layer = 1;
+    candidate.cls = LabelClass::MinorRoad;
+    candidate.rank = 500;
+    candidate.minZoom = 0;
+    candidate.source = 0;
+    candidate.bounds = road.bounds;
+    candidate.text = QStringLiteral("Clipped road");
+    scene.labels.append(candidate);
+    LabelPlacementOptions options;
+    options.dynamicSize = false;
+    LabelPlacer placer(QSize(800, 600), 1, QTransform(), options, false);
+    placer.addScene(scene, 7);
+    const auto labels = placer.solve();
+    QCOMPARE(labels.size(), 1);
+    for (const auto &glyph : labels.first().glyphs) {
+        QVERIFY(glyph.x() >= -24 && glyph.x() <= 824);
+        QVERIFY(std::abs(glyph.y() - 300) < 20);
+    }
+    // Two short runs cannot be joined across a missing-reference gap to fit text.
+    scene.features[0].path = QPainterPath();
+    scene.features[0].path.moveTo(200, 300);
+    scene.features[0].path.lineTo(210, 300);
+    scene.features[0].path.moveTo(600, 300);
+    scene.features[0].path.lineTo(610, 300);
+    LabelPlacer gaps(QSize(800, 600), 1, QTransform(), options, false);
+    gaps.addScene(scene, 7);
+    QVERIFY(gaps.solve().isEmpty());
+}
+
+void TestLabelEngine::cancelledPlacement()
+{
+    MapScene scene;
+    scene.bounds = {true, 0, 0, 100, 100};
+    addCandidate(scene, 1, QStringLiteral("Shop"), 300, QPointF(50, 50));
+    bool cancel = false;
+    LabelPlacer placer(QSize(800, 600), 1, QTransform(), {}, false,
+                       [&] { return cancel; });
+    placer.addScene(scene, 7);
+    QCOMPARE(placer.candidateCount(), 1);
+    cancel = true;
+    QVERIFY(placer.solve().isEmpty());
 }
 
 void TestLabelEngine::overlongTextIsDropped()

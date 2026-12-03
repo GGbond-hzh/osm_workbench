@@ -170,7 +170,7 @@ MapCanvasWidget::MapCanvasWidget(QWidget *parent)
         update();
     });
     m_renderDelay.setSingleShot(true);
-    m_renderDelay.setInterval(70);
+    m_renderDelay.setInterval(35);
     connect(&m_renderDelay, &QTimer::timeout, this, [this] {
         if (m_requestValid)
             emit renderRequested(m_requestedFrame);
@@ -652,11 +652,14 @@ void MapCanvasWidget::paintMap(QPainter &p)
         m_requestedFrame.dark = dark;
         m_requestedFrame.zoom = m_zoom;
         m_requestedFrame.devicePixelRatio = devicePixelRatioF();
+        m_requestedFrame.needsOverview = m_mapCache.isNull();
         m_requestValid = true;
         m_renderPending = true;
         // Coalesce rapid wheel/drag events. The UI paints a cheap transformed
         // preview immediately; expensive geometry stays on the render thread.
-        m_renderDelay.start();
+        // A first frame has nothing to reuse. Schedule it on the next event-loop
+        // turn; subsequent navigation keeps the short coalescing delay.
+        m_renderDelay.start(m_mapCache.isNull() ? 0 : 35);
     }
     if (!m_mapCache.isNull()) {
         p.save();
@@ -677,9 +680,10 @@ void MapCanvasWidget::paintIssueMarkers(QPainter &p)
     // 缩放到省级范围时成千上万个标注会糊成一片，所以每个标记画成描边圈而不是
     // 实心点：重叠时仍能看出密度，单个标记也不会盖住网格与文字。
     const QRectF visible = QRectF(rect());
+    const auto transform = mapTransform();
     p.setBrush(Qt::NoBrush);
     for (const IssueMarker &marker : m_markers) {
-        const QPointF pt = toPixel(marker.lon, marker.lat);
+        const QPointF pt = transform.map(QPointF(marker.lon, marker.lat));
         // 超出视野的点（缩放/平移后占绝大多数）直接跳过，省下的绘制开销很可观
         if (!visible.contains(pt))
             continue;
@@ -992,7 +996,7 @@ void MapCanvasWidget::pickElement(const QPointF &pixel)
         const auto &layer = layers[order];
         if (!layer.scene) continue;
         const auto &scene = *layer.scene;
-        if ((layer.elements & 1) && m_layers[0] && (scene.points.size() < 2000 || m_zoom >= 8)) {
+        if ((layer.elements & 1) && m_layers[0] && (scene.densePoints || scene.points.size() < 2000 || m_zoom >= 8)) {
             for (int index : scene.queryPoints(query)) {
                 if (index >= scene.pointIds.size()) continue;
                 const auto delta = transform.map(scene.points[index]) - pixel;

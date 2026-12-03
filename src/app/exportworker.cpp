@@ -1,4 +1,6 @@
 #include "exportworker.h"
+#include "data/geometry/CrsCatalog.h"
+#include "io/datacache.h"
 #include "io/format/osmbinaryreader.h"
 #include "io/format/osmbinarywriter.h"
 #include "io/format/osmjsonexporter.h"
@@ -137,9 +139,15 @@ void ExportWorker::run()
     if (m_cancel.load()) { fail({}); return; }
     if (m_sourcePaths.isEmpty()) { fail(tr("请先勾选左侧需要导出的文件图层。")); return; }
     const QString suffix = QFileInfo(m_outputPath).suffix().toLower();
-    if (suffix != QLatin1String("osmx") && suffix != QLatin1String("json")
+    auto target = m_target;
+    if (!target && (suffix == "geojson" || suffix == "sqlite")) {
+        target.emplace();
+        target->kind = suffix == "geojson" ? osm::io::SpatialTarget::GeoJson : osm::io::SpatialTarget::Spatialite;
+        target->path = m_outputPath;
+    }
+    if (!target && suffix != QLatin1String("osmx") && suffix != QLatin1String("json")
         && suffix != QLatin1String("osmnav")) {
-        fail(tr("不支持的导出格式（支持 .osmx、.json 与 .osmnav）")); return;
+        fail(tr("不支持的导出格式（支持 .osmx、.json、.osmnav、.geojson 和 .sqlite）")); return;
     }
     const QFileInfo outputInfo(m_outputPath);
     for (const auto &path : m_sourcePaths) {
@@ -153,6 +161,9 @@ void ExportWorker::run()
         osm::OsmData data;
         QString error;
         int fromWorkspace = 0;
+        std::unique_ptr<osm::io::SpatialExport> writer;
+        if (target) writer = std::make_unique<osm::io::SpatialExport>(*target, &m_cancel);
+        qint64 nodes = 0, ways = 0, relations = 0;
         const bool navigationExport = suffix == QLatin1String("osmnav");
         const int readBudget = navigationExport ? 55 : 70;
         for (qsizetype i = 0; i < m_sourcePaths.size(); ++i) {
@@ -164,6 +175,10 @@ void ExportWorker::run()
                 // 的结果。这一支走到文件读取就等于把清洗结果丢了
                 (i == 0 ? data : incoming) = *snapshot;
                 ++fromWorkspace;
+            } else if (const auto cached = osm::io::cachedParsedData(path)) {
+                // The cache validates canonical path, size and modification time.
+                // Qt containers share storage until merge needs to change them.
+                (i == 0 ? data : incoming) = *cached;
             } else {
                 QFile file(path);
                 if (!file.open(QIODevice::ReadOnly)) { fail(tr("无法打开源文件 %1：%2").arg(path, file.errorString())); return; }
@@ -182,8 +197,43 @@ void ExportWorker::run()
                 }
                 if (!read) { fail(tr("读取 %1 失败：%2").arg(path, error)); return; }
             }
+            if (writer) {
+                auto &layer = i ? incoming : data;
+                nodes += layer.nodes.size();
+                ways += layer.ways.size();
+                relations += layer.relations.size();
+                writer->addLayer(path, layer, m_crs.value(path, QStringLiteral("EPSG:4326")), [this, i](double p) {
+                    emit progressChanged(int(90 * (i + p) / m_sourcePaths.size()));
+                });
+                layer = {};
+                continue;
+            }
+            if (navigationExport && m_crs.contains(path) && m_crs[path] != "EPSG:4326") {
+                auto &layer = i ? incoming : data;
+                const auto *crs = core::findCrs(m_crs[path]);
+                if (!crs) { fail(tr("未知坐标系：%1").arg(m_crs[path])); return; }
+                layer.bounds = {}; layer.nodeExtent = {};
+                for (auto &node : layer.nodes) {
+                    if (m_cancel.load()) { fail({}); return; }
+                    core::LonLat ll;
+                    if (!core::fromCrs(*crs,{node.lon,node.lat},&ll)) { fail(tr("导航坐标转换失败")); return; }
+                    node.lon = ll.lon; node.lat = ll.lat;
+                    auto &b = layer.nodeExtent;
+                    if (!b.valid) b = {true,ll.lat,ll.lon,ll.lat,ll.lon};
+                    else { b.minLat = std::min(b.minLat,ll.lat); b.maxLat = std::max(b.maxLat,ll.lat);
+                           b.minLon = std::min(b.minLon,ll.lon); b.maxLon = std::max(b.maxLon,ll.lon); }
+                }
+                layer.bounds = layer.nodeExtent;
+            }
             if (i && !merge(data, incoming, m_cancel)) { fail({}); return; }
             emit progressChanged(int(readBudget * (i + 1) / m_sourcePaths.size()));
+        }
+        if (writer) {
+            writer->finish();
+            emit reportReady(writer->counts().summary());
+            emit progressChanged(100);
+            emit exportFinished(m_outputPath, timer.elapsed(), nodes, ways, relations, fromWorkspace);
+            return;
         }
         data.sourceFile = m_sourcePaths.join(QLatin1Char('\n'));
         if (m_cancel.load()) { fail({}); return; }

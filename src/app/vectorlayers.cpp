@@ -1,4 +1,9 @@
 #include "vectorlayers.h"
+#include "io/format/navreader.h"
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 #include "io/provider/DataProvider.h"
 #include "io/provider/DataProviderRegistry.h"
@@ -491,7 +496,11 @@ VectorLayerResult buildVectorLayer(const DatabaseTable &table, std::atomic_bool 
     core::Feature feature;
     qint64 imported = 0;
     qint64 skipped = 0;
-    bool truncated = false;
+    const auto fields = provider->fields();
+    const int tagsField = fields.indexOf("osm_tags");
+    const bool exportedTags = tagsField >= 0 && fields.indexOf("source_id") >= 0 && fields.indexOf("osm_type") >= 0;
+    const int pageSize = 16384;
+    std::optional<qint64> after;
     bool cancelled = false;
     QString iterationError;
 
@@ -501,18 +510,16 @@ VectorLayerResult buildVectorLayer(const DatabaseTable &table, std::atomic_bool 
     // 表现为 Qt6Sql.dll 里的 0xC0000005（导入完成后立刻闪退）。
     // 顺带在 SQL 层就加上 LIMIT：否则 PostGIS 会把整表结果读到客户端，
     // 大表导入时内存会先被撑爆，而不是像这里一样稳定地截断。
-    {
-        auto iterator = provider->getFeatures(
-            core::FeatureRequest().setLimit(int(kMaxImportedFeatures)));
+    while (true) {
+        int received = 0;
+        auto iterator = provider->getFeatures(core::FeatureRequest().setPage(after, pageSize));
         while (iterator.nextFeature(feature)) {
             if (cancel && cancel->load(std::memory_order_relaxed)) {
                 cancelled = true;
                 break;
             }
-            if (imported >= kMaxImportedFeatures) {
-                truncated = true;
-                break;
-            }
+            ++received;
+            after = feature.id().value();
 
             const QByteArray wkb = feature.geometry().asWkb();
             WkbDecodeResult decoded;
@@ -523,8 +530,20 @@ VectorLayerResult buildVectorLayer(const DatabaseTable &table, std::atomic_bool 
                 continue;
             }
 
+            QVector<osm::Tag> tags;
+            const auto &attributes = feature.attributes();
+            if (exportedTags) {
+                const auto object = QJsonDocument::fromJson(attributes.value(tagsField).toString().toUtf8()).object();
+                for (auto it = object.begin(); it != object.end(); ++it)
+                    tags.append({it.key(), it.value().toString()});
+            } else {
+                for (int i = 0; i < fields.count() && i < attributes.size(); ++i)
+                    if (!attributes[i].isNull()) tags.append({fields.at(i).name(), attributes[i].toString()});
+            }
+            for (const auto &tag : tags) ++scene->tagKeyCounts[tag.key];
             const qint64 id = feature.id().value();
             for (const QPointF &point : std::as_const(decoded.points)) {
+                if (!tags.isEmpty()) scene->pointTags.insert(scene->points.size(), tags);
                 scene->points.append(point);
                 scene->pointIds.append(id);
             }
@@ -533,6 +552,7 @@ VectorLayerResult buildVectorLayer(const DatabaseTable &table, std::atomic_bool 
             if (decoded.hasArea && !decoded.areas.isEmpty()) {
                 MapFeature mapFeature;
                 mapFeature.id = id;
+                mapFeature.tags = tags;
                 mapFeature.path = decoded.areas;
                 mapFeature.path.setFillRule(Qt::OddEvenFill);
                 mapFeature.bounds = decoded.areas.boundingRect();
@@ -545,6 +565,7 @@ VectorLayerResult buildVectorLayer(const DatabaseTable &table, std::atomic_bool 
             if (decoded.hasLine && !decoded.lines.isEmpty()) {
                 MapFeature mapFeature;
                 mapFeature.id = id;
+                mapFeature.tags = tags;
                 mapFeature.path = decoded.lines;
                 mapFeature.bounds = decoded.lines.boundingRect();
                 mapFeature.style = MapFeature::Generic;
@@ -557,6 +578,7 @@ VectorLayerResult buildVectorLayer(const DatabaseTable &table, std::atomic_bool 
         }
         iterationError = iterator.lastError();
         iterator.close();
+        if (cancelled || !iterationError.isEmpty() || received < pageSize) break;
     }   // 迭代器在这里析构，之后才允许关连接
     provider->close();
 
@@ -585,16 +607,104 @@ VectorLayerResult buildVectorLayer(const DatabaseTable &table, std::atomic_bool 
     result.importedCount = imported;
     result.skippedCount = skipped;
     QStringList notes;
-    if (truncated) {
-        notes.append(QStringLiteral("要素超过 %1 个，只导入前 %1 个，其余未显示。")
-                         .arg(kMaxImportedFeatures));
-    }
     if (skipped > 0)
         notes.append(QStringLiteral("%1 个要素几何为空或无法解析，已跳过。").arg(skipped));
     if (!notes.isEmpty())
         result.warning = notes.join(QLatin1Char('\n'));
 
     result.scene = scene;
+    return result;
+}
+
+VectorLayerResult buildNavigationLayer(const QString &path, std::atomic_bool *cancel,
+                                       const std::function<void(double)> &progress)
+{
+    VectorLayerResult result;
+    const QFileInfo info(path);
+    result.sourceText = info.canonicalFilePath();
+    result.layerId = QStringLiteral("osmnav:") + result.sourceText;
+    result.displayName = info.fileName();
+    result.crsAuthId = QStringLiteral("EPSG:4326");
+    result.geometryTypeName = QStringLiteral("Point / LineString");
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        result.error = file.errorString();
+        return result;
+    }
+
+    osm::nav::NavDataset data;
+    osm::nav::NavReader reader;
+    if (!reader.read(file, data, nullptr, &result.error, [&](double value) {
+        if (progress) progress(value * 0.65);
+    }, cancel)) return result;
+
+    const auto cancelled = [&] { return cancel && cancel->load(); };
+    const auto appendTag = [](QVector<osm::Tag> &tags, const QString &key, const QString &value) {
+        if (!value.isEmpty()) tags.append(osm::Tag{key, value});
+    };
+    result.featureCount = data.roads.size() + data.pois.size();
+    auto scene = std::make_shared<MapScene>();
+    scene->densePoints = true;
+    scene->features.reserve(data.roads.size());
+    scene->points.reserve(data.pois.size());
+    scene->pointIds.reserve(data.pois.size());
+    using namespace osm::nav;
+    for (const auto &road : data.roads) {
+        if (cancelled()) return result;
+        MapFeature feature;
+        feature.id = road.sourceWayId;
+        feature.layer = 1;
+        feature.referenceCount = road.points.size();
+        feature.style = (road.roadClass >= NavRoadClass::Motorway && road.roadClass <= NavRoadClass::Primary)
+            ? MapFeature::MajorRoad : MapFeature::Road;
+        feature.path.moveTo(road.points.first().lon, road.points.first().lat);
+        for (qsizetype i = 1; i < road.points.size(); ++i)
+            feature.path.lineTo(road.points[i].lon, road.points[i].lat);
+        feature.bounds = feature.path.boundingRect();
+        includeBounds(&scene->bounds, feature.bounds);
+
+        auto &tags = feature.tags;
+        appendTag(tags, "name", road.name);
+        appendTag(tags, "ref", road.ref);
+        appendTag(tags, "highway", road.highway);
+        const auto direction = road.direction == NavRoadDirection::Forward ? "yes"
+                             : road.direction == NavRoadDirection::Backward ? "-1" : "no";
+        appendTag(tags, "oneway", QString::fromLatin1(direction));
+        if (road.speedLimitKph) appendTag(tags, "maxspeed", QString::number(road.speedLimitKph));
+        if (road.flags & kRoadFlagBridge) appendTag(tags, "bridge", "yes");
+        if (road.flags & kRoadFlagTunnel) appendTag(tags, "tunnel", "yes");
+        if (road.flags & kRoadFlagRoundabout) appendTag(tags, "junction", "roundabout");
+        appendTag(tags, "start_node", QString::number(road.startNodeId()));
+        appendTag(tags, "end_node", QString::number(road.endNodeId()));
+        for (const auto &tag : tags) ++scene->tagKeyCounts[tag.key];
+        scene->features.append(std::move(feature));
+    }
+
+    const QStringList categoryKeys{"category", "amenity", "shop", "tourism", "leisure", "office",
+                                   "healthcare", "historic", "public_transport"};
+    for (const auto &poi : data.pois) {
+        if (cancelled()) return result;
+        QVector<osm::Tag> tags;
+        appendTag(tags, "name", poi.name);
+        appendTag(tags, categoryKeys.value(int(poi.category), QStringLiteral("category")), poi.categoryValue);
+        appendTag(tags, "address", poi.address);
+        const QPointF point(poi.lon, poi.lat);
+        includeBounds(&scene->bounds, QRectF(point, point));
+        if (!tags.isEmpty()) scene->pointTags.insert(scene->points.size(), tags);
+        for (const auto &tag : tags) ++scene->tagKeyCounts[tag.key];
+        scene->points.append(point);
+        scene->pointIds.append(poi.sourceNodeId);
+    }
+    if (!result.featureCount) {
+        result.error = QObject::tr("文件中没有道路或 POI。");
+        return result;
+    }
+    data = {};
+    if (!prepareMapScene(*scene, cancel, [&](double value) {
+        if (progress) progress(0.7 + value * 0.3);
+    })) return result;
+    result.importedCount = result.featureCount;
+    result.scene = std::move(scene);
     return result;
 }
 

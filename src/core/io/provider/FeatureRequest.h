@@ -12,6 +12,7 @@
 // ============================================================================
 
 #pragma once
+#include <optional>
 
 #include "data/feature/FeatureId.h"
 
@@ -49,6 +50,14 @@ public:
         mLimit = limit;
         return *this;
     }
+    FeatureRequest &setPage(std::optional<qint64> after, int size)
+    {
+        mPaged = true;
+        mAfter = after;
+        return setLimit(size);
+    }
+    bool paged() const { return mPaged; }
+    std::optional<qint64> after() const { return mAfter; }
     int limit() const { return mLimit; }
 
     FeatureRequest &setNoGeometry(bool noGeometry)
@@ -72,6 +81,8 @@ private:
     bool mHasFilterRect = false;
     QList<FeatureId> mFilterFids;
     bool mHasFilterFids = false;
+    bool mPaged = false;
+    std::optional<qint64> mAfter;
     int mLimit = -1;
     bool mNoGeometry = false;
     QVector<int> mSubset;

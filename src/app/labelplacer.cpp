@@ -113,7 +113,26 @@ struct PathSample {
 // 从路径起点开始攒采样点会把标注摆到屏幕外——所以采样阶段就按视口裁。
 // 离开视口的那一段距离照常累计（离开再进来说明是两个不同的可见段），
 // 重新进入时把 breakBefore 置真，窗口就不会跨过看不见的缺口。
-void sampleScreenPath(const QPainterPath &path, const QRectF &clip, QVector<PathSample> &samples)
+bool clipSegment(const QPointF &a, const QPointF &delta, const QRectF &clip,
+                 qreal &first, qreal &last)
+{
+    first = 0;
+    last = 1;
+    const auto edge = [&](qreal p, qreal q) {
+        if (p == 0) return q >= 0;
+        const qreal t = q / p;
+        if (p < 0) first = std::max(first, t);
+        else last = std::min(last, t);
+        return first <= last;
+    };
+    return edge(-delta.x(), a.x() - clip.left())
+        && edge(delta.x(), clip.right() - a.x())
+        && edge(-delta.y(), a.y() - clip.top())
+        && edge(delta.y(), clip.bottom() - a.y());
+}
+
+void sampleScreenPath(const QPainterPath &path, const QRectF &clip, QVector<PathSample> &samples,
+                      const std::function<bool()> &cancelled)
 {
     samples.clear();
     QPointF last;
@@ -122,6 +141,7 @@ void sampleScreenPath(const QPainterPath &path, const QRectF &clip, QVector<Path
     bool haveLast = false;
     bool inRun = false;
     for (int i = 0; i < path.elementCount(); ++i) {
+        if ((i & 255) == 0 && cancelled && cancelled()) break;
         if (samples.size() >= kMaxSamples || kept >= kMaxSampleLength)
             break;
         const auto element = path.elementAt(i);
@@ -145,22 +165,28 @@ void sampleScreenPath(const QPainterPath &path, const QRectF &clip, QVector<Path
         const qreal length = std::hypot(dx, dy);
         if (length < 0.05)
             continue;
-        const int steps = std::max(1, int(length / kSampleStep));
-        bool enter = !inRun;
+        const QPointF delta(dx, dy);
+        qreal first = 0, end = 1;
+        if (!clipSegment(last, delta, clip, first, end)) {
+            inRun = false;
+            total += length;
+            last = point;
+            continue;
+        }
+        // Clip before sampling: work is proportional to visible pixels even
+        // when both endpoints are millions of pixels outside the viewport.
+        const qreal visibleLength = length * (end - first);
+        const int steps = std::max(1, int(std::ceil(visibleLength / kSampleStep)));
+        if (!inRun || first > 0)
+            samples.append({last + delta * first, total + length * first, true});
         for (int step = 1; step <= steps; ++step) {
-            const qreal t = qreal(step) / steps;
-            const QPointF sample = last + QPointF(dx * t, dy * t);
-            if (!clip.contains(sample)) {
-                inRun = false;
-                continue;
-            }
-            samples.append({sample, total + length * t, enter});
-            enter = false;
-            inRun = true;
-            kept += length / steps;
+            const qreal t = first + (end - first) * qreal(step) / steps;
+            samples.append({last + delta * t, total + length * t, false});
+            kept += visibleLength / steps;
             if (samples.size() >= kMaxSamples || kept >= kMaxSampleLength)
                 break;
         }
+        inRun = inside;
         total += length;
         last = point;
     }
@@ -406,12 +432,14 @@ private:
 } // namespace
 
 LabelPlacer::LabelPlacer(const QSize &viewport, double devicePixelRatio, const QTransform &transform,
-                         const LabelPlacementOptions &options, bool dark)
+                         const LabelPlacementOptions &options, bool dark,
+                         std::function<bool()> cancelled)
     : m_viewport(viewport)
     , m_dpr(devicePixelRatio)
     , m_transform(transform)
     , m_options(options)
     , m_dark(dark)
+    , m_cancelled(std::move(cancelled))
     , m_lod(labelLevelOfDetail(transform))
 {
     // 字号要等 addScene 统计完候选数才能定（密度依赖候选数），这里只算基础倍率。
@@ -493,6 +521,7 @@ void LabelPlacer::buildFonts()
 void LabelPlacer::measure()
 {
     for (auto &entry : m_entries) {
+        if (m_cancelled && m_cancelled()) { m_entries.clear(); return; }
         const auto &metrics = m_metrics[int(entry.cls)];
         entry.textWidth = metrics.horizontalAdvance(entry.candidate->text);
         entry.textHeight = metrics.height();
@@ -508,7 +537,7 @@ void LabelPlacer::measure()
 
 void LabelPlacer::addScene(const MapScene &scene, int layers)
 {
-    if (scene.labels.isEmpty() || m_viewport.isEmpty())
+    if (scene.labels.isEmpty() || m_viewport.isEmpty() || (m_cancelled && m_cancelled()))
         return;
     bool invertible = false;
     const QTransform inverse = m_transform.inverted(&invertible);
@@ -518,6 +547,7 @@ void LabelPlacer::addScene(const MapScene &scene, int layers)
     const QVector<int> indices = scene.queryLabels(visible);
     m_entries.reserve(m_entries.size() + std::min<qsizetype>(indices.size(), 4096));
     for (int index : indices) {
+        if (m_cancelled && m_cancelled()) return;
         const auto &candidate = scene.labels[index];
         if (candidate.minZoom > m_lod)
             continue;
@@ -566,7 +596,7 @@ void LabelPlacer::buildLineSlots(const Entry &entry, QVector<Slot> &out) const
     const QPainterPath screenPath = m_transform.map(entry.feature->path);
     QVector<PathSample> samples;
     sampleScreenPath(screenPath, QRectF(QPointF(0, 0), QSizeF(m_viewport)).adjusted(-24, -24, 24, 24),
-                     samples);
+                     samples, m_cancelled);
     // 采样已经裁到视口内，可用的排字区间是第一段可见路径的起止距离；
     // 用首尾采样点的距离而不是 0..总长，否则尝试位置有一半落在屏幕外。
     const qreal first = samples.first().distance;
@@ -657,6 +687,7 @@ void LabelPlacer::buildPointSlots(const Entry &entry, QVector<Slot> &out) const
 QVector<PlacedLabel> LabelPlacer::solve()
 {
     QVector<PlacedLabel> result;
+    if (m_options.maxLabels <= 0 || (m_cancelled && m_cancelled())) return result;
     // 字号要在统计完候选数之后定：密度是「有多少标注在抢同一块屏幕」，
     // 和缩放级别一起决定这一帧整体用小字还是正常字。
     if (m_options.dynamicSize) {
@@ -683,6 +714,7 @@ QVector<PlacedLabel> LabelPlacer::solve()
     const QRectF guard = QRectF(QPointF(0, 0), QSizeF(m_viewport)).adjusted(-8, -8, 8, 8);
     qsizetype noSlots = 0, offscreen = 0, blocked = 0;
     for (const auto &entry : m_entries) {
+        if (m_cancelled && m_cancelled()) return {};
         if (result.size() >= limit)
             break;
         QVector<Slot> out;
@@ -737,6 +769,7 @@ void LabelPlacer::draw(QPainter &painter, const QVector<PlacedLabel> &placed) co
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setRenderHint(QPainter::TextAntialiasing, true);
     for (const auto &label : placed) {
+        if (m_cancelled && m_cancelled()) return;
         const int index = std::min<int>(label.style, kStyleCount - 1);
         const auto &spec = specs[index];
         const auto &font = m_fonts[index];

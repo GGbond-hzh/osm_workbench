@@ -21,6 +21,47 @@ bool outside(const MapScene &scene, const QRectF &rect)
     return !b.valid || rect.right() < b.minLon || rect.left() > b.maxLon
         || rect.bottom() < b.minLat || rect.top() > b.maxLat;
 }
+// Index lists contain ascending feature ordinals. Dense views can contain the
+// same road in dozens of cells: mark once and enumerate bits in painter order,
+// rather than sorting all duplicate entries. Tiny queries keep the cheaper sort.
+QVector<int> uniqueCandidates(const QVector<QVector<int>> &index,
+                              const QVector<int> &large, const QRect &range, qsizetype count)
+{
+    qsizetype entries = large.size();
+    for (int y = range.top(); y <= range.bottom(); ++y)
+        for (int x = range.left(); x <= range.right(); ++x)
+            entries += index[y * MapScene::GridSize + x].size();
+    QVector<int> result;
+    if (!entries) return result;
+    result.reserve(std::min(entries, count));
+    const auto visit = [&](const auto &append) {
+        for (int id : large) append(id);
+        for (int y = range.top(); y <= range.bottom(); ++y)
+            for (int x = range.left(); x <= range.right(); ++x)
+                for (int id : index[y * MapScene::GridSize + x]) append(id);
+    };
+    if (entries < std::max<qsizetype>(256, count / 32)) {
+        result.reserve(entries);
+        result += large;
+        for (int y = range.top(); y <= range.bottom(); ++y)
+            for (int x = range.left(); x <= range.right(); ++x)
+                result += index[y * MapScene::GridSize + x];
+        std::sort(result.begin(), result.end());
+        result.erase(std::unique(result.begin(), result.end()), result.end());
+    } else {
+        QVector<quint64> bits((count + 63) / 64, 0);
+        auto *words = bits.data();
+        visit([&](int id) { words[id / 64] |= quint64(1) << (id % 64); });
+        for (qsizetype i = 0; i < bits.size(); ++i) {
+            quint64 word = words[i];
+            while (word) {
+                result.append(int(i * 64 + qCountTrailingZeroBits(word)));
+                word &= word - 1;
+            }
+        }
+    }
+    return result;
+}
 QVector<int> query(const MapScene &scene, const QRectF &viewport,
                    const QVector<QVector<int>> &index, bool features)
 {
@@ -48,14 +89,10 @@ QVector<int> query(const MapScene &scene, const QRectF &viewport,
     }
     const auto range = cells(scene, viewport);
     if (features)
-        result = scene.largeFeatures;
+        return uniqueCandidates(index, scene.largeFeatures, range, scene.features.size());
     for (int y = range.top(); y <= range.bottom(); ++y)
         for (int x = range.left(); x <= range.right(); ++x)
             result += index[y * MapScene::GridSize + x];
-    if (features) {
-        std::sort(result.begin(), result.end());
-        result.erase(std::unique(result.begin(), result.end()), result.end());
-    }
     return result;
 }
 
@@ -139,14 +176,8 @@ QVector<int> MapScene::queryLabels(const QRectF &viewport) const
             all.append(i);
         return all;
     }
-    QVector<int> result = labelLarge;
     const auto range = cellsFor(b, viewport);
-    for (int y = range.top(); y <= range.bottom(); ++y)
-        for (int x = range.left(); x <= range.right(); ++x)
-            result += labelCells[y * GridSize + x];
-    std::sort(result.begin(), result.end());
-    result.erase(std::unique(result.begin(), result.end()), result.end());
-    return result;
+    return uniqueCandidates(labelCells, labelLarge, range, labels.size());
 }
 
 bool prepareMapScene(MapScene &scene, std::atomic_bool *cancel, std::function<void(double)> progress)
