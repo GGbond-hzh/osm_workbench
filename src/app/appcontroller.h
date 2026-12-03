@@ -117,7 +117,8 @@ public:
     bool activeLayerVisible() const;
     QStringList checkedExportFiles() const;
     QStringList spatialExportSources() const;
-    void exportSpatial(const osm::io::SpatialTarget &target);
+    // layerIds 为空 = 导出左侧勾选/可见图层；非空 = 只导出这些文件图层
+    void exportSpatial(const osm::io::SpatialTarget &target, const QStringList &layerIds = {});
     // 含工作区修改（编辑/自动清洗）但没有勾选、因而不会被导出的图层文件名。
     // 「清洗完导出，结果还是原来的」有一半是这里来的：清洗的那个图层没勾上
     QStringList unexportedModifiedLayers() const;

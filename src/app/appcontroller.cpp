@@ -502,9 +502,13 @@ QStringList AppController::spatialExportSources() const
     return sources;
 }
 
-void AppController::exportSpatial(const osm::io::SpatialTarget &target)
+void AppController::exportSpatial(const osm::io::SpatialTarget &target, const QStringList &layerIds)
 {
-    startExport(target.kind == osm::io::SpatialTarget::Spatialite ? target.path : tr("PostgreSQL %1:%2/%3 (%4)").arg(target.host).arg(target.port).arg(target.database, target.schema), &target);
+    startExport(target.kind == osm::io::SpatialTarget::Spatialite
+                    ? target.path
+                    : tr("PostgreSQL %1:%2/%3 (%4)")
+                          .arg(target.host).arg(target.port).arg(target.database, target.schema),
+                &target, layerIds);
 }
 
 void AppController::exportTo(const QUrl &saveUrl)

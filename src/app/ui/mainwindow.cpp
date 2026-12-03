@@ -2017,14 +2017,17 @@ void MainWindow::exportFileLayers(const QStringList &layerIds, const QString &fo
         }
     }
 
-    const auto confirmLayers = [this](bool database, osm::io::SpatialTarget *target, bool derived) {
+    const auto confirmLayers = [this, &layerIds](bool database, osm::io::SpatialTarget *target,
+                                                 bool derived) {
         QStringList rows;
-        for (const auto &layer : m_ctrl->fileLayers())
-            if (layer.visible)
+        for (const auto &layer : m_ctrl->fileLayers()) {
+            const bool included = layerIds.isEmpty() ? layer.visible : layerIds.contains(layer.id);
+            if (included)
                 rows << tr("%1 · EPSG:4326 · %2")
                             .arg(QFileInfo(layer.path).fileName(),
                                  layer.editedData ? tr("已应用工作区修改") : tr("源数据"));
-        if (derived)
+        }
+        if (derived && layerIds.isEmpty())
             for (const auto &layer : m_ctrl->vectorLayers())
                 if (layer.derived && layer.data && layer.visible)
                     rows << layer.name + " · " + layer.crsAuthId;
@@ -2041,7 +2044,7 @@ void MainWindow::exportFileLayers(const QStringList &layerIds, const QString &fo
         return ok;
     };
 
-    if (!singleLayer && format == QLatin1String("postgis")) {
+    if (format == QLatin1String("postgis")) {
         BrowserSettings settings;
         PostgresConnectionDialog dialog(settings, nullptr, this);
         if (dialog.exec() != QDialog::Accepted)
@@ -2057,8 +2060,8 @@ void MainWindow::exportFileLayers(const QStringList &layerIds, const QString &fo
         target.kind = osm::io::SpatialTarget::Postgis;
         target.host = profile.host; target.port = profile.port; target.database = profile.database;
         target.user = profile.userName; target.password = dialog.password(); target.schema = schema;
-        if (confirmLayers(true, &target, true))
-            m_ctrl->exportSpatial(target);
+        if (confirmLayers(true, &target, !singleLayer))
+            m_ctrl->exportSpatial(target, layerIds);
         return;
     }
 
@@ -2149,7 +2152,7 @@ void MainWindow::exportFileLayers(const QStringList &layerIds, const QString &fo
         if (confirmLayers(true, &target, true))
             m_ctrl->exportSpatial(target);
     } else if ((suffix != QLatin1String("geojson") && suffix != QLatin1String("osmnav"))
-               || confirmLayers(false, nullptr, true)) {
+               || confirmLayers(false, nullptr, layerIds.isEmpty())) {
         m_ctrl->exportTo(QUrl::fromLocalFile(path));
     }
 }

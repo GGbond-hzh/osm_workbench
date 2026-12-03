@@ -162,8 +162,9 @@ LayersDock::LayersDock(AppController *ctrl, QWidget *parent)
 
         QMenu *exportMenu = menu.addMenu(tr("导出"));
         exportMenu->setToolTipsVisible(true);
-        const auto addFormat = [&](const QString &text, const QString &format, bool enabled) {
-            auto *action = exportMenu->addAction(text);
+        const auto addFormat = [&](QMenu *menu, const QString &text, const QString &format,
+                                   bool enabled) {
+            auto *action = menu->addAction(text);
             action->setData(format);
             action->setEnabled(enabled);
             connect(action, &QAction::triggered, this, [this, id, format] {
@@ -184,23 +185,28 @@ LayersDock::LayersDock(AppController *ctrl, QWidget *parent)
         };
 
         if (fileLayer) {
-            addFormat(tr("导出为 OSMX…"), QStringLiteral("osmx"), fileReady && !busy);
-            addFormat(tr("导出为 JSON…"), QStringLiteral("json"), fileReady && !busy);
-            addFormat(tr("标准化导航数据导出…"), QStringLiteral("osmnav"), fileReady && !busy);
+            addFormat(exportMenu, tr("导出为 OSMX…"), QStringLiteral("osmx"), fileReady && !busy);
+            addFormat(exportMenu, tr("导出为 JSON…"), QStringLiteral("json"), fileReady && !busy);
+            addFormat(exportMenu, tr("标准化导航数据导出…"), QStringLiteral("osmnav"), fileReady && !busy);
+            addFormat(exportMenu, tr("导出为 GeoJSON…"), QStringLiteral("geojson"), fileReady && !busy);
+            // 数据库类格式再收一层，和「文件 → 导出到数据库」保持同一结构
+            QMenu *databaseMenu = exportMenu->addMenu(tr("数据库"));
+            databaseMenu->setToolTipsVisible(true);
+            addFormat(databaseMenu, tr("空间 SQLite…"), QStringLiteral("sqlite"), fileReady && !busy);
+            addFormat(databaseMenu, tr("PostgreSQL / PostGIS…"), QStringLiteral("postgis"),
+                      fileReady && !busy);
             exportMenu->addSeparator();
             addFeature(QStringLiteral("job3.format.spec"), false);
             exportMenu->addSeparator();
-            addFormat(tr("导出为 GeoJSON…"), QStringLiteral("geojson"), fileReady && !busy);
-            addFormat(tr("导出为空间 SQLite…"), QStringLiteral("sqlite"), fileReady && !busy);
             addFeature(QStringLiteral("job3.export.custom"), true);
             if (!fileReady) {
                 auto *hint = exportMenu->addAction(tr("该文件图层尚未成功解析，解析后再导出"));
                 hint->setEnabled(false);
             }
         } else if (derived) {
-            addFormat(tr("CSV 点表…"), QStringLiteral("csv"), vectorHasData && !busy);
-            addFormat(tr("OSMX 中间格式…"), QStringLiteral("osmx"), vectorHasData && !busy);
-            addFormat(tr("JSON 调试导出…"), QStringLiteral("json"), vectorHasData && !busy);
+            addFormat(exportMenu, tr("CSV 点表…"), QStringLiteral("csv"), vectorHasData && !busy);
+            addFormat(exportMenu, tr("OSMX 中间格式…"), QStringLiteral("osmx"), vectorHasData && !busy);
+            addFormat(exportMenu, tr("JSON 调试导出…"), QStringLiteral("json"), vectorHasData && !busy);
             exportMenu->addSeparator();
             addFeature(QStringLiteral("job3.export.custom"), true);
             if (!vectorHasData) {
