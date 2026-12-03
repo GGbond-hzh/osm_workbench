@@ -126,7 +126,7 @@ constexpr int kMarkerBudgetPerType = 1000;
 constexpr int kMinimumWidth = 900;
 constexpr int kMinimumHeight = 520;
 
-// 状态栏左侧的状态圆点：空闲灰、忙碌橙、成功绿、失败红
+// 状态栏左侧的状态圆点：空闲灰、忙碌钴蓝、成功绿、失败红
 class StatusDot : public QWidget
 {
 public:
@@ -3541,9 +3541,9 @@ void MainWindow::readSettings()
 {
     QSettings settings;
 
-    // 主题：默认深色（与旧版观感一致）
+    // 主题：默认浅色（白底 + 钴蓝，与软件 logo 一致）
     const ThemeMode mode = themeModeFromString(settings.value(QStringLiteral("theme")).toString(),
-                                               ThemeMode::Dark);
+                                               ThemeMode::Light);
     ThemeManager::instance().setMode(mode);
 
     m_recentFiles = settings.value(QStringLiteral("recentFiles")).toStringList();
