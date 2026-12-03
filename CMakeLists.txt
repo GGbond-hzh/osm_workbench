@@ -80,10 +80,17 @@ endif()
 # 用原生 sqlite3 C API（Qt 的 QSQLITE 插件无法加载 SpatiaLite 扩展）。
 # 位置由环境变量 OSM_SQLITE_ROOT 指向含 include/sqlite3.h 与 sqlite3.lib 的
 # 目录；未设置时尝试系统路径。找不到则 SqliteDataProvider 不参与编译。
+# 环境变量优先；首次配置同时写入 cache。这样后续即使没设环境变量（例如直接
+# 跑 scripts\build.bat、或在 IDE 里重新 configure），provider 也不会悄悄消失。
 if(DEFINED ENV{OSM_SQLITE_ROOT})
     file(TO_CMAKE_PATH "$ENV{OSM_SQLITE_ROOT}" _osm_sqlite_root)
-    list(PREPEND CMAKE_PREFIX_PATH "${_osm_sqlite_root}")
-    message(STATUS "SQLite prefix from environment variable OSM_SQLITE_ROOT: ${_osm_sqlite_root}")
+    set(OSM_SQLITE_ROOT "${_osm_sqlite_root}" CACHE PATH "含 include/sqlite3.h 与 sqlite3.lib 的目录" FORCE)
+else()
+    set(OSM_SQLITE_ROOT "" CACHE PATH "含 include/sqlite3.h 与 sqlite3.lib 的目录")
+endif()
+if(OSM_SQLITE_ROOT)
+    list(PREPEND CMAKE_PREFIX_PATH "${OSM_SQLITE_ROOT}")
+    message(STATUS "SQLite prefix: ${OSM_SQLITE_ROOT}")
 endif()
 find_package(SQLite3 QUIET)
 set(OSM_WB_WITH_SQLITE FALSE)
@@ -96,12 +103,102 @@ endif()
 
 # SpatiaLite 扩展在运行期按名字加载（mod_spatialite.dll），不参与链接；
 # 仅把目录记录给测试 PATH 用。PostgreSQL 客户端库（libpq.dll）同理。
+# SpatiaLite 扩展在运行期按名字加载（mod_spatialite.dll），不参与链接；
+# 仅把目录记录给测试 PATH 与 DLL 部署规则用。同样写入 cache，避免重新
+# configure 后部署规则失效、输出目录悄悄缺 mod_spatialite 及其依赖。
 if(DEFINED ENV{OSM_SPATIALITE_ROOT})
     file(TO_CMAKE_PATH "$ENV{OSM_SPATIALITE_ROOT}" _osm_spatialite_root)
+    set(OSM_SPATIALITE_ROOT "${_osm_spatialite_root}" CACHE PATH "mod_spatialite.dll 所在目录" FORCE)
+else()
+    set(OSM_SPATIALITE_ROOT "" CACHE PATH "mod_spatialite.dll 所在目录")
+endif()
+if(OSM_SPATIALITE_ROOT)
+    set(_osm_spatialite_root "${OSM_SPATIALITE_ROOT}")
     message(STATUS "SpatiaLite runtime directory: ${_osm_spatialite_root}")
 endif()
 
 qt_standard_project_setup()
+
+# ---- 运行期 DLL 部署（构建期拷到可执行文件目录）-----------------------------
+# 目标：双击 exe 就能跑，不再依赖本机 PATH 里的 Qt / GEOS / SQLite / SpatiaLite。
+# 依赖查找规则与编译期一致：GEOS::geos_c 的导入位置、SQLite3 的 lib 目录、
+# OSM_SPATIALITE_ROOT 指向的目录。
+# 用法：各子目录建好 target 之后调用 osm_deploy_runtime_dlls(<target>)。
+if(WIN32)
+    # SpatiaLite 扩展自身依赖的 DLL（mod_spatialite 的完整依赖闭包，不含系统库）。
+    # geos_c / geos / sqlite3 不在此列——它们分别由项目的 GEOS 导入目标和
+    # SQLite3 导入库决定，避免同一目录里出现两套不同版本的同名 DLL。
+    # 换 mod_spatialite 的发行版（例如换成 conda 的 libspatialite）时，用
+    # objdump -p 重新算一遍闭包并覆盖这个变量即可（-DOSM_SPATIALITE_DLLS=...）。
+    set(OSM_SPATIALITE_DLLS
+        "mod_spatialite.dll;proj_9.dll;freexl.dll;iconv-2.dll;zlib.dll;libxml2.dll"
+        "libcurl.dll;tiff.dll;libexpat.dll;liblzma.dll;libssl-3-x64.dll"
+        "libcrypto-3-x64.dll;brotlidec.dll;brotlicommon.dll;zstd.dll;jpeg62.dll"
+        "lerc.dll;libwebp.dll;libsharpyuv.dll"
+        CACHE STRING "SpatiaLite 及其依赖的 DLL 文件名（在 OSM_SPATIALITE_ROOT 下查找）")
+
+    set(OSM_RUNTIME_DLLS "")
+
+    if(OSM_WB_WITH_GEOS AND TARGET GEOS::geos_c)
+        list(APPEND OSM_RUNTIME_DLLS "$<TARGET_FILE:GEOS::geos_c>")
+        # geos_c.dll 还依赖同目录的 geos.dll；导入目标不跟踪它，单独补上。
+        foreach(_cfg "" _RELEASE _DEBUG)
+            get_target_property(_geos_loc GEOS::geos_c IMPORTED_LOCATION${_cfg})
+            if(_geos_loc AND EXISTS "${_geos_loc}")
+                get_filename_component(_geos_dir "${_geos_loc}" DIRECTORY)
+                if(EXISTS "${_geos_dir}/geos.dll")
+                    list(APPEND OSM_RUNTIME_DLLS "${_geos_dir}/geos.dll")
+                endif()
+                break()
+            endif()
+        endforeach()
+    endif()
+
+    if(OSM_WB_WITH_SQLITE AND SQLite3_LIBRARY)
+        # XX/lib/sqlite3.lib → XX/bin/sqlite3.dll（conda 布局），或与 lib 同级。
+        get_filename_component(_sqlite_lib_dir "${SQLite3_LIBRARY}" DIRECTORY)
+        get_filename_component(_sqlite_prefix "${_sqlite_lib_dir}" DIRECTORY)
+        foreach(_candidate "${_sqlite_prefix}/bin/sqlite3.dll"
+                           "${_sqlite_lib_dir}/sqlite3.dll")
+            if(EXISTS "${_candidate}")
+                list(APPEND OSM_RUNTIME_DLLS "${_candidate}")
+                break()
+            endif()
+        endforeach()
+    endif()
+
+    if(DEFINED _osm_spatialite_root)
+        foreach(_dll IN LISTS OSM_SPATIALITE_DLLS)
+            if(EXISTS "${_osm_spatialite_root}/${_dll}")
+                list(APPEND OSM_RUNTIME_DLLS "${_osm_spatialite_root}/${_dll}")
+            else()
+                message(STATUS "SpatiaLite runtime: 未找到 ${_osm_spatialite_root}/${_dll}（跳过）")
+            endif()
+        endforeach()
+    endif()
+
+    # Qt 自己的 DLL 与插件交给 windeployqt（与 install 阶段用的工具一致）。
+    set(OSM_WINDEPLOYQT "")
+    if(TARGET Qt6::windeployqt)
+        set(OSM_WINDEPLOYQT "$<TARGET_FILE:Qt6::windeployqt>")
+    endif()
+
+    function(osm_deploy_runtime_dlls target)
+        foreach(_dll IN LISTS OSM_RUNTIME_DLLS)
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${_dll}" "$<TARGET_FILE_DIR:${target}>"
+                COMMENT "部署 ${target} 运行库: ${_dll}")
+        endforeach()
+        if(OSM_WINDEPLOYQT)
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND "${OSM_WINDEPLOYQT}" --no-translations --no-system-d3d-compiler
+                        --no-opengl-sw $<IF:$<CONFIG:Debug>,--debug,--release>
+                        "$<TARGET_FILE:${target}>"
+                COMMENT "windeployqt: ${target}")
+        endif()
+    endfunction()
+endif()
 
 add_subdirectory(src/core)
 add_subdirectory(src/app)

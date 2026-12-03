@@ -20,6 +20,7 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTreeWidget>
+#include <QPushButton>
 #include <QtTest>
 
 #include <memory>

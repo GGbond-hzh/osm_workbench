@@ -78,6 +78,7 @@ private slots:
     void reprojectRealPbfAcceptance();
     void reprojectLayerBuildsFullSceneAndExports();
     void mercatorLayerKeepsTargetValuesAndDisplaysInLonLat();
+    void utmLayerKeepsMetersAndDisplaysInLonLat();
 };
 
 static QString writeSquare(const QString &path, double lon, bool water = false)
@@ -987,8 +988,7 @@ void TstLayers::reprojectRealPbfAcceptance()
     qRegisterMetaType<app::ReprojectResult>("app::ReprojectResult");
     ReprojectWorker worker;
     worker.setSourceFile(path);
-    worker.setMode(ReprojectWorker::Mode::Datum);
-    worker.setDatums(int(core::GeoDatum::Wgs84), int(core::GeoDatum::Bd09));
+    worker.setTargetCrs(QStringLiteral("BD09"));
     QSignalSpy finishedSpy(&worker, &ReprojectWorker::finished);
     QSignalSpy failSpy(&worker, &ReprojectWorker::failed);
     worker.run();
@@ -1014,7 +1014,8 @@ void TstLayers::reprojectRealPbfAcceptance()
     const QString csv = temp.filePath(QStringLiteral("reprojected.csv"));
     LayerExportWorker exporter;
     exporter.setData(result.data);
-    exporter.setCrsText(result.crsText);
+    exporter.setCrsText(result.crsAuthId);
+    exporter.setProjected(result.projected);
     exporter.setOutputFile(csv);
     QSignalSpy exportFinished(&exporter, &LayerExportWorker::finished);
     QSignalSpy exportFailed(&exporter, &LayerExportWorker::failed);
@@ -1059,8 +1060,7 @@ void TstLayers::reprojectLayerBuildsFullSceneAndExports()
     qRegisterMetaType<app::ReprojectResult>("app::ReprojectResult");
     ReprojectWorker worker;
     worker.setSnapshot(std::make_shared<const osm::OsmData>(std::move(data)));
-    worker.setMode(ReprojectWorker::Mode::Datum);
-    worker.setDatums(int(core::GeoDatum::Wgs84), int(core::GeoDatum::Gcj02));
+    worker.setTargetCrs(QStringLiteral("GCJ02"));
     QSignalSpy finishedSpy(&worker, &ReprojectWorker::finished);
     QSignalSpy failSpy(&worker, &ReprojectWorker::failed);
     worker.run();
@@ -1074,7 +1074,8 @@ void TstLayers::reprojectLayerBuildsFullSceneAndExports()
     QVERIFY(result.data);
     QCOMPARE(result.nodeCount, kNodes);
     QCOMPARE(result.wayCount, kWays);
-    QCOMPARE(result.crsText, QStringLiteral("GCJ02"));
+    QCOMPARE(result.crsAuthId, QStringLiteral("GCJ02"));
+    QVERIFY(!result.projected);
     // 完整场景：15 万点 / 3 万条，没有任何抽样
     QCOMPARE(qint64(result.scene->points.size()), kNodes);
     QCOMPARE(qint64(result.scene->features.size()), kWays);
@@ -1094,7 +1095,8 @@ void TstLayers::reprojectLayerBuildsFullSceneAndExports()
     const QString csv = temp.filePath(QStringLiteral("layer.csv"));
     LayerExportWorker exporter;
     exporter.setData(result.data);
-    exporter.setCrsText(result.crsText);
+    exporter.setCrsText(result.crsAuthId);
+    exporter.setProjected(result.projected);
     exporter.setOutputFile(csv);
     QSignalSpy exportSpy(&exporter, &LayerExportWorker::finished);
     QSignalSpy exportFailSpy(&exporter, &LayerExportWorker::failed);
@@ -1140,7 +1142,7 @@ void TstLayers::mercatorLayerKeepsTargetValuesAndDisplaysInLonLat()
     qRegisterMetaType<app::ReprojectResult>("app::ReprojectResult");
     ReprojectWorker worker;
     worker.setSnapshot(std::make_shared<const osm::OsmData>(std::move(data)));
-    worker.setMode(ReprojectWorker::Mode::Mercator);
+    worker.setTargetCrs(QStringLiteral("EPSG:3857"));
     QSignalSpy finishedSpy(&worker, &ReprojectWorker::finished);
     QSignalSpy failSpy(&worker, &ReprojectWorker::failed);
     worker.run();
@@ -1150,7 +1152,8 @@ void TstLayers::mercatorLayerKeepsTargetValuesAndDisplaysInLonLat()
                                                : failSpy.first().at(0).toString()));
     QCOMPARE(finishedSpy.count(), 1);
     const auto result = finishedSpy.first().at(0).value<app::ReprojectResult>();
-    QCOMPARE(result.crsText, QStringLiteral("EPSG:3857"));
+    QCOMPARE(result.crsAuthId, QStringLiteral("EPSG:3857"));
+    QVERIFY(result.projected);
     QVERIFY(result.scene);
     QVERIFY(result.data);
     QCOMPARE(result.scene->points.size(), result.data->nodes.size());
@@ -1173,6 +1176,47 @@ void TstLayers::mercatorLayerKeepsTargetValuesAndDisplaysInLonLat()
     QVERIFY(qAbs(result.scene->bounds.minLat - 30.0) < 1e-6);
 }
 
+
+
+// 新增投影坐标系（WGS84 / UTM 50N）走同一条链路：数据里是 E/N，场景回到
+// 经纬度。参考值来自 pyproj 3.7.2，容差 1 mm。
+void TstLayers::utmLayerKeepsMetersAndDisplaysInLonLat()
+{
+    osm::OsmData data;
+    for (qint64 i = 0; i < 4; ++i) {
+        osm::Node node;
+        node.id = i + 1;
+        node.lon = 114.0 + double(i) * 0.5;
+        node.lat = 30.0 + double(i) * 0.5;
+        data.nodes.insert(node.id, node);
+    }
+
+    qRegisterMetaType<app::ReprojectResult>("app::ReprojectResult");
+    ReprojectWorker worker;
+    worker.setSnapshot(std::make_shared<const osm::OsmData>(std::move(data)));
+    worker.setTargetCrs(QStringLiteral("EPSG:32650"));
+    QSignalSpy finishedSpy(&worker, &ReprojectWorker::finished);
+    QSignalSpy failSpy(&worker, &ReprojectWorker::failed);
+    worker.run();
+
+    QVERIFY2(failSpy.isEmpty(), qPrintable(failSpy.isEmpty()
+                                               ? QString()
+                                               : failSpy.first().at(0).toString()));
+    QCOMPARE(finishedSpy.count(), 1);
+    const auto result = finishedSpy.first().at(0).value<app::ReprojectResult>();
+    QCOMPARE(result.crsAuthId, QStringLiteral("EPSG:32650"));
+    QVERIFY(result.projected);
+    QVERIFY(result.scene && result.data);
+
+    const auto node = result.data->nodes.constFind(1);
+    QVERIFY(node != result.data->nodes.cend());
+    QVERIFY(qAbs(node->lon - 210590.346764) < 1e-3);
+    QVERIFY(qAbs(node->lat - 3322575.904385) < 1e-3);
+
+    QVERIFY(result.scene->bounds.valid);
+    QVERIFY(qAbs(result.scene->bounds.minLon - 114.0) < 1e-6);
+    QVERIFY(qAbs(result.scene->bounds.minLat - 30.0) < 1e-6);
+}
 
 QTEST_MAIN(TstLayers)
 #include "tst_layers.moc"

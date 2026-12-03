@@ -131,7 +131,7 @@ layer         ──→ io + data + algo
 | `Geometry` | ✅ 含测试（需 GEOS） | null/empty 两态；`operator==` 拓扑相等（null==null 为 true）；`asGeoJson` 无精度参数（C API 未暴露） |
 | `Feature` | ✅ 含测试 | 不持有 Fields；`setAttribute` 越界自动扩充（与 QGIS 一致）；`takeGeometry()` move 语义 |
 | `CoordinateReferenceSystem` | ✅ 含测试 | **偏离规格**：暂不用 PROJ 封装，纯 authId 存储/解析（见下） |
-| `CoordinateTransform` | ✅ 含测试（v1） | **偏离规格**：不依赖 PROJ；覆盖 WGS84/GCJ02/BD09 与 EPSG:3857，无 WKT/任意 CRS |
+| `CoordinateTransform` / `CrsCatalog` | ✅ 含测试（v1） | **偏离规格**：不依赖 PROJ；覆盖 WGS84/CGCS2000/GCJ02/BD09，以及 EPSG:3857、3395、UTM、CGCS2000 3° GK；无 WKT/任意 EPSG |
 | `SpatialIndex` | 🔲 待实现 | 按设计顺序推进 |
 
 **CoordinateReferenceSystem 与规格的偏离**：规格写"内部用 PROJ 封装"。v1 只做
@@ -139,7 +139,7 @@ authId 级表示（解析/规范化/比较/epsgCode），不触 PROJ——QGIS �
 QgsCoordinateReferenceSystem 在 authId 级操作同样不建 PROJ 对象。
 
 **CoordinateTransform 与规格的偏离**：规格写"PROJ 上下文 + 任意 CRS 转换"。
-v1 只实现作业需要的两组能力——WGS84/GCJ02/BD09 基准面互转与 EPSG:3857 正反算，
+v1 实现作业需要的两组能力——WGS84/CGCS2000/GCJ02/BD09 基准面互转，以及 Web/World Mercator、WGS84 UTM、CGCS2000 3° 高斯-克吕格的正反算，
 公式内置、零外部依赖，便于跨平台构建与单元测试。WKT 导入导出、`isGeographic`、
 任意 EPSG 之间的转换仍未实现，`Geometry::transformed()` 也继续留待后续；
 精度证据见 [坐标转换验证报告](../reports/coord-transform-validation.md)。

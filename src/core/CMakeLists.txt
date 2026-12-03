@@ -25,6 +25,8 @@ add_library(osm_core STATIC
     io/format/navreader.cpp
     io/format/navwriter.cpp
     io/format/navdatabase.cpp
+    io/format/spatialexport.cpp
+    io/format/spatialstore.cpp
     algo/stats/osmstats.cpp
     algo/qa/topologycheck.cpp
     algo/qa/attributecheck.cpp
@@ -37,6 +39,7 @@ add_library(osm_core STATIC
     data/feature/Feature.cpp
     data/geometry/CoordinateReferenceSystem.cpp
     data/geometry/CoordinateTransform.cpp
+    data/geometry/CrsCatalog.cpp
     io/provider/DataProvider.cpp
     io/provider/DataSourceURI.cpp
     io/provider/FeatureIterator.cpp
@@ -47,6 +50,13 @@ add_library(osm_core STATIC
 )
 target_include_directories(osm_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(osm_core PUBLIC Qt6::Core Qt6::Sql)
+find_package(PostgreSQL QUIET)
+if(PostgreSQL_FOUND)
+    # PostgreSQL on Windows also ships zlib.h. Keep it out of the Qt PBF reader.
+    target_link_libraries(osm_core PRIVATE ${PostgreSQL_LIBRARIES})
+    set_property(SOURCE io/format/spatialstore.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${PostgreSQL_INCLUDE_DIRS}")
+    target_compile_definitions(osm_core PRIVATE OSM_WB_HAVE_PQ_EXPORT)
+endif()
 # [改动] 新增：PBF 解析需要 zlib 解压，使用 Qt 自带 zlib（Qt6::ZlibPrivate，无需引入第三方库）
 # 注：ZlibPrivate 组件已在顶层 CMakeLists.txt 的 find_package 中声明
 target_link_libraries(osm_core PUBLIC Qt6::ZlibPrivate)

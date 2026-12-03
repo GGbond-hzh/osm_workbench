@@ -111,6 +111,9 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
           tr("写 HKEY_CURRENT_USER\\Software\\Classes：扩展名 → ProgID → 本程序 open 命令，"
              "并调用 SHChangeNotify 通知外壳刷新；不需要管理员权限"),
           tr("资源管理器里双击 .osmwp 直接启动本程序"), {}));
+    add(D(F(QStringLiteral("file.open.navigation"), tr("打开导航文件 (.osmnav)…"), kFile, Impl, NoJob,
+             QStringLiteral("open"), {}, 21),
+          tr("读取 .osmnav 的道路、POI 和导航属性，在地图中显示只读图层")));
     add(D(F(QStringLiteral("file.open"), tr("打开 OSM 文件…"), kFile, Impl, NoJob,
              QStringLiteral("open"), QStringLiteral("file"), 20, QKeySequence::Open, tr("打开…")),
           tr("选择 .osm / .pbf / .osmx 文件作为当前工作文件，可拖放到窗口直接打开")));
@@ -133,7 +136,7 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     add(D(F(QStringLiteral("file.export.json"), tr("导出为 JSON…"), kFile, Impl, NoJob,
              {}, {}, 70, QKeySequence(Qt::CTRL | Qt::Key_E)),
           tr("把当前数据导出为 JSON，采用流式写出以控制大文件的内存峰值")));
-    add(D(F(QStringLiteral("file.export.normalized"), tr("标准化导航数据导出…"), kFile, Impl, J3,
+    add(D(F(QStringLiteral("file.export.normalized"), tr("导出为 .osmnav（自定义导航格式）…"), kFile, Impl, J3,
              QStringLiteral("export"), {}, 80),
           tr("按 .osmnav v1 导出路网 / POI / ID 偏移索引和名称倒排索引"),
           tr("后台合并左侧勾选的完整文件图层，先按 OSM way/node 规范化路网和 POI，"
@@ -326,7 +329,8 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
           tr("完整性 40%（引用与道路名称），准确性 25%（坐标与路径结构规则），"
              "一致性 20%（标签、确认断链与重复节点），时效性 15%（OSM 要素更新时间，"
              "默认 365 天半衰期）。无适用数据标为 N/A，总分按可用权重归一化并标示覆盖率。"
-             "可查看检查数、未通过数与子指标得分；准确性不等同于实测真值准确率。"),
+             "可查看检查数、未通过数与子指标得分；外部清单启用参照评分后，准确性采用道路参照符合率，"
+             "并保留原规则诊断。准确性不等同于实测真值准确率。"),
           tr("质量评分卡（总分 + 四维分值 + 扣分项明细）"),
           { QStringLiteral("src/core/qa"), QStringLiteral("osm::qa") }));
     add(D(F(QStringLiteral("job2.quality.dashboard"), tr("数据质量可视化仪表盘"), g2, Impl, J2,
@@ -343,16 +347,16 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     // ------------------------------------------------------------------
     add(D(F(QStringLiteral("job3.coord.convert"), tr("坐标转换工具（WGS84 / GCJ02 / BD09）"),
              g3a, Impl, J3, {}, {}, 10),
-          tr("在 WGS84、火星坐标 GCJ02、百度坐标 BD09 之间互转"),
+          tr("在 WGS84、CGCS2000、火星坐标 GCJ02、百度坐标 BD09 之间互转"),
           tr("WGS84→GCJ02 采用公开的偏移量解析式：先由纬度算出多项式系数，再叠加"
              "长周期正弦项得到 dLat / dLon，并对中国境外坐标直接返回原值。"
              "GCJ02→WGS84 没有闭式逆解，用不动点迭代（通常 2–3 次收敛）；"
              "GCJ02↔BD09 为固定极坐标变换。精度验证见 docs/reports/"
              "coord-transform-validation.md。"),
-          tr("右侧「坐标转换」面板的「重投影图层…」：对话框里选输入图层与目标"
-             "坐标系，确认后生成一张完整的只读内存图层（不抽样），需要时在图层"
-             "列表选中它点「导出」写盘；源坐标系按文件自动识别"
-             "（OSM 规范恒为 WGS84，米制值会被判为不可转换）；"
+          tr("工具箱「坐标与投影 → 坐标转换」或右侧面板的「坐标转换（基准面）…」："
+             "只列出地理坐标系（WGS84/CGCS2000/GCJ02/BD09），选输入图层与目标后"
+             "生成一张完整的只读内存图层（不抽样），需要时在图层列表点「导出」"
+             "写盘；目标列表按 WGS 84 / CGCS2000 分组折叠。"
              "CLI --coord（点表，或 --input 对整个文件批量转换）+ 与 "
              "coordTransform_py / pyproj 对比的精度验证报告"),
           { QStringLiteral("src/core/data/geometry"), QStringLiteral("core") }));
@@ -364,9 +368,10 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              "85.05112878° 做截断（该纬度以外投影发散）；CLI 在备注列写完整提示，"
              "重投影图层的数据里是截断后的米制值。结果与 pyproj EPSG:3857 "
              "抽样比对验证。"),
-          tr("投影坐标结果 + 面板「重投影图层…」生成 EPSG:3857 的完整内存图层"
-             "（画布按经纬度绘制，与源图层位置重合，米制值在数据与导出文件里），"
-             "再按需导出 CSV / OSMX / JSON + "
+          tr("工具箱「坐标与投影 → 投影转换」或面板的「投影转换…」：只列出投影"
+             "坐标系（EPSG:3857、EPSG:3395、WGS84 UTM 1–60 带、CGCS2000 3° 高斯-"
+             "克吕格 CM 75E–135E），生成完整内存图层（画布按经纬度绘制，米制值在"
+             "数据与导出文件里），再按需导出 CSV / OSMX / JSON + "
              "CLI --project（含 --input 图层批量，to4326 仅限点表）+ 与 pyproj / "
              "EPSG 定义的一致性验证数据"),
           { QStringLiteral("src/core/data/geometry"), QStringLiteral("core") }));
@@ -384,7 +389,7 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              "读。"),
           tr("格式规范文档 + 读写实现 + 往返一致性测试"),
           { QStringLiteral("src/core/io/format"), QStringLiteral("docs/design/navigation-data-format.md") }));
-    add(D(F(QStringLiteral("job3.export.geojson"), tr("导出为 GeoJSON…"), g3b, Plan, J3,
+    add(D(F(QStringLiteral("job3.export.geojson"), tr("导出为 GeoJSON…"), g3b, Impl, J3,
              {}, {}, 20),
           tr("按 RFC 7946 导出为通用 GeoJSON"),
           tr("输出 FeatureCollection：节点→Point，路径→LineString（闭合且带面状"
@@ -411,6 +416,13 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
           tr("PostgreSQL schema：nav_roads / nav_road_points / nav_road_adjacency / nav_pois 等"),
           { QStringLiteral("src/core/io/format/navdatabase.*"), QStringLiteral("Qt6::Sql QPSQL") }));
     add(D(F(QStringLiteral("job3.export.custom"), tr("自定义格式导出…"), g3b, Plan, J3,
+    add(D(F(QStringLiteral("job3.export.sqlite"), tr("导出为 SQLite…"), g3b, Impl, J3,
+             {}, {}, 30),
+          tr("导出为带索引的 SQLite 数据库"),
+          tr("生成 EPSG:4326 的点、线和多面图层，保留完整标签、路径节点顺序、关系成员及角色。"),
+          tr("带空间索引的 SpatiaLite 数据库"),
+          { QStringLiteral("src/core/io/format/spatialstore.cpp") }));
+    add(D(F(QStringLiteral("job3.export.custom"), tr("可配置文本导出…"), g3b, Plan, J3,
              {}, {}, 40),
           tr("按用户配置的字段与分隔符导出为文本表格"),
           tr("复用标准化格式的字段定义，在导出配置界面中勾选输出字段、选择分隔符"

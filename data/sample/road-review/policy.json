@@ -1,0 +1,19 @@
+{
+  "format": "osm-road-review-policy",
+  "version": 1,
+  "coverage": [114.25, 30.5, 114.35, 30.6],
+  "candidateRadiusMeters": 100,
+  "sampleStepMeters": 20,
+  "samplePerStratum": 5,
+  "seed": 20261122,
+  "positionAcceptanceMeters": null,
+  "positionRule": "",
+  "eligibilityDescription": "可编辑的公路/城市机动车道路宽泛筛选，不是分类等价映射；施工、步道、农用路、内部服务道路及未知类别默认排除并计数。",
+  "osmHighways": ["motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "living_street", "motorway_link", "trunk_link", "primary_link", "secondary_link", "tertiary_link"],
+  "referenceCodes": ["420101", "420201", "420301", "420400", "420500", "420600", "420800", "420900", "430200", "430501", "430502", "430503", "430400"],
+  "classificationSources": [
+    "https://casm.ac.cn/upload/zgch/202311/20231107/pdf_202311071406019_57723.pdf (表A.2，第175页：基础地理信息要素代码)",
+    "https://wiki.openstreetmap.org/wiki/Key:highway"
+  ],
+  "policyStatus": "exploratory eligibility; candidate radius is not an accepted positional error threshold"
+}

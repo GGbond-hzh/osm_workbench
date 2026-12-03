@@ -2,14 +2,14 @@
 // reprojectworker.cpp —— 整层重投影的实现
 //
 // 流程：取数据（工作区快照 → 最近一次解析缓存 → 重新解析）→ 逐节点换算到
-// 目标坐标（3857 时为米制值）→ 复制路径/关系（QVector/QHash 写时复制，几乎
-// 不额外占内存）→ 建完整显示场景（3857 用反算映射回经纬度）→ 一次性交回
+// 目标坐标（投影坐标系为米制值）→ 复制路径/关系（QVector/QHash 写时复制，
+// 几乎不额外占内存）→ 建完整显示场景（投影坐标反算回经纬度）→ 一次性交回
 // ReprojectResult。全程不写盘；导出由用户在图层列表里另行触发。
 // ============================================================================
 
 #include "reprojectworker.h"
 
-#include "data/geometry/CoordinateTransform.h"
+#include "data/geometry/CrsCatalog.h"
 #include "io/datacache.h"
 #include "io/format/osmbinaryreader.h"
 #include "io/parser/osmparser.h"
@@ -27,8 +27,8 @@
 #include <psapi.h>
 #endif
 
-using core::CoordinateTransform;
-using core::GeoDatum;
+using core::CrsPoint;
+using core::CrsSpec;
 using core::LonLat;
 
 namespace {
@@ -61,15 +61,9 @@ void ReprojectWorker::setSnapshot(const std::shared_ptr<const osm::OsmData> &dat
     m_snapshot = data;
 }
 
-void ReprojectWorker::setMode(Mode mode)
+void ReprojectWorker::setTargetCrs(const QString &authId)
 {
-    m_mode = mode;
-}
-
-void ReprojectWorker::setDatums(int from, int to)
-{
-    m_fromDatum = from;
-    m_toDatum = to;
+    m_targetCrs = authId;
 }
 
 void ReprojectWorker::cancel()
@@ -84,6 +78,11 @@ void ReprojectWorker::run()
     const auto fail = [this](const QString &message) {
         emit failed(m_cancel.load() ? tr("重投影已取消") : message);
     };
+    const CrsSpec *crs = core::findCrs(m_targetCrs);
+    if (!crs) {
+        fail(tr("不支持的目标坐标系：%1").arg(m_targetCrs));
+        return;
+    }
 
     // ---- 取数据：工作区快照 > 最近一次解析缓存 > 重新解析 ------------------
     std::shared_ptr<const osm::OsmData> source;
@@ -157,21 +156,16 @@ void ReprojectWorker::run()
     for (auto it = source->nodes.cbegin(); it != source->nodes.cend(); ++it) {
         if (m_cancel.load()) { fail({}); return; }
         osm::Node node = it.value();
-        if (m_mode == Mode::Mercator) {
-            bool wasClamped = false;
-            const core::WebMercatorPoint target =
-                CoordinateTransform::toWebMercator(LonLat{ node.lon, node.lat }, &wasClamped);
-            if (wasClamped)
-                ++clamped;
-            node.lon = target.x;
-            node.lat = target.y;
-        } else {
-            const LonLat target = CoordinateTransform::convert(
-                LonLat{ node.lon, node.lat }, static_cast<GeoDatum>(m_fromDatum),
-                static_cast<GeoDatum>(m_toDatum));
-            node.lon = target.lon;
-            node.lat = target.lat;
+        CrsPoint target;
+        bool wasClamped = false;
+        if (!core::toCrs(*crs, LonLat{ node.lon, node.lat }, &target, &wasClamped)) {
+            fail(tr("目标坐标系 %1 无法换算节点 %2").arg(crs->authId).arg(node.id));
+            return;
         }
+        if (wasClamped)
+            ++clamped;
+        node.lon = target.x;
+        node.lat = target.y;
         converted->addNode(std::move(node));
 
         const int percent = 20 + int(45.0 * double(++done) / double(total));
@@ -183,15 +177,18 @@ void ReprojectWorker::run()
     converted->finalizeBounds();
 
     // ---- 显示场景：完整数据，不抽样 ---------------------------------------
-    // 画布只有经纬度概念：EPSG:3857 的米制值必须逐个反算回去；基准面结果
-    // 本来就是经纬度，直通。
-    const app::MapPointMapper mapPoint =
-        m_mode == Mode::Mercator
-            ? app::MapPointMapper([](double x, double y) {
-                  const LonLat lonLat = CoordinateTransform::fromWebMercator({ x, y });
-                  return QPointF(lonLat.lon, lonLat.lat);
-              })
-            : app::MapPointMapper();
+    // 画布只有经纬度概念：投影坐标系的米制值必须逐个反算回去；地理坐标系
+    // 的结果本来就是经纬度，直通。
+    app::MapPointMapper mapPoint;
+    if (crs->isProjected()) {
+        const CrsSpec spec = *crs;
+        mapPoint = [spec](double x, double y) {
+            LonLat lonLat;
+            if (!core::fromCrs(spec, CrsPoint{ x, y }, &lonLat))
+                return QPointF(std::nan(""), std::nan(""));
+            return QPointF(lonLat.lon, lonLat.lat);
+        };
+    }
     emit progressChanged(65);
     auto scene = app::buildMapScene(*converted, &m_cancel, [this](double p) {
         emit progressChanged(65 + int(33.0 * std::clamp(p, 0.0, 1.0)));
@@ -203,10 +200,9 @@ void ReprojectWorker::run()
 
     app::ReprojectResult result;
     result.sourcePath = m_sourcePath;
-    result.mode = int(m_mode);
-    result.crsText = m_mode == Mode::Mercator
-                         ? QStringLiteral("EPSG:3857")
-                         : CoordinateTransform::datumName(static_cast<GeoDatum>(m_toDatum));
+    result.crsAuthId = crs->authId;
+    result.crsName = crs->name;
+    result.projected = crs->isProjected();
     result.nodeCount = qint64(converted->nodes.size());
     result.wayCount = qint64(converted->ways.size());
     result.relationCount = qint64(converted->relations.size());

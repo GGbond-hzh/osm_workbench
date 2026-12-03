@@ -49,6 +49,7 @@ signals:
 
 private:
     void configureScoring();
+    void importRoadReference();
     void updateComparisonTable(const IssueSnapshot &before, bool hasBefore,
                                const IssueSnapshot &current, bool hasCurrent);
     void updateHeader(const IssueSnapshot &current,
@@ -68,6 +69,8 @@ private:
     QTableWidget *m_table = nullptr;
     QTableWidget *m_scoreTable = nullptr;
     QPushButton *m_run = nullptr;
+    QPushButton *m_importReference = nullptr;
+    QLabel *m_referenceStatus = nullptr;
     QPushButton *m_repair = nullptr;
     QPushButton *m_focus = nullptr;
     QPushButton *m_export = nullptr;

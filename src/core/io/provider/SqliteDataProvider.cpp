@@ -857,9 +857,11 @@ private:
                                   .arg(quoteIdentifier(mProvider->mGeometryColumn), mbr));
         }
 
+        if (mRequest.after()) conditions.append(quoteIdentifier(mProvider->mKeyColumn) + " > " + QString::number(*mRequest.after()));
         if (!conditions.isEmpty())
             sql += QStringLiteral(" WHERE ") + conditions.join(QStringLiteral(" AND "));
 
+        if (mRequest.paged()) sql += QStringLiteral(" ORDER BY ") + quoteIdentifier(mProvider->mKeyColumn);
         if (mRequest.limit() > 0)
             sql += QStringLiteral(" LIMIT %1").arg(mRequest.limit());
 

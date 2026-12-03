@@ -1,8 +1,13 @@
 #include "appcontroller.h"
+#include "io/format/navwriter.h"
+#include "io/parser/osmparser.h"
+#include "ui/docks/featureinfodock.h"
 #include "io/format/projectfile.h"
 #include "ui/mainwindow.h"
 #include "ui/docks/coordinatedock.h"
 #include "ui/docks/layersdock.h"
+#include "ui/dialogs/reprojectdialog.h"
+#include "data/geometry/CrsCatalog.h"
 #include "data/geometry/CoordinateTransform.h"
 #include "ui/thememanager.h"
 #include "ui/docks/qualitydashboarddock.h"
@@ -47,12 +52,45 @@
 #include <QtTest>
 #include <QUrl>
 #include <cmath>
+#include <functional>
 
 
+
+
+static QTreeWidgetItem *findCrsTreeItem(QTreeWidgetItem *parent, const QString &authId)
+{
+    if (parent->data(0, Qt::UserRole).toString().compare(authId, Qt::CaseInsensitive) == 0)
+        return parent;
+    for (int i = 0; i < parent->childCount(); ++i) {
+        auto *child = parent->child(i);
+        if (child->data(0, Qt::UserRole).toString().compare(authId, Qt::CaseInsensitive) == 0)
+            return child;
+        if (auto *nested = findCrsTreeItem(child, authId))
+            return nested;
+    }
+    return nullptr;
+}
+
+static QStringList crsTreeIds(QTreeWidget *tree)
+{
+    QStringList ids;
+    std::function<void(QTreeWidgetItem *)> walk = [&](QTreeWidgetItem *item) {
+        const QString id = item->data(0, Qt::UserRole).toString();
+        if (!id.isEmpty())
+            ids.append(id);
+        for (int i = 0; i < item->childCount(); ++i)
+            walk(item->child(i));
+    };
+    for (int i = 0; i < tree->topLevelItemCount(); ++i)
+        walk(tree->topLevelItem(i));
+    return ids;
+}
 
 class TestProjectWorkflow : public QObject {
     Q_OBJECT
 private slots:
+    void reopenedSpatialSelection();
+    void openNavigationFromFileMenu();
     void navigationFormatFeatureImplemented()
     {
         const auto *navExport = app::FeatureCatalog::find(QStringLiteral("file.export.normalized"));
@@ -136,6 +174,7 @@ private slots:
         pan->trigger(); QVERIFY(pan->isChecked());
         search->setText(QStringLiteral("GeoJSON"));
         QCOMPARE(visibleTools(), QStringList{QStringLiteral("job3.export.geojson")});
+        search->setText(QStringLiteral("可配置文本导出"));
         bool plannedDialogOpened = false;
         QTimer::singleShot(0, &window, [&] {
             if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
@@ -147,9 +186,9 @@ private slots:
         auto *favorite = toolbox->findChild<QToolButton *>("ToggleToolFavorite"); QVERIFY(favorite);
         favorite->click();
         auto *favorites = toolbox->findChild<QToolButton *>("FavoriteTools"); QVERIFY(favorites);
-        QCOMPARE(favorites->menu()->actions().first()->data().toString(), QStringLiteral("job3.export.geojson"));
+        QCOMPARE(favorites->menu()->actions().first()->data().toString(), QStringLiteral("job3.export.custom"));
         auto *recent = toolbox->findChild<QToolButton *>("RecentTools"); QVERIFY(recent);
-        QTRY_COMPARE(recent->menu()->actions().first()->data().toString(), QStringLiteral("job3.export.geojson"));
+        QTRY_COMPARE(recent->menu()->actions().first()->data().toString(), QStringLiteral("job3.export.custom"));
         search->clear();
         // Save and restore the user's choice to dock a component independently.
         score->setFloating(false); window.addDockWidget(Qt::BottomDockWidgetArea, score); score->show();
@@ -157,7 +196,7 @@ private slots:
         AppController restoredController;
         app::MainWindow restored(&restoredController); restored.show();
         auto *restoredFavorites = restored.findChild<QToolButton *>("FavoriteTools"); QVERIFY(restoredFavorites);
-        QCOMPARE(restoredFavorites->menu()->actions().first()->data().toString(), QStringLiteral("job3.export.geojson"));
+        QCOMPARE(restoredFavorites->menu()->actions().first()->data().toString(), QStringLiteral("job3.export.custom"));
         auto *restoredScore = restored.findChild<QDockWidget *>("QualityDashboardDock");
         QVERIFY(!restoredScore->isFloating());
         QCOMPARE(restored.dockWidgetArea(restoredScore), Qt::BottomDockWidgetArea);
@@ -349,6 +388,9 @@ private slots:
             run->click(); QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 15000);
             QVERIFY(controller.qualityReport().ok());
             auto *settings = dashboard->findChild<QPushButton *>("ConfigureQualityScoring"); QVERIFY(settings);
+            auto *importReference = dashboard->findChild<QPushButton *>("ImportRoadReference");
+            QVERIFY(importReference);
+            QVERIFY(importReference->isEnabled());
             QTimer timeout; timeout.setSingleShot(true);
             connect(&timeout, &QTimer::timeout, &window, [] {
                 if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();
@@ -447,6 +489,52 @@ private slots:
         }
         QVERIFY(original.open(QIODevice::ReadOnly)); QCOMPARE(original.readAll(), originalBytes);
     }
+    void reprojectDialogFiltersTargetsByTool()
+    {
+        app::ReprojectDialog datum(app::ReprojectDialog::Tool::DatumConversion);
+        auto *datumTree = datum.findChild<QTreeWidget *>(QStringLiteral("ReprojectTargetTree"));
+        QVERIFY(datumTree);
+        const QStringList datumIds = crsTreeIds(datumTree);
+        QVERIFY(datumIds.size() >= 4);
+        for (const auto &id : datumIds) {
+            const core::CrsSpec *crs = core::findCrs(id);
+            QVERIFY(crs);
+            QVERIFY(!crs->isProjected());   // 基准面工具不能出现投影坐标系
+        }
+        QVERIFY(datumIds.contains(QStringLiteral("GCJ02")));
+
+        // 默认目标：WGS84 图层落到 GCJ02（而不是近似恒等的 CGCS2000）
+        app::ReprojectDialog::LayerEntry entry;
+        entry.id = QStringLiteral("demo");
+        entry.label = QStringLiteral("demo.osm");
+        entry.sourceDatum = int(core::GeoDatum::Wgs84);
+        entry.sourceText = QStringLiteral("按 OSM 规范");
+        datum.setLayers({ entry });
+        QCOMPARE(datumTree->currentItem()->data(0, Qt::UserRole).toString(),
+                 QStringLiteral("GCJ02"));
+
+        app::ReprojectDialog projection(app::ReprojectDialog::Tool::Projection);
+        auto *projectionTree = projection.findChild<QTreeWidget *>(QStringLiteral("ReprojectTargetTree"));
+        QVERIFY(projectionTree);
+        // 分组结构：WGS 84（Web/World Mercator、UTM 南北半球）与 CGCS2000（3° GK）
+        QCOMPARE(projectionTree->topLevelItemCount(), 2);
+        QCOMPARE(projectionTree->topLevelItem(0)->text(0), QStringLiteral("WGS 84"));
+        QCOMPARE(projectionTree->topLevelItem(1)->text(0), QStringLiteral("CGCS2000"));
+        const QStringList projectionIds = crsTreeIds(projectionTree);
+        QVERIFY(projectionIds.size() > 100);
+        for (const auto &id : projectionIds) {
+            const core::CrsSpec *crs = core::findCrs(id);
+            QVERIFY(crs);
+            QVERIFY(crs->isProjected());   // 投影工具不能出现经纬度坐标系
+        }
+        QVERIFY(projectionIds.contains(QStringLiteral("EPSG:3857")));
+        QVERIFY(projectionIds.contains(QStringLiteral("EPSG:32650")));
+        QVERIFY(projectionIds.contains(QStringLiteral("EPSG:4547")));
+        // 默认选中第一个叶子（Web 墨卡托）
+        QCOMPARE(projectionTree->currentItem()->data(0, Qt::UserRole).toString(),
+                 QStringLiteral("EPSG:3857"));
+    }
+
     // 坐标面板的「重投影图层」：与 QGIS 的 Reproject Layer 同语义——先得到
     // 一张完整的内存图层（不抽样），写盘是之后单独的「导出图层…」动作。
     void reprojectLayerFromDialogAndExport()
@@ -472,7 +560,7 @@ private slots:
         dock->show();
         dock->raise();
 
-        auto *button = dock->findChild<QPushButton *>(QStringLiteral("ReprojectLayerButton"));
+        auto *button = dock->findChild<QPushButton *>(QStringLiteral("ReprojectDatumButton"));
         auto *status = dock->findChild<QLabel *>(QStringLiteral("ReprojectStatus"));
         QVERIFY(button && status);
         QVERIFY(button->isEnabled());
@@ -482,7 +570,7 @@ private slots:
         QCOMPARE(controller.detectLayerDatum(sourceLayerId), int(core::GeoDatum::Wgs84));
 
         // 第一次：GCJ02（对话框默认目标），确认后应得到完整内存图层，而不是 CSV
-        acceptReprojectDialog(&window, button, 1);
+        acceptReprojectDialog(&window, button, QStringLiteral("GCJ02"));
         QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 20000);
         QTRY_VERIFY(status->text().contains(QStringLiteral("已生成内存图层")));
 
@@ -575,9 +663,10 @@ private slots:
             QTimer::singleShot(0, &window, [] {
                 auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
                 QVERIFY(dialog);
-                auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("ReprojectTargetCombo"));
-                QVERIFY(combo);
-                QCOMPARE(combo->currentIndex(), 3);   // EPSG:3857
+                auto *tree = dialog->findChild<QTreeWidget *>(QStringLiteral("ReprojectTargetTree"));
+                QVERIFY(tree);
+                QCOMPARE(tree->currentItem()->data(0, Qt::UserRole).toString(),
+                         QStringLiteral("EPSG:3857"));
                 QVERIFY(QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection));
             });
             projectionAction->trigger();
@@ -632,7 +721,8 @@ private slots:
 
 private:
     // 点「重投影图层…」后接管弹出的自定义对话框：选目标坐标系并确认
-    static void acceptReprojectDialog(QWidget *owner, QAbstractButton *button, int targetIndex)
+    static void acceptReprojectDialog(QWidget *owner, QAbstractButton *button,
+                                      const QString &targetCrs)
     {
         QTimer guard;
         guard.setSingleShot(true);
@@ -641,13 +731,18 @@ private:
                 dialog->reject();
         });
         guard.start(5000);
-        QTimer::singleShot(0, owner, [targetIndex] {
+        QTimer::singleShot(0, owner, [targetCrs] {
             auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
             QVERIFY(dialog);
-            auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("ReprojectTargetCombo"));
-            QVERIFY(combo);
-            QVERIFY(targetIndex >= 0 && targetIndex < combo->count());
-            combo->setCurrentIndex(targetIndex);
+            auto *tree = dialog->findChild<QTreeWidget *>(QStringLiteral("ReprojectTargetTree"));
+            QVERIFY(tree);
+            QTreeWidgetItem *item = nullptr;
+            for (int i = 0; i < tree->topLevelItemCount() && !item; ++i)
+                item = findCrsTreeItem(tree->topLevelItem(i), targetCrs);
+            QVERIFY(item);
+            for (auto *parent = item->parent(); parent; parent = parent->parent())
+                parent->setExpanded(true);
+            tree->setCurrentItem(item);
             QVERIFY(QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection));
         });
         button->click();
@@ -686,6 +781,142 @@ private:
     }
 
 };
+
+void TestProjectWorkflow::reopenedSpatialSelection()
+{
+    const QString path=qEnvironmentVariable("G1_GUI_SQLITE"), schema=qEnvironmentVariable("G1_GUI_SCHEMA");
+    if (path.isEmpty() && schema.isEmpty()) QSKIP("requires a spatial acceptance dataset");
+    app::DatabaseTable table;
+    table.providerKey=schema.isEmpty() ? "sqlite" : "postgresql";
+    table.path=path; table.schema=schema; table.crsAuthId="EPSG:4326";
+    table.host=qEnvironmentVariable("PGHOST"); table.port=qEnvironmentVariableIntValue("PGPORT");
+    table.userName=qEnvironmentVariable("PGUSER"); table.password=qEnvironmentVariable("PGPASSWORD");
+    table.database=qEnvironmentVariable("PGDATABASE"); table.keyColumn="fid"; table.geometryColumn="geom";
+    const bool tail=qEnvironmentVariableIsSet("G1_GUI_TAIL");
+    const QStringList names=tail ? QStringList{"points"} : QStringList{"points","lines","areas"};
+    const QVector<QPointF> locations=tail ? QVector<QPointF>{{105.00002,30}} :
+        QVector<QPointF>{{113.99,29.99},{114.02,30},{114.005,30.005}};
+    const QStringList types{"Point","LineString","MultiPolygon"};
+    const QStringList keys=tail ? QStringList{"name"} : QStringList{"geom","surface","addr:housenumber"};
+    const QStringList values=tail ? QStringList{"尾部控制点"} : QStringList{"几何标签","asphalt","七号"};
+    for (int i=0;i<names.size();++i) {
+        table.name=names[i]; table.wkbTypeName=types[i];
+        const auto layer=app::buildVectorLayer(table);
+        QVERIFY2(layer.scene,qPrintable(layer.error));
+        app::MapCanvasWidget canvas;
+        canvas.resize(840,600); canvas.setMapLayers({{table.name,layer.scene,7}});
+        app::FeatureInfoDock inspector(&canvas);
+        const auto p=locations[i];
+        const double span=tail ? 0.000014 : 0.03;
+        canvas.setBounds({true,p.y()-span,p.x()-span,p.y()+span,p.x()+span});
+        canvas.show();
+        QTest::qWait(250);
+        canvas.zoomIn(); canvas.zoomOut();
+        QTest::mouseClick(&canvas,Qt::LeftButton,Qt::NoModifier,QPoint(420,300));
+        auto *fields=inspector.findChild<QTableWidget *>("PickedFeatureDetails");
+        QVERIFY(fields);
+        auto hasField=[&]{
+            for(int r=0;r<fields->rowCount();++r)
+                if(fields->item(r,0) && fields->item(r,1) && fields->item(r,0)->text()==keys[i] && fields->item(r,1)->text()==values[i]) return true;
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(hasField(),3000);
+        const auto output=qEnvironmentVariable("G1_GUI_EVIDENCE");
+        if (!output.isEmpty()) {
+            const auto prefix=output+"/"+table.providerKey+"-"+(tail?"tail":table.name);
+            QVERIFY(canvas.grab().save(prefix+"-canvas.png"));
+            QVERIFY(inspector.grab().save(prefix+"-fields.png"));
+        }
+    }
+}
+
+void TestProjectWorkflow::openNavigationFromFileMenu()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString provided = qEnvironmentVariable("G1_GUI_NAV_FILE");
+    const QString filePath = directory.filePath("route.osmnav");
+    if (provided.isEmpty()) {
+        QFile source(QFINDTESTDATA("data/spatial-roundtrip.osm"));
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        auto parser = osm::OsmParser::createForPath(source.fileName());
+        QVERIFY(parser);
+        osm::OsmData osmData;
+        QString error;
+        QVERIFY2(parser->parse(source, osmData, &error), qPrintable(error));
+        osm::nav::NavDataset navigation;
+        QVERIFY2(osm::nav::buildNavDataset(osmData, navigation, nullptr, &error), qPrintable(error));
+        QFile output(filePath);
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        QVERIFY2(osm::nav::NavWriter().write(output, navigation, &error), qPrintable(error));
+    }
+
+    if (!provided.isEmpty()) QVERIFY(QFile::copy(provided, filePath));
+    AppController controller;
+    controller.setFilePath(directory.filePath("source.osm"));
+    app::MainWindow window(&controller);
+    window.resize(1280, 850);
+    window.show();
+    QAction *open = nullptr;
+    for (auto *action : window.findChildren<QAction *>()) {
+        if (action->data().toString() == "file.open.navigation") {
+            open = action;
+            break;
+        }
+    }
+    QVERIFY(open);
+    QVERIFY(open->isEnabled());
+    const auto openFile = [&](const QString &path) {
+        QTimer timer;
+        timer.setSingleShot(true);
+        connect(&timer, &QTimer::timeout, &window, [] {
+            if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+                dialog->reject();
+        });
+        timer.start(3000);
+        QTimer::singleShot(0, &window, [path] {
+            auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            dialog->selectFile(QFileInfo(path).fileName());
+            QVERIFY(QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection));
+        });
+        open->trigger();
+    };
+    QSignalSpy opened(&controller, &AppController::navigationOpened);
+    openFile(filePath);
+    QTRY_COMPARE_WITH_TIMEOUT(opened.size(), 1, 30000);
+    QCOMPARE(controller.vectorLayers().size(), 1);
+    const auto &layer = controller.vectorLayers().first();
+    QVERIFY(layer.navigation);
+    const bool hubei = qEnvironmentVariableIsSet("G1_GUI_NAV_HUBEI");
+    QCOMPARE(layer.scene->features.size(), hubei ? 272872 : 3);
+    QCOMPARE(layer.scene->points.size(), hubei ? 22106 : 1);
+    QVERIFY(layer.scene->bounds.valid);
+    auto *canvas = window.findChild<app::MapCanvasWidget *>();
+    QVERIFY(canvas);
+    if (!hubei) {
+        const QPointF point = layer.scene->points.first();
+        canvas->setBounds({true, point.y()-.01, point.x()-.01, point.y()+.01, point.x()+.01});
+        QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, canvas->rect().center());
+        QTRY_COMPARE(canvas->selectedElement().id(), 13);
+        const auto tags = canvas->selectedElement().tags();
+        QVERIFY(std::any_of(tags.begin(), tags.end(), [](const auto &tag) {
+            return tag.key == "name" && tag.value == "新站名";
+        }));
+        const auto road = std::find_if(layer.scene->features.cbegin(), layer.scene->features.cend(),
+                                       [](const auto &feature) { return feature.id == 100; });
+        QVERIFY(road != layer.scene->features.cend());
+        QVERIFY(std::any_of(road->tags.cbegin(), road->tags.cend(), [](const auto &tag) {
+            return tag.key == "maxspeed" && tag.value == "40";
+        }));
+    }
+    const QString evidence = qEnvironmentVariable("G1_GUI_NAV_EVIDENCE");
+    if (!evidence.isEmpty()) {
+        canvas->setBounds(layer.scene->bounds);
+        QTest::qWait(2000);
+        QVERIFY(canvas->grab().save(evidence));
+    }
+}
 
 int main(int argc, char **argv)
 {

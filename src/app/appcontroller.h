@@ -13,6 +13,7 @@
 // ============================================================================
 
 #pragma once
+#include "io/format/spatialexport.h"
 
 #include "data/osm/osmdata.h"
 #include "algo/qa/topologycheck.h"
@@ -82,6 +83,7 @@ public:
     // 都要额外分支判断。
     const QVector<app::VectorLayer> &vectorLayers() const { return m_vectorLayers; }
     bool addVectorLayer(const app::VectorLayer &layer);
+    void openNavigation(const QString &path);
     bool removeVectorLayer(const QString &id);
     void setVectorLayerVisible(const QString &id, bool visible);
     void moveVectorLayer(const QString &id, int offset);
@@ -115,6 +117,8 @@ public:
     osm::Bounds workspaceBounds(bool visibleOnly = false) const;
     bool activeLayerVisible() const;
     QStringList checkedExportFiles() const;
+    QStringList spatialExportSources() const;
+    void exportSpatial(const osm::io::SpatialTarget &target);
     // 含工作区修改（编辑/自动清洗）但没有勾选、因而不会被导出的图层文件名。
     // 「清洗完导出，结果还是原来的」有一半是这里来的：清洗的那个图层没勾上
     QStringList unexportedModifiedLayers() const;
@@ -177,10 +181,10 @@ public:
     /** 合并勾选图层并导入 PostgreSQL 的 osmnav schema。 */
     void importNavigationToPostgres(const osm::nav::PostgresImportOptions &options);
     // 重投影图层（对应 QGIS 的 Reproject Layer）：把 layerId 这一层的全部数据
-    // 换算到目标基准面（mode=0）或 Web 墨卡托（mode=1），结果作为一张完整的
-    // 只读内存图层加入左侧列表；这一步不写盘。有工作区编辑/清洗结果时转的是
-    // 那份数据，源文件始终不动。
-    Q_INVOKABLE void reprojectLayer(const QString &layerId, int mode, int fromDatum, int toDatum);
+    // 换算到目标坐标系（core::crsCatalog 的 authId），结果作为一张完整的只读
+    // 内存图层加入左侧列表；这一步不写盘。有工作区编辑/清洗结果时转的是那份
+    // 数据，源文件始终不动。
+    Q_INVOKABLE void reprojectLayer(const QString &layerId, const QString &crsAuthId);
     // 把重投影图层（或其它带 data 的派生图层）导出到磁盘：.csv 点表 / .osmx / .json
     Q_INVOKABLE void exportVectorLayer(const QString &layerId, const QUrl &saveUrl);
     // 该图层是否有可导出/可显示的内存数据（对话框与菜单据此启用动作）
@@ -265,6 +269,9 @@ signals:
     // 数据」只能靠它说清楚
     void exportFinished(const QString &path, double elapsedMs, qint64 nodes, qint64 ways,
                         qint64 relations, int workspaceLayers);
+    void spatialReport(const QString &report);
+    void navigationOpened(const QString &layerId, qint64 roads, qint64 pois);
+    void navigationOpenFailed(const QString &message);
     void exportFailed(const QString &message);
     // 重投影图层：进度、完成、失败或取消
     void reprojectProgress(int percent);
@@ -365,6 +372,7 @@ private:
     bool m_busy = false;
     QString m_filePath;
     QVector<app::FileLayer> m_fileLayers;
+    void startExport(const QString &outputPath, const osm::io::SpatialTarget *target);
     QVector<app::VectorLayer> m_vectorLayers;
     QString m_activeLayerId;
     QStringList m_pendingFiles;
@@ -386,6 +394,8 @@ private:
     QThread *m_thread = nullptr;
     ParseWorker *m_worker = nullptr;
     QThread *m_exportThread = nullptr;
+    QThread *m_navigationThread = nullptr;
+    std::atomic_bool m_navigationCancel{false};
     ExportWorker *m_exportWorker = nullptr;
     QStringList m_exportLayerIds;
     QThread *m_reprojectThread = nullptr;
@@ -416,5 +426,3 @@ private:
     double m_cleanElapsedMs = 0.0;
     qint64 m_cleanPeakMemoryBytes = -1;
 };
-
-
