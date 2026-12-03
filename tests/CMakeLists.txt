@@ -80,6 +80,13 @@ add_test(NAME cli_nav_smoke
 set_tests_properties(cli_nav_smoke PROPERTIES
     PASS_REGULAR_EXPRESSION "导航数据已写入:.*路网 1、POI 1")
 
+add_test(NAME cli_export_path_conflicts
+    COMMAND ${CMAKE_COMMAND}
+        -DCLI=$<TARGET_FILE:osm_cli>
+        -DSAMPLE=${CMAKE_SOURCE_DIR}/data/sample/sample.osm
+        -DCASE_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli_export_path_conflicts
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_export_path_conflicts.cmake)
+
 # tst_exportworker 直接编译 app 侧的 ExportWorker 实现
 qt_add_executable(tst_exportworker
     tst_exportworker.cpp
@@ -359,8 +366,11 @@ if(WIN32)
 
     # ENVIRONMENT 属性是列表；把 PATH 内部的 ';' 转义，避免被拆成多个条目。
     string(REPLACE ";" "\\;" _osm_path_escaped "${_osm_path}")
+    get_target_property(_osm_qt_core Qt6::Core LOCATION)
+    get_filename_component(_osm_qt_bin "${_osm_qt_core}" DIRECTORY)
+    get_filename_component(_osm_qt_root "${_osm_qt_bin}" DIRECTORY)
     set_tests_properties(${_osm_all_tests} PROPERTIES
-        ENVIRONMENT "PATH=${_osm_path_escaped}")
+        ENVIRONMENT "PATH=${_osm_path_escaped};QT_QPA_PLATFORM_PLUGIN_PATH=${_osm_qt_root}/plugins/platforms;QT_QPA_FONTDIR=$ENV{WINDIR}/Fonts")
 endif()
 
 # 临时开发工具：把地图渲染成 PNG，目视检查标注效果。

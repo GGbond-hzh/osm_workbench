@@ -15,6 +15,9 @@
 // ============================================================================
 
 #include "mainwindow.h"
+#include "browser/browsersettings.h"
+#include "ui/dialogs/postgresconnectiondialog.h"
+#include <QInputDialog>
 
 #include "appcontroller.h"
 #include "algo/qa/topologycheck.h"
@@ -314,6 +317,7 @@ void MainWindow::buildMenus()
     fileMenu->addAction(m_actions.value(QStringLiteral("file.new")));
     fileMenu->addAction(m_actions.value(QStringLiteral("file.project.open")));
     fileMenu->addAction(m_actions.value(QStringLiteral("file.open")));
+    fileMenu->addAction(m_actions.value(QStringLiteral("file.open.navigation")));
     m_recentMenu = fileMenu->addMenu(tr("最近打开"));
     rebuildRecentMenu();
     fileMenu->addSeparator();
@@ -326,6 +330,11 @@ void MainWindow::buildMenus()
     fileMenu->addAction(m_actions.value(QStringLiteral("file.export.osmx")));
     fileMenu->addAction(m_actions.value(QStringLiteral("file.export.json")));
     fileMenu->addAction(m_actions.value(QStringLiteral("file.export.normalized")));
+    fileMenu->addAction(m_actions.value(QStringLiteral("job3.export.geojson")));
+    auto *databaseMenu = fileMenu->addMenu(tr("导出到数据库"));
+    databaseMenu->addAction(m_actions.value(QStringLiteral("job3.export.sqlite")));
+    databaseMenu->addAction(tr("PostgreSQL / PostGIS…"), this, [this] { actExport(QStringLiteral("postgis")); });
+    connect(m_ctrl, &AppController::spatialReport, this, [this](const QString &report) { addEvent(report, EventKind::Info); });
     fileMenu->addSeparator();
     fileMenu->addAction(m_actions.value(QStringLiteral("file.close")));
     fileMenu->addAction(m_actions.value(QStringLiteral("file.quit")));
@@ -770,6 +779,24 @@ void MainWindow::connectController()
     connect(m_ctrl, &AppController::exportFailed, this, &MainWindow::onExportFailed);
     connect(m_ctrl, &AppController::reprojectProgress, this,
             &MainWindow::onReprojectProgress);
+    connect(m_ctrl, &AppController::navigationOpened, this,
+            [this](const QString &layerId, qint64 roads, qint64 pois) {
+        const auto &layers = m_ctrl->vectorLayers();
+        const auto layer = std::find_if(layers.cbegin(), layers.cend(),
+                                        [&layerId](const auto &item) { return item.id == layerId; });
+        if (layer == layers.cend()) return;
+        if (layer->scene->bounds.valid) m_canvas->setBounds(layer->scene->bounds);
+        const auto message = tr("已打开导航文件 %1（道路 %2，POI %3）")
+                                 .arg(layer->name, formatCount(roads), formatCount(pois));
+        addEvent(message, EventKind::Success);
+        setStatusText(message, QStringLiteral("green"));
+    });
+    connect(m_ctrl, &AppController::navigationOpenFailed, this, [this](const QString &error) {
+        addEvent(error, EventKind::Warning);
+        setStatusText(error, QStringLiteral("red"));
+        if (error != tr("已取消导航文件读取"))
+            showNotice(this, QMessageBox::Warning, tr("打开导航文件失败"), error);
+    });
     connect(m_ctrl, &AppController::reprojectFinished, this,
             &MainWindow::onReprojectFinished);
     connect(m_ctrl, &AppController::reprojectFailed, this,
@@ -867,6 +894,7 @@ void MainWindow::registerHandlers()
         { QStringLiteral("tool.zoomout"), [this] { m_canvas->setTool(MapCanvasWidget::Tool::ZoomOut); } },
         { QStringLiteral("file.new"), [this] { actNewWorkspace(); } },
         { QStringLiteral("file.open"), [this] { actOpenFile(); } },
+        { QStringLiteral("file.open.navigation"), [this] { actOpenNavigation(); } },
         { QStringLiteral("file.project.open"), [this] { actOpenProject(); } },
         { QStringLiteral("file.project.save"), [this] { actSaveProject(); } },
         { QStringLiteral("file.project.saveas"), [this] { actSaveProjectAs(); } },
@@ -882,6 +910,8 @@ void MainWindow::registerHandlers()
           [this] { actExport(QStringLiteral("json")); } },
         { QStringLiteral("file.export.normalized"),
           [this] { actExport(QStringLiteral("osmnav")); } },
+        { QStringLiteral("job3.export.geojson"), [this] { actExport(QStringLiteral("geojson")); } },
+        { QStringLiteral("job3.export.sqlite"), [this] { actExport(QStringLiteral("sqlite")); } },
         { QStringLiteral("file.quit"), [this] { close(); } },
         { QStringLiteral("view.theme.toggle"), [this] { actToggleTheme(); } },
         { QStringLiteral("view.zoomin"), [this] { actZoomIn(); } },
@@ -1080,6 +1110,15 @@ void MainWindow::actNewWorkspace()
     addEvent(tr("已新建工作区"), EventKind::Info);
     setStatusText(tr("就绪"), QString());
     updateWindowTitle();
+}
+
+void MainWindow::actOpenNavigation()
+{
+    const QString current = m_ctrl->filePath();
+    const QString startDir = current.isEmpty() ? QDir::homePath() : QFileInfo(current).absolutePath();
+    const auto path = QFileDialog::getOpenFileName(this, tr("打开导航文件"), startDir,
+                                                   tr("导航文件 (*.osmnav)"));
+    if (!path.isEmpty()) m_ctrl->openNavigation(path);
 }
 
 void MainWindow::actOpenFile()
@@ -1895,7 +1934,8 @@ void MainWindow::actExport(const QString &format)
         m_editorDock->show();m_editorDock->raise();
         showNotice(this,QMessageBox::Information,tr("请先应用属性"),tr("右侧表单中还有尚未应用的内容。请先点击“应用到工作区”，再导出左侧勾选文件。"));return;
     }
-    const auto sources = m_ctrl->checkedExportFiles();
+    const bool spatial = format.isEmpty() || format == "osmnav" || format == "geojson" || format == "sqlite" || format == "postgis";
+    const auto sources = spatial ? m_ctrl->spatialExportSources() : m_ctrl->checkedExportFiles();
     if (sources.isEmpty()) {
         showNotice(this, QMessageBox::Information, tr("尚无数据"),
                    tr("请先在左侧勾选需要导出的文件图层。"));
@@ -1921,6 +1961,37 @@ void MainWindow::actExport(const QString &format)
     // format 为空 = 「由用户在对话框里选」：工具栏的「导出…」走这条，过滤列表里
     // 同时给出三种格式，第一项是对话框默认选中的那个。非空 = 菜单里
     // 指定的 OSMX、JSON 或标准化导航数据格式。
+    const auto confirmLayers = [this](bool database, osm::io::SpatialTarget *target, bool derived) {
+        QStringList rows;
+        for (const auto &layer : m_ctrl->fileLayers())
+            if (layer.visible) rows << tr("%1 · EPSG:4326 · %2").arg(QFileInfo(layer.path).fileName(),
+                layer.editedData ? tr("已应用工作区修改") : tr("源数据"));
+        if (derived) for (const auto &layer : m_ctrl->vectorLayers())
+            if (layer.derived && layer.data && layer.visible) rows << layer.name + " · " + layer.crsAuthId;
+        const QString summary = rows.join('\n');
+        if (!database) return askConfirm(this, tr("确认导出图层"), summary + tr("\n输出坐标系 EPSG:4326"), tr("导出"), tr("取消"));
+        bool ok = false;
+        const auto crs = QInputDialog::getItem(this, tr("空间库输出坐标系"),summary + tr("\n统一输出坐标系"),
+            {"EPSG:4326", "EPSG:3857"},0,false,&ok);
+        if (ok) target->srid = crs == "EPSG:3857" ? 3857 : 4326;
+        return ok;
+    };
+    if (format == "postgis") {
+        BrowserSettings settings;
+        PostgresConnectionDialog dialog(settings, nullptr, this);
+        if (dialog.exec() != QDialog::Accepted) return;
+        bool ok = false;
+        const auto schema = QInputDialog::getText(this, tr("导出到 PostGIS"),
+            tr("新建 schema 名称（已存在时停止导出）"), QLineEdit::Normal, QStringLiteral("osm_export"), &ok).trimmed();
+        if (!ok || schema.isEmpty()) return;
+        const auto profile = dialog.profile();
+        osm::io::SpatialTarget target;
+        target.kind = osm::io::SpatialTarget::Postgis;
+        target.host = profile.host; target.port = profile.port; target.database = profile.database;
+        target.user = profile.userName; target.password = dialog.password(); target.schema = schema;
+        if (confirmLayers(true,&target,true)) m_ctrl->exportSpatial(target);
+        return;
+    }
     const bool chooseInDialog = format.isEmpty();
 
     QString filter;
@@ -1929,11 +2000,14 @@ void MainWindow::actExport(const QString &format)
     if (chooseInDialog) {
         // 过滤器之间用 ';;' 分隔，第一项为默认项，默认后缀须与之保持一致
         filter = tr("OSMX 二进制中间格式 (*.osmx);;JSON 调试文件 (*.json);;");
-        filter += tr("标准化导航数据 (*.osmnav)");
+        filter += tr("标准化导航数据 (*.osmnav);;GeoJSON (*.geojson);;空间 SQLite (*.sqlite)");
         defaultSuffix = QStringLiteral("osmx");
         caption = tr("导出解析结果");
     } else {
-        if (format == QLatin1String("osmnav")) {
+        if (format == "geojson" || format == "sqlite") {
+            defaultSuffix = format;
+            filter = format == "geojson" ? tr("GeoJSON (*.geojson)") : tr("空间 SQLite (*.sqlite)");
+        } else if (format == QLatin1String("osmnav")) {
             filter = tr("标准化导航数据 (*.osmnav)");
             defaultSuffix = QStringLiteral("osmnav");
             caption = tr("导出为标准化导航数据");
@@ -1964,10 +2038,12 @@ void MainWindow::actExport(const QString &format)
     // 后缀）时，退回他在对话框里选中的过滤器，再退不回就用默认格式。口径必须与
     // ExportWorker 一致——那边也是纯按输出文件后缀分派（exportworker.cpp:108）。
     QString suffix = QFileInfo(path).suffix().toLower();
-    const bool known = (suffix == QLatin1String("osmx") || suffix == QLatin1String("json")
+    const bool known = (suffix == "geojson" || suffix == "sqlite" || suffix == QLatin1String("osmx") || suffix == QLatin1String("json")
                         || suffix == QLatin1String("osmnav"));
     if (!known) {
-        if (selectedFilter.contains(QLatin1String("osmnav"), Qt::CaseInsensitive))
+        if (selectedFilter.contains("*.geojson")) suffix = "geojson";
+        else if (selectedFilter.contains("*.sqlite")) suffix = "sqlite";
+        else if (selectedFilter.contains(QLatin1String("osmnav"), Qt::CaseInsensitive))
             suffix = QStringLiteral("osmnav");
         else if (selectedFilter.contains(QLatin1String("json"), Qt::CaseInsensitive))
             suffix = QStringLiteral("json");
@@ -1977,12 +2053,17 @@ void MainWindow::actExport(const QString &format)
     if (!path.endsWith(QLatin1Char('.') + suffix, Qt::CaseInsensitive))
         path += QLatin1Char('.') + suffix;
 
-    const QString formatName = suffix == QLatin1String("osmnav") ? tr("标准化导航数据 .osmnav")
+    const QString formatName = suffix == "geojson" || suffix == "sqlite" ? suffix : suffix == QLatin1String("osmnav") ? tr("标准化导航数据 .osmnav")
                            : suffix == QLatin1String("json") ? tr("JSON") : tr("OSMX");
     addEvent(tr("导出左侧勾选的 %1 个完整文件图层，合并为 %2 → %3")
                  .arg(sources.size()).arg(formatName, QFileInfo(path).fileName()),
              EventKind::Info);
-    m_ctrl->exportTo(QUrl::fromLocalFile(path));
+    if (suffix == "sqlite") {
+        osm::io::SpatialTarget target;
+        target.kind = osm::io::SpatialTarget::Spatialite; target.path = path;
+        if (confirmLayers(true,&target,true)) m_ctrl->exportSpatial(target);
+    } else if ((suffix != "geojson" && suffix != "osmnav") || confirmLayers(false,nullptr,true))
+        m_ctrl->exportTo(QUrl::fromLocalFile(path));
 }
 
 void MainWindow::actToggleTheme()
@@ -2181,7 +2262,7 @@ void MainWindow::actShowNavigationFormatInfo()
         "<p><b>标准化导航数据格式 .osmnav v1 已实现。</b></p>"
         "<p>文件由 256 字节定长头、元数据、路网记录、POI 记录、"
         "ID 偏移索引和名称倒排索引组成，坐标固定为 EPSG:4326、经度在前。</p>"
-        "<p><b>桌面界面</b>：使用「文件 → 标准化导航数据导出…」，"
+        "<p><b>桌面界面</b>：使用「文件 → 导出为 .osmnav（自定义导航格式）…」，"
         "或工具栏「导出…」选择 .osmnav。导出针对左侧勾选的文件图层，"
         "后台执行并支持取消。</p>"
         "<p><b>命令行</b>：<code>osm_cli input.osm --nav output.osmnav</code></p>"
@@ -2206,7 +2287,7 @@ void MainWindow::actShowManual()
         "「标签分布」显示出现次数最多的标签键，「解析信息」汇总文件与范围信息，"
         "「事件日志」记录每一步操作。</li>"
         "<li><b>导出结果</b>：点工具栏的「导出…」，在保存对话框里选择格式"
-        "（OSMX / JSON / 标准化导航数据 .osmnav）；菜单「文件 → 标准化导航数据导出…」"
+        "（OSMX / JSON / 标准化导航数据 .osmnav）；菜单「文件 → 导出为 .osmnav（自定义导航格式）…」"
         "可直接指定格式。导出左侧勾选的完整文件图层，多个文件合并为一个；节点、路径、关系子项仅控制显示。"
         "中央画布按实际经纬度叠加多个文件的道路、建筑、水域等要素，"
         "图层面板还可分别控制每个文件的节点、路径和关系。</li>"
@@ -2922,8 +3003,7 @@ void MainWindow::importDatabaseTable(const DatabaseTable &table, bool askFirst)
                   + tr("几何列：%1（%2，SRID %3）")
                         .arg(table.geometryColumn, table.wkbTypeName, table.crsAuthId);
         text += QStringLiteral("\n\n")
-              + tr("导入的是只读快照，最多 %1 个要素；源表不会被修改。")
-                    .arg(formatCount(kMaxImportedFeatures));
+              + tr("按主键分批读取全部要素，生成只读显示快照。");
         if (!askConfirm(this, tr("导入到图层"), text, tr("导入并显示"), tr("取消")))
             return;
     } else {
@@ -3064,7 +3144,7 @@ void MainWindow::updateActionStates()
     m_actions.value(QStringLiteral("file.export.choose"))->setText(tr("导出勾选图层…"));
     m_actions.value(QStringLiteral("file.export.osmx"))->setText(tr("导出勾选图层为 OSMX…"));
     m_actions.value(QStringLiteral("file.export.json"))->setText(tr("导出勾选图层为 JSON…"));
-    m_actions.value(QStringLiteral("file.export.normalized"))->setText(tr("导出勾选图层为标准化导航数据…"));
+    m_actions.value(QStringLiteral("file.export.normalized"))->setText(tr("导出为 .osmnav（自定义导航格式）…"));
 
     auto setEnabled = [this](const char *id, bool enabled) {
         if (QAction *action = m_actions.value(QString::fromLatin1(id)))
@@ -3073,6 +3153,7 @@ void MainWindow::updateActionStates()
 
     setEnabled("file.new", !busy);
     setEnabled("file.open", !busy && !m_ctrl->editing());
+    setEnabled("file.open.navigation", !busy && !m_ctrl->editing());
     setEnabled("file.project.open", !busy && !m_ctrl->editing());
     setEnabled("file.project.save", !busy);
     setEnabled("file.project.saveas", !busy);
@@ -3106,7 +3187,9 @@ void MainWindow::updateActionStates()
         if(i>=4) action->setEnabled(m_ctrl->editing()&&!busy);
         action->setChecked(int(m_canvas->tool())==i);
     }
-    setEnabled("file.export.choose", !busy && !m_ctrl->checkedExportFiles().isEmpty());
+    setEnabled("file.export.choose", !busy && !m_ctrl->spatialExportSources().isEmpty());
+    setEnabled("job3.export.geojson", !busy && !m_ctrl->spatialExportSources().isEmpty());
+    setEnabled("job3.export.sqlite", !busy && !m_ctrl->spatialExportSources().isEmpty());
     if (auto *action = m_actions.value(QStringLiteral("file.export.choose"))) {
         action->setToolTip(tr("导出左侧勾选的 %1 个完整文件图层；多个文件合并为一个。包含已应用的编辑；子项勾选仅控制地图显示。")
                                .arg(m_ctrl->checkedExportFiles().size()));
@@ -3124,7 +3207,7 @@ void MainWindow::updateActionStates()
                                .arg(m_ctrl->checkedExportFiles().size()));
         action->setStatusTip(action->toolTip());
     }
-    setEnabled("file.export.normalized", !busy && !m_ctrl->checkedExportFiles().isEmpty());
+    setEnabled("file.export.normalized", !busy && !m_ctrl->spatialExportSources().isEmpty());
     if (auto *action = m_actions.value(QStringLiteral("file.export.normalized"))) {
         action->setToolTip(tr("按 .osmnav v1 导出左侧勾选的 %1 个文件图层，"
                               "生成路网、POI、ID 索引和名称索引。包含已应用的编辑与自动清洗结果。")

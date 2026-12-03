@@ -111,6 +111,9 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
           tr("写 HKEY_CURRENT_USER\\Software\\Classes：扩展名 → ProgID → 本程序 open 命令，"
              "并调用 SHChangeNotify 通知外壳刷新；不需要管理员权限"),
           tr("资源管理器里双击 .osmwp 直接启动本程序"), {}));
+    add(D(F(QStringLiteral("file.open.navigation"), tr("打开导航文件 (.osmnav)…"), kFile, Impl, NoJob,
+             QStringLiteral("open"), {}, 21),
+          tr("读取 .osmnav 的道路、POI 和导航属性，在地图中显示只读图层")));
     add(D(F(QStringLiteral("file.open"), tr("打开 OSM 文件…"), kFile, Impl, NoJob,
              QStringLiteral("open"), QStringLiteral("file"), 20, QKeySequence::Open, tr("打开…")),
           tr("选择 .osm / .pbf / .osmx 文件作为当前工作文件，可拖放到窗口直接打开")));
@@ -133,7 +136,7 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     add(D(F(QStringLiteral("file.export.json"), tr("导出为 JSON…"), kFile, Impl, NoJob,
              {}, {}, 70, QKeySequence(Qt::CTRL | Qt::Key_E)),
           tr("把当前数据导出为 JSON，采用流式写出以控制大文件的内存峰值")));
-    add(D(F(QStringLiteral("file.export.normalized"), tr("标准化导航数据导出…"), kFile, Impl, J3,
+    add(D(F(QStringLiteral("file.export.normalized"), tr("导出为 .osmnav（自定义导航格式）…"), kFile, Impl, J3,
              QStringLiteral("export"), {}, 80),
           tr("按 .osmnav v1 导出路网 / POI / ID 偏移索引和名称倒排索引"),
           tr("后台合并左侧勾选的完整文件图层，先按 OSM way/node 规范化路网和 POI，"
@@ -386,7 +389,7 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              "读。"),
           tr("格式规范文档 + 读写实现 + 往返一致性测试"),
           { QStringLiteral("src/core/io/format"), QStringLiteral("docs/design/navigation-data-format.md") }));
-    add(D(F(QStringLiteral("job3.export.geojson"), tr("导出为 GeoJSON…"), g3b, Plan, J3,
+    add(D(F(QStringLiteral("job3.export.geojson"), tr("导出为 GeoJSON…"), g3b, Impl, J3,
              {}, {}, 20),
           tr("按 RFC 7946 导出为通用 GeoJSON"),
           tr("输出 FeatureCollection：节点→Point，路径→LineString（闭合且带面状"
@@ -396,17 +399,13 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              "OsmJsonExporter 相同的增量策略）。"),
           tr("标准 GeoJSON 文件（可被 QGIS / geojson.io 直接打开）"),
           { QStringLiteral("src/core/exporter"), QStringLiteral("src/core/io") }));
-    add(D(F(QStringLiteral("job3.export.sqlite"), tr("导出为 SQLite…"), g3b, Plan, J3,
+    add(D(F(QStringLiteral("job3.export.sqlite"), tr("导出为 SQLite…"), g3b, Impl, J3,
              {}, {}, 30),
           tr("导出为带索引的 SQLite 数据库"),
-          tr("以 Qt6::Sql 为可先后端建表：nodes(id, lat, lon)、node_tags、"
-             "ways(id)、way_nodes(way_id, seq, node_id)、way_tags、relations、"
-             "relation_members，并对 (lat, lon) 与 way_id 建索引。批量写入用事务"
-             "包裹 + 预编译语句，每 10000 条提交一次以平衡速度与内存；可选启用 "
-             "R-Tree 建空间索引。"),
-          tr("SQLite 数据库文件 + 建表脚本 + 查询示例"),
-          { QStringLiteral("src/core/exporter"), QStringLiteral("Qt6::Sql") }));
-    add(D(F(QStringLiteral("job3.export.custom"), tr("自定义格式导出…"), g3b, Plan, J3,
+          tr("生成 EPSG:4326 的点、线和多面图层，保留完整标签、路径节点顺序、关系成员及角色。"),
+          tr("带空间索引的 SpatiaLite 数据库"),
+          { QStringLiteral("src/core/io/format/spatialstore.cpp") }));
+    add(D(F(QStringLiteral("job3.export.custom"), tr("可配置文本导出…"), g3b, Plan, J3,
              {}, {}, 40),
           tr("按用户配置的字段与分隔符导出为文本表格"),
           tr("复用标准化格式的字段定义，在导出配置界面中勾选输出字段、选择分隔符"

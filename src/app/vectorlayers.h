@@ -123,13 +123,18 @@ struct VectorLayer
      * 也不写进工程文件（重开工程时应按需重新重投影）。
      */
     bool derived = false;
+    bool navigation = false; ///< 从 .osmnav 读取的只读导航图层
     /** 派生自哪个文件图层：源图层移除时一并移除。 */
     QString sourceLayerId;
     /** 目标坐标数据（导出用）；数据库图层为空。 */
     std::shared_ptr<const osm::OsmData> data;
 };
 
-/** 读取整张表并构造场景；不做任何界面交互（失败原因写在 result.error）。 */
+/** 读入导航文件，保留文件内道路与 POI 的记录和属性。 */
+VectorLayerResult buildNavigationLayer(const QString &path, std::atomic_bool *cancel,
+                                       const std::function<void(double)> &progress);
+
+ /** 读取整张表并构造场景；不做任何界面交互（失败原因写在 result.error）。 */
 VectorLayerResult buildVectorLayer(const DatabaseTable &table,
                                    std::atomic_bool *cancel = nullptr);
 

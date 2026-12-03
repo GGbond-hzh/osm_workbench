@@ -30,6 +30,7 @@
 #include "io/datacache.h"
 
 #include <QFileInfo>
+#include <exception>
 #include <QThread>
 #include <QTimer>
 
@@ -45,6 +46,8 @@ AppController::AppController(QObject *parent)
 
 AppController::~AppController()
 {
+    m_navigationCancel.store(true);
+    if (m_navigationThread) m_navigationThread->wait();
     if (m_editCancel) m_editCancel->store(true);
     finishEditThread();
     if (m_allChecksWorker) m_allChecksWorker->cancel();
@@ -169,6 +172,7 @@ void AppController::parse()
 
 void AppController::cancel()
 {
+    m_navigationCancel.store(true);
     if (m_editCancel) m_editCancel->store(true);
     m_pendingFiles.clear();
     // run() 执行期间工作线程的事件循环尚未运行，QueuedConnection 永远
@@ -490,7 +494,25 @@ QStringList AppController::unexportedModifiedLayers() const
     return names;
 }
 
+QStringList AppController::spatialExportSources() const
+{
+    auto sources = checkedExportFiles();
+    for (const auto &layer : m_vectorLayers)
+        if (layer.visible && layer.derived && layer.data) sources.append(layer.id);
+    return sources;
+}
+
+void AppController::exportSpatial(const osm::io::SpatialTarget &target)
+{
+    startExport(target.kind == osm::io::SpatialTarget::Spatialite ? target.path : tr("PostgreSQL %1:%2/%3 (%4)").arg(target.host).arg(target.port).arg(target.database, target.schema), &target);
+}
+
 void AppController::exportTo(const QUrl &saveUrl)
+{
+    startExport(saveUrl.isLocalFile() ? saveUrl.toLocalFile() : saveUrl.toString(), nullptr);
+}
+
+void AppController::startExport(const QString &outputPath, const osm::io::SpatialTarget *target)
 {
     // 以前这里是静默 return：用户点了导出、什么都没发生，而磁盘上留着上一次
     // 导出的内容（很可能是清洗前的），看上去就像「导出没生效」
@@ -498,7 +520,9 @@ void AppController::exportTo(const QUrl &saveUrl)
         emit exportFailed(tr("有任务正在运行（解析/检查/清洗/导出），请等它结束后再导出。"));
         return;
     }
-    const auto sources = checkedExportFiles();
+    const auto suffix = QFileInfo(outputPath).suffix().toLower();
+    const bool spatial = target || suffix == "geojson" || suffix == "sqlite";
+    const auto sources = (spatial || suffix == "osmnav") ? spatialExportSources() : checkedExportFiles();
     if (sources.isEmpty()) {
         emit exportFailed(tr("请先勾选左侧需要导出的文件图层。"));
         return;
@@ -509,7 +533,6 @@ void AppController::exportTo(const QUrl &saveUrl)
             return;
         }
     }
-    const QString outputPath = saveUrl.isLocalFile() ? saveUrl.toLocalFile() : saveUrl.toString();
     if (outputPath.isEmpty()) {
         emit exportFailed(tr("未选择导出文件"));
         return;
@@ -523,7 +546,8 @@ void AppController::exportTo(const QUrl &saveUrl)
         }
     }
     m_exportLayerIds.clear();
-    for (const auto &layer : m_fileLayers) if (layer.visible) m_exportLayerIds.append(layer.id);
+    if (!spatial && suffix != "osmnav")
+        for (const auto &layer : m_fileLayers) if (layer.visible) m_exportLayerIds.append(layer.id);
     const bool navigationExport = QFileInfo(outputPath).suffix().compare(
         QLatin1String("osmnav"), Qt::CaseInsensitive) == 0;
     setTaskPhase(navigationExport ? tr("导出标准化导航数据") : tr("导出文件"));
@@ -539,6 +563,17 @@ void AppController::exportTo(const QUrl &saveUrl)
     QHash<QString, std::shared_ptr<const osm::OsmData>> snapshots;
     for (const auto &layer : m_fileLayers)
         if (layer.visible && layer.editedData) snapshots.insert(layer.path, layer.editedData);
+    if (target) m_exportWorker->setSpatialTarget(*target);
+    QHash<QString, QString> crs;
+    if (spatial || suffix == "osmnav") {
+        for (const auto &layer : m_vectorLayers) {
+            if (!layer.visible || !layer.derived || !layer.data) continue;
+            snapshots.insert(layer.id, layer.data);
+            crs.insert(layer.id, layer.crsAuthId);
+        }
+    }
+    m_exportWorker->setLayerCrs(crs);
+    connect(m_exportWorker, &ExportWorker::reportReady, this, &AppController::spatialReport);
     m_exportWorker->setSnapshots(snapshots);
     m_exportWorker->setOutputFile(outputPath);
     m_exportThread = new QThread(this);
@@ -553,6 +588,64 @@ void AppController::exportTo(const QUrl &saveUrl)
     connect(m_exportWorker, &ExportWorker::exportFinished, m_exportThread, &QThread::quit);
     connect(m_exportWorker, &ExportWorker::exportFailed, m_exportThread, &QThread::quit);
     m_exportThread->start();
+}
+
+void AppController::openNavigation(const QString &path)
+{
+    if (busy() || editing()) return;
+    m_navigationCancel.store(false);
+    m_progress = 0;
+    m_busy = true;
+    setTaskPhase(tr("读取导航文件"));
+    emit progressChanged();
+    emit busyChanged();
+
+    auto result = std::make_shared<app::VectorLayerResult>();
+    m_navigationThread = QThread::create([this, path, result] {
+        try {
+            *result = app::buildNavigationLayer(path, &m_navigationCancel, [this](double progress) {
+                QMetaObject::invokeMethod(this, [this, progress] {
+                    if (!m_navigationThread) return;
+                    m_progress = int(progress * 100);
+                    emit progressChanged();
+                }, Qt::QueuedConnection);
+            });
+        } catch (const std::exception &error) {
+            result->error = QString::fromUtf8(error.what());
+        }
+    });
+    m_navigationThread->setParent(this);
+    connect(m_navigationThread, &QThread::finished, this, [this, result] {
+        m_navigationThread->deleteLater();
+        m_navigationThread = nullptr;
+        m_busy = false;
+        emit busyChanged();
+        if (m_navigationCancel.load()) {
+            emit navigationOpenFailed(tr("已取消导航文件读取"));
+            return;
+        }
+        if (!result->ok()) {
+            emit navigationOpenFailed(result->error.isEmpty() ? tr("无法创建导航显示图层") : result->error);
+            return;
+        }
+        app::VectorLayer layer;
+        layer.id = result->layerId;
+        layer.name = result->displayName;
+        layer.source = result->sourceText;
+        layer.crsAuthId = result->crsAuthId;
+        layer.geometryType = result->geometryTypeName;
+        layer.featureCount = result->importedCount;
+        layer.navigation = true;
+        layer.scene = result->scene;
+        if (!addVectorLayer(layer)) {
+            emit navigationOpenFailed(tr("无法登记导航图层"));
+            return;
+        }
+        m_progress = 100;
+        emit progressChanged();
+        emit navigationOpened(layer.id, layer.scene->features.size(), layer.scene->points.size());
+    });
+    m_navigationThread->start();
 }
 
 void AppController::onExportProgress(int percent)
