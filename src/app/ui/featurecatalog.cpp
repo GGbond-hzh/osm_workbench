@@ -386,7 +386,7 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              "读。"),
           tr("格式规范文档 + 读写实现 + 往返一致性测试"),
           { QStringLiteral("src/core/io/format"), QStringLiteral("docs/design/navigation-data-format.md") }));
-    add(D(F(QStringLiteral("job3.export.geojson"), tr("导出为 GeoJSON…"), g3b, Plan, J3,
+    add(D(F(QStringLiteral("job3.export.geojson"), tr("导出为 GeoJSON…"), g3b, Impl, J3,
              {}, {}, 20),
           tr("按 RFC 7946 导出为通用 GeoJSON"),
           tr("输出 FeatureCollection：节点→Point，路径→LineString（闭合且带面状"
@@ -396,16 +396,12 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              "OsmJsonExporter 相同的增量策略）。"),
           tr("标准 GeoJSON 文件（可被 QGIS / geojson.io 直接打开）"),
           { QStringLiteral("src/core/exporter"), QStringLiteral("src/core/io") }));
-    add(D(F(QStringLiteral("job3.export.sqlite"), tr("导出为 SQLite…"), g3b, Plan, J3,
+    add(D(F(QStringLiteral("job3.export.sqlite"), tr("导出为 SQLite…"), g3b, Impl, J3,
              {}, {}, 30),
           tr("导出为带索引的 SQLite 数据库"),
-          tr("以 Qt6::Sql 为可先后端建表：nodes(id, lat, lon)、node_tags、"
-             "ways(id)、way_nodes(way_id, seq, node_id)、way_tags、relations、"
-             "relation_members，并对 (lat, lon) 与 way_id 建索引。批量写入用事务"
-             "包裹 + 预编译语句，每 10000 条提交一次以平衡速度与内存；可选启用 "
-             "R-Tree 建空间索引。"),
-          tr("SQLite 数据库文件 + 建表脚本 + 查询示例"),
-          { QStringLiteral("src/core/exporter"), QStringLiteral("Qt6::Sql") }));
+          tr("生成 EPSG:4326 的点、线和多面图层，保留完整标签、路径节点顺序、关系成员及角色。"),
+          tr("带空间索引的 SpatiaLite 数据库"),
+          { QStringLiteral("src/core/io/format/spatialstore.cpp") }));
     add(D(F(QStringLiteral("job3.export.custom"), tr("自定义格式导出…"), g3b, Plan, J3,
              {}, {}, 40),
           tr("按用户配置的字段与分隔符导出为文本表格"),

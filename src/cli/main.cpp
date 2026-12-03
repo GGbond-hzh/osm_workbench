@@ -20,6 +20,7 @@
 #include "io/format/osmjsonexporter.h"
 #include "io/format/navdata.h"
 #include "io/format/navwriter.h"
+#include "io/format/spatialexport.h"
 #include "data/osm/osmdata.h"
 #include "io/parser/osmparser.h"
 #include "algo/qa/topologycheck.h"
@@ -775,6 +776,10 @@ int main(int argc, char *argv[])
     parser.addOption(outputOpt);
     parser.addOption(jsonOpt);
     parser.addOption(navOpt);
+    const QCommandLineOption geoOpt("geojson", "导出空间要素与标签到 GeoJSON", "file");
+    const QCommandLineOption sqliteOpt("sqlite", "导出完整空间 SQLite 数据库", "file");
+    const QCommandLineOption pgOpt("pg-schema", "导出到 PostGIS 新 schema（连接使用 PG 环境变量）", "schema");
+    parser.addOptions({geoOpt, sqliteOpt, pgOpt});
     parser.addOption(statsOpt);
     parser.addOption(topologyOpt);
     parser.addOption(topologyCsvOpt);
@@ -984,6 +989,36 @@ int main(int argc, char *argv[])
         jsonFile.commit();
     }
 
+    for (const auto &opt : {geoOpt, sqliteOpt, pgOpt}) {
+        if (!parser.isSet(opt)) continue;
+        osm::io::SpatialTarget target;
+        target.path = parser.value(opt);
+        if (opt.names() == pgOpt.names()) {
+            target.kind = osm::io::SpatialTarget::Postgis;
+            target.schema = target.path;
+            target.host = qEnvironmentVariable("PGHOST", "localhost");
+            target.port = qEnvironmentVariable("PGPORT", "5432").toInt();
+            target.user = qEnvironmentVariable("PGUSER");
+            target.database = qEnvironmentVariable("PGDATABASE");
+            target.password = qEnvironmentVariable("PGPASSWORD");
+        } else {
+            target.kind = opt.names() == geoOpt.names() ? osm::io::SpatialTarget::GeoJson : osm::io::SpatialTarget::Spatialite;
+            if (QFileInfo(inputPath).canonicalFilePath() == QFileInfo(target.path).canonicalFilePath()) {
+                QTextStream(stderr) << "不能覆盖输入文件\n";
+                return 2;
+            }
+        }
+        try {
+            std::atomic_bool cancel{false};
+            osm::io::SpatialExport writer(target, &cancel);
+            writer.addLayer(inputPath, data);
+            writer.finish();
+            QTextStream(stdout) << writer.counts().summary() << '\n';
+        } catch (const std::exception &e) {
+            QTextStream(stderr) << QString::fromUtf8(e.what()) << '\n';
+            return 1;
+        }
+    }
     if (parser.isSet(navOpt)) {
         osm::nav::NavDataset navData;
         osm::nav::NavBuildReport navReport;

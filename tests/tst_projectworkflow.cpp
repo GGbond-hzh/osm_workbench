@@ -1,4 +1,5 @@
 #include "appcontroller.h"
+#include "ui/docks/featureinfodock.h"
 #include "io/format/projectfile.h"
 #include "ui/mainwindow.h"
 #include "ui/docks/coordinatedock.h"
@@ -86,6 +87,7 @@ static QStringList crsTreeIds(QTreeWidget *tree)
 class TestProjectWorkflow : public QObject {
     Q_OBJECT
 private slots:
+    void reopenedSpatialSelection();
     void navigationFormatFeatureImplemented()
     {
         const auto *navExport = app::FeatureCatalog::find(QStringLiteral("file.export.normalized"));
@@ -163,6 +165,7 @@ private slots:
         pan->trigger(); QVERIFY(pan->isChecked());
         search->setText(QStringLiteral("GeoJSON"));
         QCOMPARE(visibleTools(), QStringList{QStringLiteral("job3.export.geojson")});
+        search->setText(QStringLiteral("自定义格式导出"));
         bool plannedDialogOpened = false;
         QTimer::singleShot(0, &window, [&] {
             if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
@@ -174,9 +177,9 @@ private slots:
         auto *favorite = toolbox->findChild<QToolButton *>("ToggleToolFavorite"); QVERIFY(favorite);
         favorite->click();
         auto *favorites = toolbox->findChild<QToolButton *>("FavoriteTools"); QVERIFY(favorites);
-        QCOMPARE(favorites->menu()->actions().first()->data().toString(), QStringLiteral("job3.export.geojson"));
+        QCOMPARE(favorites->menu()->actions().first()->data().toString(), QStringLiteral("job3.export.custom"));
         auto *recent = toolbox->findChild<QToolButton *>("RecentTools"); QVERIFY(recent);
-        QTRY_COMPARE(recent->menu()->actions().first()->data().toString(), QStringLiteral("job3.export.geojson"));
+        QTRY_COMPARE(recent->menu()->actions().first()->data().toString(), QStringLiteral("job3.export.custom"));
         search->clear();
         // Save and restore the user's choice to dock a component independently.
         score->setFloating(false); window.addDockWidget(Qt::BottomDockWidgetArea, score); score->show();
@@ -184,7 +187,7 @@ private slots:
         AppController restoredController;
         app::MainWindow restored(&restoredController); restored.show();
         auto *restoredFavorites = restored.findChild<QToolButton *>("FavoriteTools"); QVERIFY(restoredFavorites);
-        QCOMPARE(restoredFavorites->menu()->actions().first()->data().toString(), QStringLiteral("job3.export.geojson"));
+        QCOMPARE(restoredFavorites->menu()->actions().first()->data().toString(), QStringLiteral("job3.export.custom"));
         auto *restoredScore = restored.findChild<QDockWidget *>("QualityDashboardDock");
         QVERIFY(!restoredScore->isFloating());
         QCOMPARE(restored.dockWidgetArea(restoredScore), Qt::BottomDockWidgetArea);
@@ -769,6 +772,54 @@ private:
     }
 
 };
+
+void TestProjectWorkflow::reopenedSpatialSelection()
+{
+    const QString path=qEnvironmentVariable("G1_GUI_SQLITE"), schema=qEnvironmentVariable("G1_GUI_SCHEMA");
+    if (path.isEmpty() && schema.isEmpty()) QSKIP("requires a spatial acceptance dataset");
+    app::DatabaseTable table;
+    table.providerKey=schema.isEmpty() ? "sqlite" : "postgresql";
+    table.path=path; table.schema=schema; table.crsAuthId="EPSG:4326";
+    table.host=qEnvironmentVariable("PGHOST"); table.port=qEnvironmentVariableIntValue("PGPORT");
+    table.userName=qEnvironmentVariable("PGUSER"); table.password=qEnvironmentVariable("PGPASSWORD");
+    table.database=qEnvironmentVariable("PGDATABASE"); table.keyColumn="fid"; table.geometryColumn="geom";
+    const bool tail=qEnvironmentVariableIsSet("G1_GUI_TAIL");
+    const QStringList names=tail ? QStringList{"points"} : QStringList{"points","lines","areas"};
+    const QVector<QPointF> locations=tail ? QVector<QPointF>{{105.00002,30}} :
+        QVector<QPointF>{{113.99,29.99},{114.02,30},{114.005,30.005}};
+    const QStringList types{"Point","LineString","MultiPolygon"};
+    const QStringList keys=tail ? QStringList{"name"} : QStringList{"geom","surface","addr:housenumber"};
+    const QStringList values=tail ? QStringList{"尾部控制点"} : QStringList{"几何标签","asphalt","七号"};
+    for (int i=0;i<names.size();++i) {
+        table.name=names[i]; table.wkbTypeName=types[i];
+        const auto layer=app::buildVectorLayer(table);
+        QVERIFY2(layer.scene,qPrintable(layer.error));
+        app::MapCanvasWidget canvas;
+        canvas.resize(840,600); canvas.setMapLayers({{table.name,layer.scene,7}});
+        app::FeatureInfoDock inspector(&canvas);
+        const auto p=locations[i];
+        const double span=tail ? 0.000014 : 0.03;
+        canvas.setBounds({true,p.y()-span,p.x()-span,p.y()+span,p.x()+span});
+        canvas.show();
+        QTest::qWait(250);
+        canvas.zoomIn(); canvas.zoomOut();
+        QTest::mouseClick(&canvas,Qt::LeftButton,Qt::NoModifier,QPoint(420,300));
+        auto *fields=inspector.findChild<QTableWidget *>("PickedFeatureDetails");
+        QVERIFY(fields);
+        auto hasField=[&]{
+            for(int r=0;r<fields->rowCount();++r)
+                if(fields->item(r,0) && fields->item(r,1) && fields->item(r,0)->text()==keys[i] && fields->item(r,1)->text()==values[i]) return true;
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(hasField(),3000);
+        const auto output=qEnvironmentVariable("G1_GUI_EVIDENCE");
+        if (!output.isEmpty()) {
+            const auto prefix=output+"/"+table.providerKey+"-"+(tail?"tail":table.name);
+            QVERIFY(canvas.grab().save(prefix+"-canvas.png"));
+            QVERIFY(inspector.grab().save(prefix+"-fields.png"));
+        }
+    }
+}
 
 int main(int argc, char **argv)
 {

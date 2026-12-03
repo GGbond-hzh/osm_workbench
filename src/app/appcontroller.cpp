@@ -490,7 +490,25 @@ QStringList AppController::unexportedModifiedLayers() const
     return names;
 }
 
+QStringList AppController::spatialExportSources() const
+{
+    auto sources = checkedExportFiles();
+    for (const auto &layer : m_vectorLayers)
+        if (layer.visible && layer.derived && layer.data) sources.append(layer.id);
+    return sources;
+}
+
+void AppController::exportSpatial(const osm::io::SpatialTarget &target)
+{
+    startExport(target.kind == osm::io::SpatialTarget::Spatialite ? target.path : tr("PostgreSQL %1:%2/%3 (%4)").arg(target.host).arg(target.port).arg(target.database, target.schema), &target);
+}
+
 void AppController::exportTo(const QUrl &saveUrl)
+{
+    startExport(saveUrl.isLocalFile() ? saveUrl.toLocalFile() : saveUrl.toString(), nullptr);
+}
+
+void AppController::startExport(const QString &outputPath, const osm::io::SpatialTarget *target)
 {
     // 以前这里是静默 return：用户点了导出、什么都没发生，而磁盘上留着上一次
     // 导出的内容（很可能是清洗前的），看上去就像「导出没生效」
@@ -498,7 +516,9 @@ void AppController::exportTo(const QUrl &saveUrl)
         emit exportFailed(tr("有任务正在运行（解析/检查/清洗/导出），请等它结束后再导出。"));
         return;
     }
-    const auto sources = checkedExportFiles();
+    const auto suffix = QFileInfo(outputPath).suffix().toLower();
+    const bool spatial = target || suffix == "geojson" || suffix == "sqlite";
+    const auto sources = (spatial || suffix == "osmnav") ? spatialExportSources() : checkedExportFiles();
     if (sources.isEmpty()) {
         emit exportFailed(tr("请先勾选左侧需要导出的文件图层。"));
         return;
@@ -509,7 +529,6 @@ void AppController::exportTo(const QUrl &saveUrl)
             return;
         }
     }
-    const QString outputPath = saveUrl.isLocalFile() ? saveUrl.toLocalFile() : saveUrl.toString();
     if (outputPath.isEmpty()) {
         emit exportFailed(tr("未选择导出文件"));
         return;
@@ -523,7 +542,8 @@ void AppController::exportTo(const QUrl &saveUrl)
         }
     }
     m_exportLayerIds.clear();
-    for (const auto &layer : m_fileLayers) if (layer.visible) m_exportLayerIds.append(layer.id);
+    if (!spatial && suffix != "osmnav")
+        for (const auto &layer : m_fileLayers) if (layer.visible) m_exportLayerIds.append(layer.id);
     const bool navigationExport = QFileInfo(outputPath).suffix().compare(
         QLatin1String("osmnav"), Qt::CaseInsensitive) == 0;
     setTaskPhase(navigationExport ? tr("导出标准化导航数据") : tr("导出文件"));
@@ -539,6 +559,17 @@ void AppController::exportTo(const QUrl &saveUrl)
     QHash<QString, std::shared_ptr<const osm::OsmData>> snapshots;
     for (const auto &layer : m_fileLayers)
         if (layer.visible && layer.editedData) snapshots.insert(layer.path, layer.editedData);
+    if (target) m_exportWorker->setSpatialTarget(*target);
+    QHash<QString, QString> crs;
+    if (spatial || suffix == "osmnav") {
+        for (const auto &layer : m_vectorLayers) {
+            if (!layer.visible || !layer.derived || !layer.data) continue;
+            snapshots.insert(layer.id, layer.data);
+            crs.insert(layer.id, layer.crsAuthId);
+        }
+    }
+    m_exportWorker->setLayerCrs(crs);
+    connect(m_exportWorker, &ExportWorker::reportReady, this, &AppController::spatialReport);
     m_exportWorker->setSnapshots(snapshots);
     m_exportWorker->setOutputFile(outputPath);
     m_exportThread = new QThread(this);

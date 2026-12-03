@@ -13,6 +13,7 @@
 // ============================================================================
 
 #pragma once
+#include "io/format/spatialexport.h"
 
 #include "data/osm/osmdata.h"
 #include "algo/qa/topologycheck.h"
@@ -114,6 +115,8 @@ public:
     osm::Bounds workspaceBounds(bool visibleOnly = false) const;
     bool activeLayerVisible() const;
     QStringList checkedExportFiles() const;
+    QStringList spatialExportSources() const;
+    void exportSpatial(const osm::io::SpatialTarget &target);
     // 含工作区修改（编辑/自动清洗）但没有勾选、因而不会被导出的图层文件名。
     // 「清洗完导出，结果还是原来的」有一半是这里来的：清洗的那个图层没勾上
     QStringList unexportedModifiedLayers() const;
@@ -262,6 +265,7 @@ signals:
     // 数据」只能靠它说清楚
     void exportFinished(const QString &path, double elapsedMs, qint64 nodes, qint64 ways,
                         qint64 relations, int workspaceLayers);
+    void spatialReport(const QString &report);
     void exportFailed(const QString &message);
     // 重投影图层：进度、完成、失败或取消
     void reprojectProgress(int percent);
@@ -362,6 +366,7 @@ private:
     bool m_busy = false;
     QString m_filePath;
     QVector<app::FileLayer> m_fileLayers;
+    void startExport(const QString &outputPath, const osm::io::SpatialTarget *target);
     QVector<app::VectorLayer> m_vectorLayers;
     QString m_activeLayerId;
     QStringList m_pendingFiles;
@@ -413,5 +418,3 @@ private:
     double m_cleanElapsedMs = 0.0;
     qint64 m_cleanPeakMemoryBytes = -1;
 };
-
-

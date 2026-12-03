@@ -1,0 +1,25 @@
+<osm version="0.6" generator="G1">
+<node id="1" lon="114" lat="30"></node>
+<node id="2" lon="114.04" lat="30"></node>
+<node id="3" lon="114.04" lat="30.04"></node>
+<node id="4" lon="114" lat="30.04"></node>
+<node id="5" lon="114.01" lat="30.01"></node>
+<node id="6" lon="114.02" lat="30.01"></node>
+<node id="7" lon="114.02" lat="30.02"></node>
+<node id="8" lon="114.01" lat="30.02"></node>
+<node id="9" lon="114.06" lat="30"></node>
+<node id="10" lon="114.08" lat="30"></node>
+<node id="11" lon="114.08" lat="30.02"></node>
+<node id="12" lon="114.06" lat="30.02"></node>
+<node id="13" lon="113.99" lat="29.99"><tag k="name" v="新站名"/><tag k="name:zh" v="新站名"/><tag k="amenity" v="bus_station"/><tag k="id" v="标签ID"/><tag k="geom" v="几何标签"/><tag k="empty" v=""/></node>
+<way id="100"><nd ref="13"/><nd ref="1"/><nd ref="2"/><tag k="name" v="测试路"/><tag k="highway" v="primary"/><tag k="oneway" v="yes"/><tag k="maxspeed" v="40"/><tag k="surface" v="asphalt"/></way>
+<way id="101"><nd ref="1"/><nd ref="4"/><tag k="highway" v="secondary"/></way>
+<way id="102"><nd ref="9"/><nd ref="10"/><nd ref="11"/><nd ref="12"/><nd ref="9"/><tag k="highway" v="tertiary"/><tag k="junction" v="roundabout"/></way>
+<way id="103"><nd ref="1"/><nd ref="999"/><nd ref="2"/><tag k="name" v="断路"/></way>
+<way id="201"><nd ref="1"/><nd ref="2"/><nd ref="3"/></way>
+<way id="202"><nd ref="1"/><nd ref="4"/><nd ref="3"/></way>
+<way id="203"><nd ref="5"/><nd ref="6"/><nd ref="7"/><nd ref="8"/><nd ref="5"/></way>
+<way id="204"><nd ref="9"/><nd ref="10"/><nd ref="11"/><nd ref="12"/><nd ref="9"/></way>
+<relation id="300"><member type="way" ref="203" role="inner"/><member type="way" ref="202" role="outer"/><member type="way" ref="204" role="outer"/><member type="way" ref="201" role="outer"/><tag k="type" v="multipolygon"/><tag k="building" v="yes"/><tag k="name" v="双院馆"/><tag k="addr:housenumber" v="七号"/></relation>
+<relation id="301"><member type="relation" ref="300" role="site"/><member type="relation" ref="301" role="self"/><tag k="type" v="site"/></relation>
+</osm>

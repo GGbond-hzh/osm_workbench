@@ -1,4 +1,6 @@
 #include "vectorlayers.h"
+#include <QJsonDocument>
+#include <QJsonObject>
 
 #include "io/provider/DataProvider.h"
 #include "io/provider/DataProviderRegistry.h"
@@ -491,7 +493,11 @@ VectorLayerResult buildVectorLayer(const DatabaseTable &table, std::atomic_bool 
     core::Feature feature;
     qint64 imported = 0;
     qint64 skipped = 0;
-    bool truncated = false;
+    const auto fields = provider->fields();
+    const int tagsField = fields.indexOf("osm_tags");
+    const bool exportedTags = tagsField >= 0 && fields.indexOf("source_id") >= 0 && fields.indexOf("osm_type") >= 0;
+    const int pageSize = 16384;
+    std::optional<qint64> after;
     bool cancelled = false;
     QString iterationError;
 
@@ -501,18 +507,16 @@ VectorLayerResult buildVectorLayer(const DatabaseTable &table, std::atomic_bool 
     // 表现为 Qt6Sql.dll 里的 0xC0000005（导入完成后立刻闪退）。
     // 顺带在 SQL 层就加上 LIMIT：否则 PostGIS 会把整表结果读到客户端，
     // 大表导入时内存会先被撑爆，而不是像这里一样稳定地截断。
-    {
-        auto iterator = provider->getFeatures(
-            core::FeatureRequest().setLimit(int(kMaxImportedFeatures)));
+    while (true) {
+        int received = 0;
+        auto iterator = provider->getFeatures(core::FeatureRequest().setPage(after, pageSize));
         while (iterator.nextFeature(feature)) {
             if (cancel && cancel->load(std::memory_order_relaxed)) {
                 cancelled = true;
                 break;
             }
-            if (imported >= kMaxImportedFeatures) {
-                truncated = true;
-                break;
-            }
+            ++received;
+            after = feature.id().value();
 
             const QByteArray wkb = feature.geometry().asWkb();
             WkbDecodeResult decoded;
@@ -523,8 +527,20 @@ VectorLayerResult buildVectorLayer(const DatabaseTable &table, std::atomic_bool 
                 continue;
             }
 
+            QVector<osm::Tag> tags;
+            const auto &attributes = feature.attributes();
+            if (exportedTags) {
+                const auto object = QJsonDocument::fromJson(attributes.value(tagsField).toString().toUtf8()).object();
+                for (auto it = object.begin(); it != object.end(); ++it)
+                    tags.append({it.key(), it.value().toString()});
+            } else {
+                for (int i = 0; i < fields.count() && i < attributes.size(); ++i)
+                    if (!attributes[i].isNull()) tags.append({fields.at(i).name(), attributes[i].toString()});
+            }
+            for (const auto &tag : tags) ++scene->tagKeyCounts[tag.key];
             const qint64 id = feature.id().value();
             for (const QPointF &point : std::as_const(decoded.points)) {
+                if (!tags.isEmpty()) scene->pointTags.insert(scene->points.size(), tags);
                 scene->points.append(point);
                 scene->pointIds.append(id);
             }
@@ -533,6 +549,7 @@ VectorLayerResult buildVectorLayer(const DatabaseTable &table, std::atomic_bool 
             if (decoded.hasArea && !decoded.areas.isEmpty()) {
                 MapFeature mapFeature;
                 mapFeature.id = id;
+                mapFeature.tags = tags;
                 mapFeature.path = decoded.areas;
                 mapFeature.path.setFillRule(Qt::OddEvenFill);
                 mapFeature.bounds = decoded.areas.boundingRect();
@@ -545,6 +562,7 @@ VectorLayerResult buildVectorLayer(const DatabaseTable &table, std::atomic_bool 
             if (decoded.hasLine && !decoded.lines.isEmpty()) {
                 MapFeature mapFeature;
                 mapFeature.id = id;
+                mapFeature.tags = tags;
                 mapFeature.path = decoded.lines;
                 mapFeature.bounds = decoded.lines.boundingRect();
                 mapFeature.style = MapFeature::Generic;
@@ -557,6 +575,7 @@ VectorLayerResult buildVectorLayer(const DatabaseTable &table, std::atomic_bool 
         }
         iterationError = iterator.lastError();
         iterator.close();
+        if (cancelled || !iterationError.isEmpty() || received < pageSize) break;
     }   // 迭代器在这里析构，之后才允许关连接
     provider->close();
 
@@ -585,10 +604,6 @@ VectorLayerResult buildVectorLayer(const DatabaseTable &table, std::atomic_bool 
     result.importedCount = imported;
     result.skippedCount = skipped;
     QStringList notes;
-    if (truncated) {
-        notes.append(QStringLiteral("要素超过 %1 个，只导入前 %1 个，其余未显示。")
-                         .arg(kMaxImportedFeatures));
-    }
     if (skipped > 0)
         notes.append(QStringLiteral("%1 个要素几何为空或无法解析，已跳过。").arg(skipped));
     if (!notes.isEmpty())

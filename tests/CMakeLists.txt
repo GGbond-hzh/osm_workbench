@@ -359,8 +359,11 @@ if(WIN32)
 
     # ENVIRONMENT 属性是列表；把 PATH 内部的 ';' 转义，避免被拆成多个条目。
     string(REPLACE ";" "\\;" _osm_path_escaped "${_osm_path}")
+    get_target_property(_osm_qt_core Qt6::Core LOCATION)
+    get_filename_component(_osm_qt_bin "${_osm_qt_core}" DIRECTORY)
+    get_filename_component(_osm_qt_root "${_osm_qt_bin}" DIRECTORY)
     set_tests_properties(${_osm_all_tests} PROPERTIES
-        ENVIRONMENT "PATH=${_osm_path_escaped}")
+        ENVIRONMENT "PATH=${_osm_path_escaped};QT_QPA_PLATFORM_PLUGIN_PATH=${_osm_qt_root}/plugins/platforms;QT_QPA_FONTDIR=$ENV{WINDIR}/Fonts")
 endif()
 
 # 临时开发工具：把地图渲染成 PNG，目视检查标注效果。

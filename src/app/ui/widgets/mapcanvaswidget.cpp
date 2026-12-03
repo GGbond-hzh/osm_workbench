@@ -996,7 +996,7 @@ void MapCanvasWidget::pickElement(const QPointF &pixel)
         const auto &layer = layers[order];
         if (!layer.scene) continue;
         const auto &scene = *layer.scene;
-        if ((layer.elements & 1) && m_layers[0] && (scene.points.size() < 2000 || m_zoom >= 8)) {
+        if ((layer.elements & 1) && m_layers[0] && (scene.densePoints || scene.points.size() < 2000 || m_zoom >= 8)) {
             for (int index : scene.queryPoints(query)) {
                 if (index >= scene.pointIds.size()) continue;
                 const auto delta = transform.map(scene.points[index]) - pixel;

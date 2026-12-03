@@ -18,6 +18,8 @@
 #include <atomic>
 #include "data/osm/osmdata.h"
 #include <memory>
+#include <optional>
+#include "io/format/spatialexport.h"
 
 // 导出工作对象：在后台线程全量解析源文件，并导出为 .osmx、.json 或 .osmnav。
 // 与 ParseWorker 的区别：不做 summaryOnly——导出需要完整要素数据。
@@ -31,6 +33,8 @@ public:
     void setSourceFile(const QString &path);
     void setSourceFiles(const QStringList &paths);
     void setSnapshots(const QHash<QString, std::shared_ptr<const osm::OsmData>> &data) { m_snapshots = data; }
+    void setSpatialTarget(const osm::io::SpatialTarget &target) { m_target = target; }
+    void setLayerCrs(const QHash<QString, QString> &crs) { m_crs = crs; }
     void setOutputFile(const QString &path);
 
 public slots:
@@ -38,6 +42,7 @@ public slots:
     void cancel();
 
 signals:
+    void reportReady(const QString &report);
     void progressChanged(int percent);
     // nodes/ways/relations 是真正写进文件的要素数量，workspaceLayers 是其中来自
     // 工作区快照（编辑/自动清洗结果）的图层数。用户「清洗完导出，怎么确认拿到
@@ -48,6 +53,8 @@ signals:
 
 private:
     QHash<QString, std::shared_ptr<const osm::OsmData>> m_snapshots;
+    std::optional<osm::io::SpatialTarget> m_target;
+    QHash<QString, QString> m_crs;
     QStringList m_sourcePaths;
     QString m_outputPath;
     std::atomic_bool m_cancel{false};
