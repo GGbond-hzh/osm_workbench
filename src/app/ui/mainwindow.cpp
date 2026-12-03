@@ -29,6 +29,7 @@
 #include "vectorlayers.h"
 #include "data/geometry/CrsCatalog.h"
 #include "ui/dialogs/databaseconnectdialog.h"
+#include "ui/dialogs/batchprocessdialog.h"
 #include "ui/dialogs/layerpropertiesdialog.h"
 #include "ui/dialogs/reprojectdialog.h"
 #include "ui/docks/coordinatedock.h"
@@ -894,6 +895,7 @@ void MainWindow::registerHandlers()
         { QStringLiteral("tool.zoomout"), [this] { m_canvas->setTool(MapCanvasWidget::Tool::ZoomOut); } },
         { QStringLiteral("file.new"), [this] { actNewWorkspace(); } },
         { QStringLiteral("file.open"), [this] { actOpenFile(); } },
+        { QStringLiteral("job4.batch.process"), [this] { actBatchProcess(); } },
         { QStringLiteral("file.open.navigation"), [this] { actOpenNavigation(); } },
         { QStringLiteral("file.project.open"), [this] { actOpenProject(); } },
         { QStringLiteral("file.project.save"), [this] { actSaveProject(); } },
@@ -1135,6 +1137,32 @@ void MainWindow::actOpenFile()
            "所有文件 (*)"));
     if (!paths.isEmpty())
         loadFiles(paths);
+}
+
+void MainWindow::actBatchProcess()
+{
+    if (m_ctrl->busy()) {
+        setStatusText(tr("请等待当前任务结束后再进行批量处理"), QStringLiteral("accent"));
+        return;
+    }
+    QVector<BatchLayerInput> layers;
+    for (const FileLayer &layer : m_ctrl->fileLayers()) {
+        BatchLayerInput input;
+        input.layerId = layer.id;
+        input.displayName = QFileInfo(layer.path).fileName();
+        input.sourcePath = layer.path;
+        input.snapshot = layer.editedData;
+        input.qualityOptions = layer.qualityOptions;
+        input.hasUnsavedChanges = layer.unsaved;
+        layers.append(std::move(input));
+    }
+    if (layers.isEmpty()) {
+        showNotice(this, QMessageBox::Information, tr("批量处理"),
+                   tr("当前工作区没有文件图层。请先通过「打开 OSM 文件…」添加图层。"));
+        return;
+    }
+    BatchProcessDialog dialog(layers, this);
+    dialog.exec();
 }
 
 // ============================================================================
@@ -3227,6 +3255,7 @@ void MainWindow::updateActionStates()
     setEnabled("job2.attr.roadname", !busy && hasStats);
     setEnabled("job2.attr.roadclass", !busy && hasStats);
     setEnabled("job2.attr.oneway", !busy && hasStats);
+    setEnabled("job4.batch.process", !busy && !m_ctrl->fileLayers().isEmpty());
     // 规划中的功能始终可点（需求：按钮先摆出来，点击查看规划说明），
     // 因此这里不把 busy 状态传播给它们。
 }

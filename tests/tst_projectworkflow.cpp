@@ -143,6 +143,9 @@ private slots:
         QVERIFY(!visibleTools().contains(QStringLiteral("edit.session")));
         QVERIFY(visibleTools().contains(QStringLiteral("job3.export.geojson")));
         QVERIFY(visibleTools().contains(QStringLiteral("job4.batch.process")));
+        const auto *batchSpec = app::FeatureCatalog::find(QStringLiteral("job4.batch.process"));
+        QVERIFY(batchSpec);
+        QVERIFY(batchSpec->status == app::FeatureStatus::Implemented);
         search->setText(QStringLiteral("道路名称"));
         QCOMPARE(visibleTools(), QStringList{QStringLiteral("job2.attr.roadname")});
         search->setText(QStringLiteral("拓扑检查"));
