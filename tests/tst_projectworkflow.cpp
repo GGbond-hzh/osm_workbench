@@ -112,12 +112,27 @@ private slots:
         auto *search = toolbox->findChild<QLineEdit *>("ToolboxSearch"); QVERIFY(search);
         auto *score = window.findChild<QDockWidget *>("QualityDashboardDock"); QVERIFY(score);
         auto *editor = window.findChild<QDockWidget *>("EditorDock"); QVERIFY(editor);
+        auto *overview = window.findChild<QDockWidget *>("OverviewDock"); QVERIFY(overview);
+        auto *allChecks = window.findChild<QDockWidget *>("AllChecksDock"); QVERIFY(allChecks);
+        auto *tags = window.findChild<QDockWidget *>("TagDistributionDock"); QVERIFY(tags);
+        auto *properties = window.findChild<QDockWidget *>("PropertiesDock"); QVERIFY(properties);
+        auto *featureInfo = window.findChild<QDockWidget *>("FeatureInfoDock"); QVERIFY(featureInfo);
+        // 五类顶部组件默认统一停靠在右侧，质量/编辑/检查是隐藏标签
         QCOMPARE(window.dockWidgetArea(toolbox), Qt::RightDockWidgetArea);
-        QVERIFY(score->isFloating()); QVERIFY(editor->isFloating());
+        QCOMPARE(window.dockWidgetArea(overview), Qt::RightDockWidgetArea);
+        QCOMPARE(window.dockWidgetArea(score), Qt::RightDockWidgetArea);
+        QCOMPARE(window.dockWidgetArea(editor), Qt::RightDockWidgetArea);
+        QCOMPARE(window.dockWidgetArea(allChecks), Qt::RightDockWidgetArea);
+        QVERIFY(!score->isFloating()); QVERIFY(!editor->isFloating());
         QVERIFY(!score->isVisible()); QVERIFY(!editor->isVisible());
-        QVERIFY(!window.tabifiedDockWidgets(toolbox).contains(score));
-        QVERIFY(!window.tabifiedDockWidgets(window.findChild<QDockWidget *>("LayersDock"))
-                     .contains(window.findChild<QDockWidget *>("OverviewDock")));
+        QVERIFY(!allChecks->isVisible());
+        // 隐藏标签要用 show() 之后才能从 tabifiedDockWidgets() 里看到
+        for (QDockWidget *info : {tags, properties, featureInfo}) {
+            info->show();
+            QVERIFY(window.tabifiedDockWidgets(overview).contains(info));
+            QCOMPARE(window.dockWidgetArea(info), Qt::RightDockWidgetArea);
+            info->hide();
+        }
         QCOMPARE(window.findChildren<QToolBar *>().size(), 2);
         const auto visibleTools = [&] {
             QStringList ids;
@@ -130,7 +145,7 @@ private slots:
         };
         int processingTools = 0;
         for (const auto &spec : app::FeatureCatalog::all()) {
-            if (!spec.id.startsWith(QLatin1String("edit.")) &&
+            if (spec.toolboxVisible && !spec.id.startsWith(QLatin1String("edit.")) &&
                 (spec.job == app::FeatureJob::Job2CleanQa || spec.job == app::FeatureJob::Job3GeoExport ||
                  spec.job == app::FeatureJob::Job4Toolkit)) {
                 ++processingTools;
@@ -141,8 +156,15 @@ private slots:
         QVERIFY(!visibleTools().contains(QStringLiteral("file.open")));
         QVERIFY(!visibleTools().contains(QStringLiteral("tool.pan")));
         QVERIFY(!visibleTools().contains(QStringLiteral("edit.session")));
-        QVERIFY(visibleTools().contains(QStringLiteral("job3.export.geojson")));
+        QVERIFY(!visibleTools().contains(QStringLiteral("job3.export.geojson")));
+        QVERIFY(!visibleTools().contains(QStringLiteral("job3.format.spec")));
+        QVERIFY(!visibleTools().contains(QStringLiteral("file.export.normalized")));
+        QVERIFY(!visibleTools().contains(QStringLiteral("job4.ux.guide")));
+        QVERIFY(!visibleTools().contains(QStringLiteral("job4.docs.manual")));
         QVERIFY(visibleTools().contains(QStringLiteral("job4.batch.process")));
+        const auto *batchSpec = app::FeatureCatalog::find(QStringLiteral("job4.batch.process"));
+        QVERIFY(batchSpec);
+        QVERIFY(batchSpec->status == app::FeatureStatus::Implemented);
         search->setText(QStringLiteral("道路名称"));
         QCOMPARE(visibleTools(), QStringList{QStringLiteral("job2.attr.roadname")});
         search->setText(QStringLiteral("拓扑检查"));
@@ -153,10 +175,13 @@ private slots:
         search->clear();
         QCOMPARE(visibleTools().size(), processingTools);
         auto *openScore = window.findChild<QAction *>("OpenComponent_QualityDashboardDock"); QVERIFY(openScore);
-        openScore->trigger(); QVERIFY(score->isVisible()); QVERIFY(score->isFloating());
+        openScore->trigger(); QVERIFY(score->isVisible()); QVERIFY(!score->isFloating());
+        QCOMPARE(window.dockWidgetArea(score), Qt::RightDockWidgetArea);
         score->close(); QVERIFY(!openScore->isChecked());
         auto *openEditor = window.findChild<QAction *>("OpenComponent_EditorDock"); QVERIFY(openEditor);
         openEditor->trigger(); QVERIFY(editor->isVisible());
+        QVERIFY(!editor->isFloating());
+        QCOMPARE(window.dockWidgetArea(editor), Qt::RightDockWidgetArea);
         QVERIFY(!controller.editing()); // opening a component does not start a data operation
         editor->close();
         QAction *pan = nullptr;
@@ -166,9 +191,9 @@ private slots:
         auto *workspaceBar = window.findChild<QToolBar *>("ToolBar_workspace"); QVERIFY(workspaceBar);
         QVERIFY(workspaceBar->actions().contains(pan));
         pan->trigger(); QVERIFY(pan->isChecked());
-        search->setText(QStringLiteral("GeoJSON"));
-        QCOMPARE(visibleTools(), QStringList{QStringLiteral("job3.export.geojson")});
-        search->setText(QStringLiteral("可配置文本导出"));
+        // 批量处理已实现，点它会开批量对话框；规划对话框/收藏仍用未实现的「数据对比」
+        search->setText(QStringLiteral("数据对比"));
+        QCOMPARE(visibleTools(), QStringList{QStringLiteral("job4.compare.diff")});
         bool plannedDialogOpened = false;
         QTimer::singleShot(0, &window, [&] {
             if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
@@ -180,23 +205,34 @@ private slots:
         auto *favorite = toolbox->findChild<QToolButton *>("ToggleToolFavorite"); QVERIFY(favorite);
         favorite->click();
         auto *favorites = toolbox->findChild<QToolButton *>("FavoriteTools"); QVERIFY(favorites);
-        QCOMPARE(favorites->menu()->actions().first()->data().toString(), QStringLiteral("job3.export.custom"));
+        QCOMPARE(favorites->menu()->actions().first()->data().toString(), QStringLiteral("job4.compare.diff"));
         auto *recent = toolbox->findChild<QToolButton *>("RecentTools"); QVERIFY(recent);
-        QTRY_COMPARE(recent->menu()->actions().first()->data().toString(), QStringLiteral("job3.export.custom"));
+        QTRY_COMPARE(recent->menu()->actions().first()->data().toString(), QStringLiteral("job4.compare.diff"));
         search->clear();
+        // 帮助菜单收编了操作引导与用户手册（仍是规划条目）
+        auto *helpMenu = window.findChild<QMenu *>(QStringLiteral("HelpMenu"));
+        QVERIFY(helpMenu);
+        QStringList helpIds;
+        for (auto *action : helpMenu->actions())
+            helpIds.append(action->data().toString());
+        QVERIFY(helpIds.contains(QStringLiteral("job4.ux.guide")));
+        QVERIFY(helpIds.contains(QStringLiteral("job4.docs.manual")));
+
         // Save and restore the user's choice to dock a component independently.
         score->setFloating(false); window.addDockWidget(Qt::BottomDockWidgetArea, score); score->show();
         QVERIFY(window.close());
         AppController restoredController;
         app::MainWindow restored(&restoredController); restored.show();
         auto *restoredFavorites = restored.findChild<QToolButton *>("FavoriteTools"); QVERIFY(restoredFavorites);
-        QCOMPARE(restoredFavorites->menu()->actions().first()->data().toString(), QStringLiteral("job3.export.custom"));
+        QCOMPARE(restoredFavorites->menu()->actions().first()->data().toString(), QStringLiteral("job4.compare.diff"));
         auto *restoredScore = restored.findChild<QDockWidget *>("QualityDashboardDock");
         QVERIFY(!restoredScore->isFloating());
         QCOMPARE(restored.dockWidgetArea(restoredScore), Qt::BottomDockWidgetArea);
         for (auto *action : restored.findChildren<QAction *>())
             if (action->data().toString() == QLatin1String("view.resetlayout")) { action->trigger(); break; }
-        QVERIFY(restoredScore->isFloating()); QVERIFY(!restoredScore->isVisible());
+        QVERIFY(!restoredScore->isFloating());
+        QCOMPARE(restored.dockWidgetArea(restoredScore), Qt::RightDockWidgetArea);
+        QVERIFY(!restoredScore->isVisible());
         QSettings().clear();
     }
 

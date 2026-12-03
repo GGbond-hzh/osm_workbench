@@ -136,6 +136,7 @@ private:
     // 已实现功能的处理器（在 registerHandlers() 中登记）
     void actNewWorkspace();
     void actOpenFile();
+    void actBatchProcess();
     void actOpenNavigation();
     // ---- 工程文件（.osmwp）----
     void actOpenProject();
@@ -188,6 +189,10 @@ private:
     void actParse();
     void actCancel();
     void actExport(const QString &format); // "osmx" | "json" | "osmnav" | 空=对话框选择
+    // 右键图层导出：format 是 osmx/json/osmnav/csv 或 job3.* 的规划/说明条目
+    void actExportLayer(const QString &layerId, const QString &format);
+    // 统一导出入口：layerIds 为空 = 左侧勾选的全部文件图层；否则只导出这些 id
+    void exportFileLayers(const QStringList &layerIds, const QString &format);
     // ---- 地图编辑（菜单 / 快捷键 / 画布右键菜单共用的处理器）----
     void actCopyFeature();
     void actCutFeature();
@@ -240,6 +245,7 @@ private:
     void startReprojection(const QString &layerId, const QString &crsAuthId);
     // 图层列表右键「导出图层…」：选目标文件后交给控制器的后台任务
     void actExportVectorLayer(const QString &layerId);
+    void actExportVectorLayerAs(const QString &layerId, const QString &format);
     void setStatusText(const QString &text, const QString &colorName);
     void addRecentFile(const QString &path);
     void rebuildRecentMenu();

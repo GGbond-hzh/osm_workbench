@@ -97,6 +97,36 @@ target_link_libraries(tst_exportworker PRIVATE osm_core Qt6::Test)
 target_compile_definitions(tst_exportworker PRIVATE
     SAMPLE_OSM_PATH="${CMAKE_SOURCE_DIR}/data/sample/sample.osm")
 
+# 多图层批处理：直接同步运行工作对象，覆盖跨文件汇总、清洗、投影与产物写出。
+qt_add_executable(tst_batchprocess
+    tst_batchprocess.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/batchprocessworker.cpp
+)
+target_include_directories(tst_batchprocess PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_batchprocess PRIVATE osm_core Qt6::Test)
+target_compile_definitions(tst_batchprocess PRIVATE
+    SAMPLE_OSM_PATH="${CMAKE_SOURCE_DIR}/data/sample/sample.osm"
+    TOPOLOGY_SAMPLE_PATH="${CMAKE_SOURCE_DIR}/data/sample/topology_sample.osm")
+if(WIN32)
+    target_link_libraries(tst_batchprocess PRIVATE psapi)
+endif()
+add_test(NAME tst_batchprocess COMMAND tst_batchprocess)
+
+qt_add_executable(tst_batchprocessdialog
+    tst_batchprocessdialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/batchprocessworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/dialogs/batchprocessdialog.cpp
+)
+target_include_directories(tst_batchprocessdialog PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_batchprocessdialog PRIVATE osm_core Qt6::Test Qt6::Widgets)
+target_compile_definitions(tst_batchprocessdialog PRIVATE
+    SAMPLE_OSM_PATH="${CMAKE_SOURCE_DIR}/data/sample/sample.osm"
+    TOPOLOGY_SAMPLE_PATH="${CMAKE_SOURCE_DIR}/data/sample/topology_sample.osm")
+if(WIN32)
+    target_link_libraries(tst_batchprocessdialog PRIVATE psapi)
+endif()
+add_test(NAME tst_batchprocessdialog COMMAND tst_batchprocessdialog -platform offscreen)
+
 # 编辑模型：撤销补丁、粘贴请求与三类删除都是纯函数，直接编译 app 侧实现，
 # 不需要控制器或界面（右键菜单背后就是这几个函数）。
 qt_add_executable(tst_editmodel
@@ -184,6 +214,7 @@ qt_add_executable(tst_layers
     ${CMAKE_SOURCE_DIR}/src/app/allchecksworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/attributeworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/filelayers.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/featurecatalog.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/docks/allchecksdock.cpp
     ${CMAKE_SOURCE_DIR}/src/app/parseworker.cpp
     ${CMAKE_SOURCE_DIR}/src/app/exportworker.cpp

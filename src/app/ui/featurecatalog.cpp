@@ -422,14 +422,14 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     // ------------------------------------------------------------------
     // 工具 / 工具与效率（第4次作业）
     // ------------------------------------------------------------------
-    add(D(F(QStringLiteral("job4.batch.process"), tr("批量处理…"), g4, Plan, J4,
+    add(D(F(QStringLiteral("job4.batch.process"), tr("批量处理…"), g4, Impl, J4,
              {}, {}, 10),
           tr("一次选择多个文件，按同一处理流程批量执行"),
-          tr("用 QThreadPool + QRunnable 并发：每个文件作为独立任务在后台执行选定"
-             "流程（解析→清洗→质检→坐标转换→导出），用 QAtomicInt 统计完成数以"
-             "驱动主线程进度条；单任务失败不中断整批，最终汇总为一份批次报告。"
-             "并发度默认取 min(CPU 核数, 4)，避免多个大文件同时解析把内存打满。"),
-          tr("批次处理报告（每文件结果 / 耗时 / 峰值内存）+ 批量产物"),
+          tr("多选左侧文件图层后，统一执行拓扑检查、道路属性检查、四维质量评分、"
+             "自动清洗和坐标转换；单图层失败不中断整批。后台按图层顺序执行，复用"
+             "单图层工具的核心算法。每个图层优先使用工作区中的编辑/清洗结果，否则"
+             "读取源文件；处理后的坐标数据可按 OSMX 或 JSON 另存，源文件不改动。"),
+          tr("批次 CSV 报告（每图层质量、检查数、清洗量、耗时与输出路径）+ 可选处理后图层"),
           { QStringLiteral("src/app/ui"), QStringLiteral("src/core") }));
     add(D(F(QStringLiteral("job4.compare.diff"), tr("数据对比…"), g4, Plan, J4,
              {}, {}, 20),
@@ -448,7 +448,7 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              "的耗时与峰值内存）以便回归对比。"),
           tr("性能配置面板 + 配置持久化 + 基线对比记录"),
           { QStringLiteral("src/app/ui"), QStringLiteral("src/core") }));
-    add(D(F(QStringLiteral("job4.ux.guide"), tr("操作引导"), g4, Plan, J4,
+    add(D(F(QStringLiteral("job4.ux.guide"), tr("操作引导"), kHelp, Plan, J4,
              {}, {}, 40),
           tr("首次启动时的分步操作引导"),
           tr("用浮层引导用户走完「打开文件 → 解析 → 查看统计 → 导出」主流程，引"
@@ -456,7 +456,7 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              "勾选「不再提示」后写入 QSettings。"),
           tr("分步引导浮层（含跳过与不再提示）"),
           { QStringLiteral("src/app/ui") }));
-    add(D(F(QStringLiteral("job4.docs.manual"), tr("生成用户手册"), g4, Plan, J4,
+    add(D(F(QStringLiteral("job4.docs.manual"), tr("生成用户手册"), kHelp, Plan, J4,
              {}, {}, 50),
           tr("从功能目录自动生成用户手册文档"),
           tr("遍历 FeatureCatalog，按作业分组输出每个功能的名称、说明、快捷键与实"
@@ -521,6 +521,22 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     add(D(F(QStringLiteral("help.about"), tr("关于 OSM Workbench"), kHelp, Impl, NoJob,
              QStringLiteral("about"), {}, 40),
           tr("版本、构建信息与工程说明")));
+
+    // 这些条目已迁移到图层右键菜单或帮助菜单，不再占用工具箱分组：
+    // 导出项（OSMX/JSON/导航数据、格式说明、规划中的 GeoJSON/SQLite/自定义）
+    // 与作业4的两项文档/引导工具。job 保持不变，路线图分组不受影响。
+    const QStringList hiddenFromToolbox = {
+        QStringLiteral("file.export.normalized"),
+        QStringLiteral("job3.format.spec"),
+        QStringLiteral("job3.export.geojson"),
+        QStringLiteral("job3.export.sqlite"),
+        QStringLiteral("job3.export.custom"),
+        QStringLiteral("job4.ux.guide"),
+        QStringLiteral("job4.docs.manual"),
+    };
+    for (auto &spec : v)
+        if (hiddenFromToolbox.contains(spec.id))
+            spec.toolboxVisible = false;
 
     return v;
 }

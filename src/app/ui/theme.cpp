@@ -3,8 +3,8 @@
 // 所属：src/app/ui（osm_workbench 可执行目标）
 //
 // 作用：实现 Theme::forMode() 与主题模式的字符串互转。
-// 思路：色值直接沿用原 QML 主题（Main.qml:42-60），保证重做后视觉延续；
-//       深浅两套一一对应，只有色值不同，无结构差异。
+// 思路：以软件 logo 的钴蓝（#1A5EFF）+ 白色为主色，浅色主题是白底/浅蓝灰
+//       分隔，深色主题用 logo 上的深海军蓝做底；两套语义角色一一对应。
 // 调用：ThemeManager::setMode() 内部调用 forMode()。
 // ============================================================================
 
@@ -17,30 +17,59 @@ Theme Theme::forMode(ThemeMode mode)
     const bool d = (mode == ThemeMode::Dark);
     Theme t;
 
-    t.bg0 = QColor(d ? "#1e1e1e" : "#f1f2f4");
-    t.bg1 = QColor(d ? "#252526" : "#fafafa");
-    t.bg2 = QColor(d ? "#2d2d30" : "#ffffff");
-    t.bg3 = QColor(d ? "#333337" : "#eef0f3");
-    t.bg4 = QColor(d ? "#3a3a3f" : "#e3e6ea");
+    // 取自软件 logo 的钴蓝 + 白色系：浅色主题是白底/浅灰蓝分隔 + 钴蓝强调；
+    // 深色主题用 logo 上的深海军蓝做底，强调色仍保持钴蓝家族。
+    if (d) {
+        t.bg0 = QColor("#0b1220");
+        t.bg1 = QColor("#111a2b");
+        t.bg2 = QColor("#17233a");
+        t.bg3 = QColor("#1e2d47");
+        t.bg4 = QColor("#273a59");
 
-    t.line = QColor(d ? "#414146" : "#d5d8dd");
-    t.lineSoft = QColor(d ? "#333338" : "#e8eaed");
+        t.line = QColor("#32496b");
+        t.lineSoft = QColor("#24364f");
 
-    t.text0 = QColor(d ? "#ededed" : "#202124");
-    t.text1 = QColor(d ? "#c9c9c9" : "#45474b");
-    t.text2 = QColor(d ? "#999999" : "#75787e");
-    t.text3 = QColor(d ? "#777777" : "#9a9da3");
+        t.text0 = QColor("#eaf1fb");
+        t.text1 = QColor("#c5d3e6");
+        t.text2 = QColor("#8ea3bf");
+        t.text3 = QColor("#6b809d");
 
-    t.accent = QColor(d ? "#ff7c34" : "#e8620c");
-    t.accentSoft = QColor(d ? "#3b2a21" : "#fbe9dc");
-    t.blue = QColor(d ? "#4aa8ff" : "#1976d2");
-    t.blueSoft = QColor(d ? "#213244" : "#e3f0fb");
-    t.green = QColor(d ? "#67cf7a" : "#218739");
-    t.greenSoft = QColor(d ? "#223628" : "#e5f4e9");
-    t.yellow = QColor(d ? "#f2c94c" : "#a77900");
-    t.red = QColor(d ? "#ef6a64" : "#c63c36");
-    t.purple = QColor(d ? "#b48cff" : "#7048b6");
-    t.cyan = QColor(d ? "#4fd1c5" : "#087f78");
+        t.accent = QColor("#3b7bff");       // 深底上的钴蓝，保证可读性
+        t.accentSoft = QColor("#142b57");
+        t.blue = QColor("#5abffe");
+        t.blueSoft = QColor("#12314a");
+        t.green = QColor("#2dc579");
+        t.greenSoft = QColor("#123326");
+        t.yellow = QColor("#fec42f");
+        t.red = QColor("#fe4a50");
+        t.purple = QColor("#a78bfa");
+        t.cyan = QColor("#4fd1c5");
+    } else {
+        t.bg0 = QColor("#eef2f8");          // 画布/窗口最外层
+        t.bg1 = QColor("#f7f9fc");          // 面板内容
+        t.bg2 = QColor("#ffffff");          // 输入框、菜单、工具栏
+        t.bg3 = QColor("#eaf0f8");          // 表头、组框标题、按钮
+        t.bg4 = QColor("#dce6f5");          // 悬停/高亮底
+
+        t.line = QColor("#d5deeb");
+        t.lineSoft = QColor("#e8eef7");
+
+        t.text0 = QColor("#1d2a37");
+        t.text1 = QColor("#3b4a5c");
+        t.text2 = QColor("#6b7a8f");
+        t.text3 = QColor("#9aa8ba");
+
+        t.accent = QColor("#1a5eff");       // logo 主色：钴蓝
+        t.accentSoft = QColor("#e6edff");
+        t.blue = QColor("#1171e6");
+        t.blueSoft = QColor("#e3f0ff");
+        t.green = QColor("#0e9d56");
+        t.greenSoft = QColor("#e3f7ed");
+        t.yellow = QColor("#b77900");
+        t.red = QColor("#d92d32");
+        t.purple = QColor("#5b4bc4");
+        t.cyan = QColor("#0b8fa3");
+    }
 
     return t;
 }

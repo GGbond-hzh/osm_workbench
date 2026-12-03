@@ -126,10 +126,13 @@ public:
     bool activeLayerVisible() const;
     QStringList checkedExportFiles() const;
     QStringList spatialExportSources() const;
-    void exportSpatial(const osm::io::SpatialTarget &target);
+    // layerIds 为空 = 导出左侧勾选/可见图层；非空 = 只导出这些文件图层
+    void exportSpatial(const osm::io::SpatialTarget &target, const QStringList &layerIds = {});
     // 含工作区修改（编辑/自动清洗）但没有勾选、因而不会被导出的图层文件名。
     // 「清洗完导出，结果还是原来的」有一半是这里来的：清洗的那个图层没勾上
     QStringList unexportedModifiedLayers() const;
+    // 该文件图层是否可以导出（已解析成功、有完整数据）
+    bool fileLayerExportable(const QString &layerId) const;
 
     bool editing() const { return m_editing; }
     std::shared_ptr<const osm::OsmData> editableData() const;
@@ -186,6 +189,9 @@ public:
     Q_INVOKABLE void clearStatistics();
     // 合并导出左侧勾选的完整文件到目标路径（.osmx / .json / .osmnav）
     Q_INVOKABLE void exportTo(const QUrl &saveUrl);
+    // 只导出指定文件图层（图层右键菜单用），不要求左侧勾选；自动带上工作区
+    // 编辑/清洗快照，源文件不改。
+    Q_INVOKABLE void exportLayerTo(const QString &layerId, const QUrl &saveUrl);
     // 重投影图层（对应 QGIS 的 Reproject Layer）：把 layerId 这一层的全部数据
     // 换算到目标坐标系（core::crsCatalog 的 authId），结果作为一张完整的只读
     // 内存图层加入左侧列表；这一步不写盘。有工作区编辑/清洗结果时转的是那份
@@ -333,6 +339,7 @@ private slots:
 private:
     void finishThread();
     void finishExportThread();
+    // 公共导出路径：按 layerIds 收集源文件/快照并启动 ExportWorker
     void finishReprojectThread();
     void finishLayerExportThread();
     void finishTopologyThread();
@@ -378,7 +385,9 @@ private:
     bool m_busy = false;
     QString m_filePath;
     QVector<app::FileLayer> m_fileLayers;
-    void startExport(const QString &outputPath, const osm::io::SpatialTarget *target);
+    // layerIds 非空 = 只导出这些文件图层（图层右键菜单）；为空 = 按勾选/空间导出规则
+    void startExport(const QString &outputPath, const osm::io::SpatialTarget *target,
+                     const QStringList &layerIds = {});
     QVector<app::VectorLayer> m_vectorLayers;
     core::DataProviderRegistry m_providerRegistry;
     QString m_activeLayerId;

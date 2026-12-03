@@ -61,6 +61,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     topologyworker.h
     cleanworker.cpp
     cleanworker.h
+    batchprocessworker.cpp
+    batchprocessworker.h
 
     # ---- Browser ----
     browser/browserdrag.cpp
@@ -106,6 +108,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/dialogs/layerpropertiesdialog.h
     ui/dialogs/reprojectdialog.cpp
     ui/dialogs/reprojectdialog.h
+    ui/dialogs/batchprocessdialog.cpp
+    ui/dialogs/batchprocessdialog.h
 
     # ---- 自绘控件 ----
     ui/widgets/mapcanvaswidget.cpp

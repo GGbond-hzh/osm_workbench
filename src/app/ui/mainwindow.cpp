@@ -29,6 +29,7 @@
 #include "vectorlayers.h"
 #include "data/geometry/CrsCatalog.h"
 #include "ui/dialogs/databaseconnectdialog.h"
+#include "ui/dialogs/batchprocessdialog.h"
 #include "ui/dialogs/layerpropertiesdialog.h"
 #include "ui/dialogs/pluginmanagerdialog.h"
 #include "ui/dialogs/reprojectdialog.h"
@@ -131,7 +132,7 @@ constexpr int kMarkerBudgetPerType = 1000;
 constexpr int kMinimumWidth = 900;
 constexpr int kMinimumHeight = 520;
 
-// 状态栏左侧的状态圆点：空闲灰、忙碌橙、成功绿、失败红
+// 状态栏左侧的状态圆点：空闲灰、忙碌钴蓝、成功绿、失败红
 class StatusDot : public QWidget
 {
 public:
@@ -492,9 +493,13 @@ void MainWindow::buildMenus()
 
     // ---------------- 帮助 ----------------
     QMenu *helpMenu = bar->addMenu(tr("帮助"));
+    helpMenu->setObjectName(QStringLiteral("HelpMenu"));
     helpMenu->addAction(m_actions.value(QStringLiteral("help.manual")));
+    // 作业4 的操作引导与用户手册从工具箱「效率与配置」移到帮助菜单
+    helpMenu->addAction(m_actions.value(QStringLiteral("job4.ux.guide")));
     helpMenu->addAction(m_actions.value(QStringLiteral("help.roadmap")));
     helpMenu->addAction(m_actions.value(QStringLiteral("help.shortcuts")));
+    helpMenu->addAction(m_actions.value(QStringLiteral("job4.docs.manual")));
     helpMenu->addSeparator();
     helpMenu->addAction(m_actions.value(QStringLiteral("help.about")));
 }
@@ -779,6 +784,11 @@ void MainWindow::buildDocks()
             [this](int kind) { actReprojectLayer(kind); });
     connect(m_layersDock, &LayersDock::exportLayerRequested, this,
             &MainWindow::actExportVectorLayer);
+    // 右键导出子菜单：等 QMenu 关闭后再开保存/规划对话框
+    connect(m_layersDock, &LayersDock::exportLayerFormatRequested, this,
+            &MainWindow::actExportLayer, Qt::QueuedConnection);
+    connect(m_layersDock, &LayersDock::featureRequested, this,
+            &MainWindow::triggerFeature, Qt::QueuedConnection);
 }
 
 void MainWindow::buildStatusBar()
@@ -957,6 +967,7 @@ void MainWindow::registerHandlers()
         { QStringLiteral("tool.zoomout"), [this] { m_canvas->setTool(MapCanvasWidget::Tool::ZoomOut); } },
         { QStringLiteral("file.new"), [this] { actNewWorkspace(); } },
         { QStringLiteral("file.open"), [this] { actOpenFile(); } },
+        { QStringLiteral("job4.batch.process"), [this] { actBatchProcess(); } },
         { QStringLiteral("file.open.navigation"), [this] { actOpenNavigation(); } },
         { QStringLiteral("file.project.open"), [this] { actOpenProject(); } },
         { QStringLiteral("file.project.save"), [this] { actSaveProject(); } },
@@ -1207,6 +1218,32 @@ void MainWindow::actOpenFile()
            "所有文件 (*)"));
     if (!paths.isEmpty())
         loadFiles(paths);
+}
+
+void MainWindow::actBatchProcess()
+{
+    if (m_ctrl->busy()) {
+        setStatusText(tr("请等待当前任务结束后再进行批量处理"), QStringLiteral("accent"));
+        return;
+    }
+    QVector<BatchLayerInput> layers;
+    for (const FileLayer &layer : m_ctrl->fileLayers()) {
+        BatchLayerInput input;
+        input.layerId = layer.id;
+        input.displayName = QFileInfo(layer.path).fileName();
+        input.sourcePath = layer.path;
+        input.snapshot = layer.editedData;
+        input.qualityOptions = layer.qualityOptions;
+        input.hasUnsavedChanges = layer.unsaved;
+        layers.append(std::move(input));
+    }
+    if (layers.isEmpty()) {
+        showNotice(this, QMessageBox::Information, tr("批量处理"),
+                   tr("当前工作区没有文件图层。请先通过「打开 OSM 文件…」添加图层。"));
+        return;
+    }
+    BatchProcessDialog dialog(layers, this);
+    dialog.exec();
 }
 
 // ============================================================================
@@ -2002,102 +2039,168 @@ void MainWindow::actCancel()
 
 void MainWindow::actExport(const QString &format)
 {
-    if (m_editorDock->hasPendingChanges()) {
-        m_editorDock->show();m_editorDock->raise();
-        showNotice(this,QMessageBox::Information,tr("请先应用属性"),tr("右侧表单中还有尚未应用的内容。请先点击“应用到工作区”，再导出左侧勾选文件。"));return;
+    exportFileLayers({}, format);
+}
+
+void MainWindow::actExportLayer(const QString &layerId, const QString &format)
+{
+    // 规划中的格式交给功能目录弹说明；已实现的 GeoJSON/SQLite 直接走单图层导出
+    const auto *spec = FeatureCatalog::find(format);
+    if (format == QStringLiteral("job3.format.spec")
+        || (spec && spec->status == FeatureStatus::Planned)) {
+        triggerFeature(format);
+        return;
     }
-    const bool spatial = format.isEmpty() || format == "osmnav" || format == "geojson" || format == "sqlite" || format == "postgis";
-    const auto sources = spatial ? m_ctrl->spatialExportSources() : m_ctrl->checkedExportFiles();
-    if (sources.isEmpty()) {
-        showNotice(this, QMessageBox::Information, tr("尚无数据"),
-                   tr("请先在左侧勾选需要导出的文件图层。"));
+    for (const auto &layer : m_ctrl->fileLayers()) {
+        if (layer.id == layerId) {
+            exportFileLayers({ layerId }, format);
+            return;
+        }
+    }
+    actExportVectorLayerAs(layerId, format);
+}
+
+void MainWindow::exportFileLayers(const QStringList &layerIds, const QString &format)
+{
+    if (m_editorDock->hasPendingChanges()) {
+        m_editorDock->show(); m_editorDock->raise();
+        showNotice(this, QMessageBox::Information, tr("请先应用属性"),
+                   tr("右侧表单中还有尚未应用的内容。请先点击“应用到工作区”，再导出。"));
         return;
     }
 
-    // 清洗/编辑过的图层如果没勾选，导出里就不会包含它——用户看到的仍是源文件的
-    // 内容，很容易误判成「清洗没生效」。先讲清楚再动手
-    const auto skipped = m_ctrl->unexportedModifiedLayers();
-    if (!skipped.isEmpty()) {
-        const bool go = askConfirm(
-            this, tr("有修改未勾选"),
-            tr("以下图层含工作区修改（编辑或自动清洗结果），但没有勾选，不会被导出：\n%1\n\n"
-               "这些修改仍保留在工作区，勾选后重新导出即可。\n"
-               "是否继续导出当前勾选的 %2 个图层？")
-                .arg(skipped.join(QLatin1Char('\n')))
-                .arg(sources.size()),
-            tr("继续导出"), tr("回去勾选"));
-        if (!go)
+    const bool singleLayer = !layerIds.isEmpty();
+    QStringList sources;
+    if (singleLayer) {
+        for (const auto &layer : m_ctrl->fileLayers()) {
+            if (layer.id != layerIds.first())
+                continue;
+            if (!layer.data || !layer.error.isEmpty()) {
+                showNotice(this, QMessageBox::Information, tr("无法导出"),
+                           tr("该文件图层尚未成功解析：%1。").arg(layer.path));
+                return;
+            }
+            sources.append(layer.path);
+            break;
+        }
+        if (sources.isEmpty()) {
+            showNotice(this, QMessageBox::Information, tr("无法导出"),
+                       tr("找不到该图层，请刷新图层列表后重试。"));
             return;
+        }
+    } else {
+        const bool spatial = format.isEmpty() || format == QStringLiteral("osmnav")
+                             || format == QStringLiteral("geojson")
+                             || format == QStringLiteral("sqlite")
+                             || format == QStringLiteral("postgis");
+        sources = spatial ? m_ctrl->spatialExportSources() : m_ctrl->checkedExportFiles();
+        if (sources.isEmpty()) {
+            showNotice(this, QMessageBox::Information, tr("尚无数据"),
+                       tr("请先在左侧勾选需要导出的文件图层。"));
+            return;
+        }
+
+        // 清洗/编辑过的图层如果没勾选，导出里就不会包含它——用户看到的仍是源文件
+        // 的内容，很容易误判成「清洗没生效」。先讲清楚再动手
+        const auto skipped = m_ctrl->unexportedModifiedLayers();
+        if (!skipped.isEmpty()) {
+            const bool go = askConfirm(
+                this, tr("有修改未勾选"),
+                tr("以下图层含工作区修改（编辑或自动清洗结果），但没有勾选，不会被导出：\n%1\n\n"
+                   "这些修改仍保留在工作区，勾选后重新导出即可。\n"
+                   "是否继续导出当前勾选的 %2 个图层？")
+                    .arg(skipped.join(QLatin1Char('\n')))
+                    .arg(sources.size()),
+                tr("继续导出"), tr("回去勾选"));
+            if (!go)
+                return;
+        }
     }
 
-    // format 为空 = 「由用户在对话框里选」：工具栏的「导出…」走这条，过滤列表里
-    // 同时给出三种格式，第一项是对话框默认选中的那个。非空 = 菜单里
-    // 指定的 OSMX、JSON 或标准化导航数据格式。
-    const auto confirmLayers = [this](bool database, osm::io::SpatialTarget *target, bool derived) {
+    const auto confirmLayers = [this, &layerIds](bool database, osm::io::SpatialTarget *target,
+                                                 bool derived) {
         QStringList rows;
-        for (const auto &layer : m_ctrl->fileLayers())
-            if (layer.visible) rows << tr("%1 · EPSG:4326 · %2").arg(QFileInfo(layer.path).fileName(),
-                layer.editedData ? tr("已应用工作区修改") : tr("源数据"));
-        if (derived) for (const auto &layer : m_ctrl->vectorLayers())
-            if (layer.derived && layer.data && layer.visible) rows << layer.name + " · " + layer.crsAuthId;
+        for (const auto &layer : m_ctrl->fileLayers()) {
+            const bool included = layerIds.isEmpty() ? layer.visible : layerIds.contains(layer.id);
+            if (included)
+                rows << tr("%1 · EPSG:4326 · %2")
+                            .arg(QFileInfo(layer.path).fileName(),
+                                 layer.editedData ? tr("已应用工作区修改") : tr("源数据"));
+        }
+        if (derived && layerIds.isEmpty())
+            for (const auto &layer : m_ctrl->vectorLayers())
+                if (layer.derived && layer.data && layer.visible)
+                    rows << layer.name + " · " + layer.crsAuthId;
         const QString summary = rows.join('\n');
-        if (!database) return askConfirm(this, tr("确认导出图层"), summary + tr("\n输出坐标系 EPSG:4326"), tr("导出"), tr("取消"));
+        if (!database)
+            return askConfirm(this, tr("确认导出图层"),
+                              summary + tr("\n输出坐标系 EPSG:4326"), tr("导出"), tr("取消"));
         bool ok = false;
-        const auto crs = QInputDialog::getItem(this, tr("空间库输出坐标系"),summary + tr("\n统一输出坐标系"),
-            {"EPSG:4326", "EPSG:3857"},0,false,&ok);
-        if (ok) target->srid = crs == "EPSG:3857" ? 3857 : 4326;
+        const auto crs = QInputDialog::getItem(this, tr("空间库输出坐标系"),
+                                               summary + tr("\n统一输出坐标系"),
+                                               { "EPSG:4326", "EPSG:3857" }, 0, false, &ok);
+        if (ok)
+            target->srid = crs == QLatin1String("EPSG:3857") ? 3857 : 4326;
         return ok;
     };
-    if (format == "postgis") {
+
+    if (format == QLatin1String("postgis")) {
         BrowserSettings settings;
         PostgresConnectionDialog dialog(settings, nullptr, this);
-        if (dialog.exec() != QDialog::Accepted) return;
+        if (dialog.exec() != QDialog::Accepted)
+            return;
         bool ok = false;
         const auto schema = QInputDialog::getText(this, tr("导出到 PostGIS"),
-            tr("新建 schema 名称（已存在时停止导出）"), QLineEdit::Normal, QStringLiteral("osm_export"), &ok).trimmed();
-        if (!ok || schema.isEmpty()) return;
+            tr("新建 schema 名称（已存在时停止导出）"), QLineEdit::Normal,
+            QStringLiteral("osm_export"), &ok).trimmed();
+        if (!ok || schema.isEmpty())
+            return;
         const auto profile = dialog.profile();
         osm::io::SpatialTarget target;
         target.kind = osm::io::SpatialTarget::Postgis;
         target.host = profile.host; target.port = profile.port; target.database = profile.database;
         target.user = profile.userName; target.password = dialog.password(); target.schema = schema;
-        if (confirmLayers(true,&target,true)) m_ctrl->exportSpatial(target);
+        if (confirmLayers(true, &target, !singleLayer))
+            m_ctrl->exportSpatial(target, layerIds);
         return;
     }
-    const bool chooseInDialog = format.isEmpty();
 
+    const bool chooseInDialog = format.isEmpty();
     QString filter;
     QString defaultSuffix;
     QString caption;
     if (chooseInDialog) {
-        // 过滤器之间用 ';;' 分隔，第一项为默认项，默认后缀须与之保持一致
         filter = tr("OSMX 二进制中间格式 (*.osmx);;JSON 调试文件 (*.json);;");
         filter += tr("标准化导航数据 (*.osmnav);;GeoJSON (*.geojson);;空间 SQLite (*.sqlite)");
         defaultSuffix = QStringLiteral("osmx");
         caption = tr("导出解析结果");
+    } else if (format == QLatin1String("geojson") || format == QLatin1String("sqlite")) {
+        defaultSuffix = format;
+        filter = format == QLatin1String("geojson") ? tr("GeoJSON (*.geojson)")
+                                                    : tr("空间 SQLite (*.sqlite)");
+        caption = format == QLatin1String("geojson") ? tr("导出为 GeoJSON")
+                                                     : tr("导出为空间 SQLite");
+    } else if (format == QLatin1String("osmnav")) {
+        filter = tr("标准化导航数据 (*.osmnav)");
+        defaultSuffix = QStringLiteral("osmnav");
+        caption = tr("导出为标准化导航数据");
+    } else if (format == QLatin1String("json")) {
+        filter = tr("JSON 调试文件 (*.json)");
+        defaultSuffix = QStringLiteral("json");
+        caption = tr("导出为 JSON");
     } else {
-        if (format == "geojson" || format == "sqlite") {
-            defaultSuffix = format;
-            filter = format == "geojson" ? tr("GeoJSON (*.geojson)") : tr("空间 SQLite (*.sqlite)");
-        } else if (format == QLatin1String("osmnav")) {
-            filter = tr("标准化导航数据 (*.osmnav)");
-            defaultSuffix = QStringLiteral("osmnav");
-            caption = tr("导出为标准化导航数据");
-        } else if (format == QLatin1String("json")) {
-            filter = tr("JSON 调试文件 (*.json)");
-            defaultSuffix = QStringLiteral("json");
-            caption = tr("导出为 JSON");
-        } else {
-            filter = tr("OSMX 二进制中间格式 (*.osmx)");
-            defaultSuffix = QStringLiteral("osmx");
-            caption = tr("导出为 OSMX");
-        }
+        filter = tr("OSMX 二进制中间格式 (*.osmx)");
+        defaultSuffix = QStringLiteral("osmx");
+        caption = tr("导出为 OSMX");
     }
 
-    caption = tr("导出左侧勾选的 %1 个文件图层（合并为一个文件）").arg(sources.size());
+    caption = singleLayer
+                  ? tr("导出图层「%1」").arg(QFileInfo(sources.first()).fileName())
+                  : tr("导出左侧勾选的 %1 个文件图层（合并为一个文件）").arg(sources.size());
     const QFileInfo source(sources.first());
     const QString suggested = source.absolutePath() + QLatin1Char('/')
-                              + (sources.size() > 1 ? QStringLiteral("merged_layers") : source.completeBaseName())
+                              + (sources.size() > 1 ? QStringLiteral("merged_layers")
+                                                    : source.completeBaseName())
                               + QLatin1Char('.') + defaultSuffix;
 
     QString selectedFilter;
@@ -2106,15 +2209,17 @@ void MainWindow::actExport(const QString &format)
     if (path.isEmpty())
         return;
 
-    // 最终写哪种格式，以用户实际敲进去的后缀为准；没写后缀（或写了个双方都不认的
-    // 后缀）时，退回他在对话框里选中的过滤器，再退不回就用默认格式。口径必须与
-    // ExportWorker 一致——那边也是纯按输出文件后缀分派（exportworker.cpp:108）。
+    // 最终写哪种格式，以用户实际敲进去的后缀为准；没写后缀时退回过滤器，再退
+    // 回默认格式。口径与 ExportWorker 一致——那边也是按输出文件后缀分派。
     QString suffix = QFileInfo(path).suffix().toLower();
-    const bool known = (suffix == "geojson" || suffix == "sqlite" || suffix == QLatin1String("osmx") || suffix == QLatin1String("json")
+    const bool known = (suffix == QLatin1String("geojson") || suffix == QLatin1String("sqlite")
+                        || suffix == QLatin1String("osmx") || suffix == QLatin1String("json")
                         || suffix == QLatin1String("osmnav"));
     if (!known) {
-        if (selectedFilter.contains("*.geojson")) suffix = "geojson";
-        else if (selectedFilter.contains("*.sqlite")) suffix = "sqlite";
+        if (selectedFilter.contains(QLatin1String("*.geojson")))
+            suffix = QStringLiteral("geojson");
+        else if (selectedFilter.contains(QLatin1String("*.sqlite")))
+            suffix = QStringLiteral("sqlite");
         else if (selectedFilter.contains(QLatin1String("osmnav"), Qt::CaseInsensitive))
             suffix = QStringLiteral("osmnav");
         else if (selectedFilter.contains(QLatin1String("json"), Qt::CaseInsensitive))
@@ -2125,17 +2230,31 @@ void MainWindow::actExport(const QString &format)
     if (!path.endsWith(QLatin1Char('.') + suffix, Qt::CaseInsensitive))
         path += QLatin1Char('.') + suffix;
 
-    const QString formatName = suffix == "geojson" || suffix == "sqlite" ? suffix : suffix == QLatin1String("osmnav") ? tr("标准化导航数据 .osmnav")
-                           : suffix == QLatin1String("json") ? tr("JSON") : tr("OSMX");
-    addEvent(tr("导出左侧勾选的 %1 个完整文件图层，合并为 %2 → %3")
-                 .arg(sources.size()).arg(formatName, QFileInfo(path).fileName()),
+    const QString formatName = suffix == QLatin1String("geojson") || suffix == QLatin1String("sqlite")
+                                   ? suffix
+                                   : suffix == QLatin1String("osmnav") ? tr("标准化导航数据 .osmnav")
+                                   : suffix == QLatin1String("json") ? tr("JSON") : tr("OSMX");
+    addEvent(singleLayer
+                 ? tr("导出图层「%1」为 %2 → %3")
+                       .arg(QFileInfo(sources.first()).fileName(), formatName,
+                            QFileInfo(path).fileName())
+                 : tr("导出左侧勾选的 %1 个完整文件图层，合并为 %2 → %3")
+                       .arg(sources.size()).arg(formatName, QFileInfo(path).fileName()),
              EventKind::Info);
-    if (suffix == "sqlite") {
+
+    if (singleLayer) {
+        // 单图层导出：geojson/sqlite 也由 ExportWorker 按后缀处理
+        m_ctrl->exportLayerTo(layerIds.first(), QUrl::fromLocalFile(path));
+    } else if (suffix == QLatin1String("sqlite")) {
         osm::io::SpatialTarget target;
-        target.kind = osm::io::SpatialTarget::Spatialite; target.path = path;
-        if (confirmLayers(true,&target,true)) m_ctrl->exportSpatial(target);
-    } else if ((suffix != "geojson" && suffix != "osmnav") || confirmLayers(false,nullptr,true))
+        target.kind = osm::io::SpatialTarget::Spatialite;
+        target.path = path;
+        if (confirmLayers(true, &target, true))
+            m_ctrl->exportSpatial(target);
+    } else if ((suffix != QLatin1String("geojson") && suffix != QLatin1String("osmnav"))
+               || confirmLayers(false, nullptr, layerIds.isEmpty())) {
         m_ctrl->exportTo(QUrl::fromLocalFile(path));
+    }
 }
 
 void MainWindow::actToggleTheme()
@@ -2698,6 +2817,11 @@ void MainWindow::onVectorLayerExportFailed(const QString &message)
 
 void MainWindow::actExportVectorLayer(const QString &layerId)
 {
+    actExportVectorLayerAs(layerId, QString());
+}
+
+void MainWindow::actExportVectorLayerAs(const QString &layerId, const QString &format)
+{
     if (m_ctrl->busy()) {
         showNotice(this, QMessageBox::Information, tr("请稍候"),
                    tr("有任务正在运行，请等它结束后再导出。"));
@@ -2730,12 +2854,24 @@ void MainWindow::actExportVectorLayer(const QString &layerId)
             break;
         }
     }
-    const QString suggested = directory + QLatin1Char('/') + baseName + QStringLiteral(".csv");
+
+    QString filter;
+    QString defaultSuffix = QStringLiteral("csv");
+    if (format == QLatin1String("osmx")) {
+        filter = tr("OSMX 中间格式 (*.osmx)");
+        defaultSuffix = QStringLiteral("osmx");
+    } else if (format == QLatin1String("json")) {
+        filter = tr("JSON 调试导出 (*.json)");
+        defaultSuffix = QStringLiteral("json");
+    } else {
+        filter = tr("CSV 点表 (*.csv);;OSMX 中间格式 (*.osmx);;JSON 调试导出 (*.json);;所有文件 (*)");
+    }
+    const QString suggested = directory + QLatin1Char('/') + baseName
+                              + QLatin1Char('.') + defaultSuffix;
 
     QString selectedFilter;
     const QString path = QFileDialog::getSaveFileName(
-        this, tr("导出图层（%1）").arg(layer->crsAuthId), suggested,
-        tr("CSV 点表 (*.csv);;OSMX 中间格式 (*.osmx);;JSON 调试导出 (*.json);;所有文件 (*)"),
+        this, tr("导出图层（%1）").arg(layer->crsAuthId), suggested, filter,
         &selectedFilter);
     if (path.isEmpty())
         return;
@@ -2747,7 +2883,7 @@ void MainWindow::actExportVectorLayer(const QString &layerId)
         else if (selectedFilter.contains(QStringLiteral("json")))
             finalPath += QStringLiteral(".json");
         else
-            finalPath += QStringLiteral(".csv");
+            finalPath += QLatin1Char('.') + defaultSuffix;
     }
 
     addEvent(tr("开始导出图层：%1 → %2")
@@ -3307,6 +3443,7 @@ void MainWindow::updateActionStates()
     setEnabled("job2.attr.roadname", !busy && hasStats);
     setEnabled("job2.attr.roadclass", !busy && hasStats);
     setEnabled("job2.attr.oneway", !busy && hasStats);
+    setEnabled("job4.batch.process", !busy && !m_ctrl->fileLayers().isEmpty());
     // 规划中的功能始终可点（需求：按钮先摆出来，点击查看规划说明），
     // 因此这里不把 busy 状态传播给它们。
 }
@@ -3425,49 +3562,67 @@ void MainWindow::arrangeComponentDocks()
         removeDockWidget(dock);
         dock->setAllowedAreas(Qt::AllDockWidgetAreas);
     }
+
+    // ---- 左侧：文件浏览 + 图层列表 ----
     addDockWidget(Qt::LeftDockWidgetArea, m_layersDock);
-    addDockWidget(Qt::LeftDockWidgetArea, m_overviewDock);
-    splitDockWidget(m_layersDock, m_overviewDock, Qt::Vertical);
+    addDockWidget(Qt::LeftDockWidgetArea, m_browserDock);
     tabifyDockWidget(m_layersDock, m_browserDock);
-    tabifyDockWidget(m_overviewDock, m_tagsDock);
-    tabifyDockWidget(m_overviewDock, m_propertiesDock);
-    tabifyDockWidget(m_overviewDock, m_featureInfoDock);
-    m_overviewDock->setMinimumWidth(240);
+    m_layersDock->setMinimumWidth(200);
     m_layersDock->show();
     m_browserDock->show();
     m_layersDock->raise();
-    m_overviewDock->show();
-    m_overviewDock->raise();
+
+    // ---- 右侧：五个顶部组件统一停靠 ------------------------------------
+    // 注意每个 dock 必须先 addDockWidget 再加入标签组，否则 Qt 会把它当成
+    // 没有父窗口的浮窗（曾导致左上角多出一个窗口）。
     addDockWidget(Qt::RightDockWidgetArea, m_toolboxDock);
-    // 坐标面板必须先加入停靠区再 tabify；否则 Qt 会把它当成一个没有父窗口的
-    // 浮窗放到屏幕左上角（就是「左上角多出来一个窗口」）。默认隐藏，用到时
-    // 由 actCoordinateTool() 显示。
     addDockWidget(Qt::RightDockWidgetArea, m_coordinateDock);
+    addDockWidget(Qt::RightDockWidgetArea, m_roadmapDock);
     tabifyDockWidget(m_toolboxDock, m_coordinateDock);
+    tabifyDockWidget(m_toolboxDock, m_roadmapDock);
+
+    addDockWidget(Qt::RightDockWidgetArea, m_overviewDock);
+    splitDockWidget(m_toolboxDock, m_overviewDock, Qt::Vertical);
+    m_overviewDock->setMinimumWidth(240);
+
+    addDockWidget(Qt::RightDockWidgetArea, m_tagsDock);
+    addDockWidget(Qt::RightDockWidgetArea, m_propertiesDock);
+    addDockWidget(Qt::RightDockWidgetArea, m_featureInfoDock);
+    tabifyDockWidget(m_overviewDock, m_tagsDock);
+    tabifyDockWidget(m_overviewDock, m_propertiesDock);
+    tabifyDockWidget(m_overviewDock, m_featureInfoDock);
+
+    addDockWidget(Qt::RightDockWidgetArea, m_qualityDashboardDock);
+    splitDockWidget(m_overviewDock, m_qualityDashboardDock, Qt::Vertical);
+    addDockWidget(Qt::RightDockWidgetArea, m_editorDock);
+    addDockWidget(Qt::RightDockWidgetArea, m_allChecksDock);
+    tabifyDockWidget(m_qualityDashboardDock, m_editorDock);
+    tabifyDockWidget(m_qualityDashboardDock, m_allChecksDock);
+
     m_toolboxDock->show();
     m_toolboxDock->raise();
-    m_coordinateDock->hide();
-
-    // Only result tables share the lower tray. They appear when a check is run.
-    addDockWidget(Qt::BottomDockWidgetArea, m_allChecksDock);
-    for (QDockWidget *dock : {static_cast<QDockWidget *>(m_topologyDock),
-                             static_cast<QDockWidget *>(m_attributeDock),
-                             static_cast<QDockWidget *>(m_eventDock)})
-        tabifyDockWidget(m_allChecksDock, dock);
-
-    const QRect area = screen() ? screen()->availableGeometry() : QRect(0, 0, 1280, 800);
-    const QList<QPair<QDockWidget *, QSize>> floating = {
-        {m_qualityDashboardDock, QSize(720, 720)}, {m_editorDock, QSize(460, 680)},
-        {m_roadmapDock, QSize(760, 600)}
-    };
-    for (const auto &component : floating) {
-        auto *dock = component.first;
-        addDockWidget(Qt::RightDockWidgetArea, dock);
-        dock->setFloating(true);
-        dock->resize(component.second.boundedTo(area.size() - QSize(48, 80)));
-        dock->move(area.center() - QPoint(dock->width() / 2, dock->height() / 2));
+    m_overviewDock->show();
+    m_overviewDock->raise();
+    for (QDockWidget *dock : { static_cast<QDockWidget *>(m_coordinateDock),
+                               static_cast<QDockWidget *>(m_roadmapDock),
+                               static_cast<QDockWidget *>(m_tagsDock),
+                               static_cast<QDockWidget *>(m_propertiesDock),
+                               static_cast<QDockWidget *>(m_featureInfoDock),
+                               static_cast<QDockWidget *>(m_qualityDashboardDock),
+                               static_cast<QDockWidget *>(m_editorDock),
+                               static_cast<QDockWidget *>(m_allChecksDock) })
         dock->hide();
-    }
+
+    // ---- 底部：问题/结果明细托盘 ----
+    addDockWidget(Qt::BottomDockWidgetArea, m_topologyDock);
+    addDockWidget(Qt::BottomDockWidgetArea, m_attributeDock);
+    addDockWidget(Qt::BottomDockWidgetArea, m_eventDock);
+    tabifyDockWidget(m_topologyDock, m_attributeDock);
+    tabifyDockWidget(m_topologyDock, m_eventDock);
+    for (QDockWidget *dock : { static_cast<QDockWidget *>(m_topologyDock),
+                               static_cast<QDockWidget *>(m_attributeDock),
+                               static_cast<QDockWidget *>(m_eventDock) })
+        dock->hide();
 }
 
 void MainWindow::resetLayout()
@@ -3498,9 +3653,9 @@ void MainWindow::readSettings()
 {
     QSettings settings;
 
-    // 主题：默认深色（与旧版观感一致）
+    // 主题：默认浅色（白底 + 钴蓝，与软件 logo 一致）
     const ThemeMode mode = themeModeFromString(settings.value(QStringLiteral("theme")).toString(),
-                                               ThemeMode::Dark);
+                                               ThemeMode::Light);
     ThemeManager::instance().setMode(mode);
 
     m_recentFiles = settings.value(QStringLiteral("recentFiles")).toStringList();
@@ -3566,10 +3721,10 @@ void MainWindow::showEvent(QShowEvent *event)
 // （地板）与窗口尺寸约束，两者配合才能既给出合理默认值，又允许用户拖动。
 void MainWindow::applyDefaultDockSizes()
 {
-    resizeDocks({m_layersDock, m_overviewDock}, {260, 260}, Qt::Horizontal);
-    resizeDocks({m_layersDock, m_overviewDock}, {320, 240}, Qt::Vertical);
-    resizeDocks({m_toolboxDock}, {290}, Qt::Horizontal);
-    resizeDocks({m_allChecksDock}, {250}, Qt::Vertical);
+    resizeDocks({m_layersDock}, {260}, Qt::Horizontal);
+    resizeDocks({m_toolboxDock}, {340}, Qt::Horizontal);
+    resizeDocks({m_toolboxDock, m_overviewDock}, {300, 300}, Qt::Vertical);
+    resizeDocks({m_topologyDock}, {250}, Qt::Vertical);
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)

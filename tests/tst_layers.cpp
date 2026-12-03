@@ -79,6 +79,7 @@ private slots:
     void reprojectLayerBuildsFullSceneAndExports();
     void mercatorLayerKeepsTargetValuesAndDisplaysInLonLat();
     void utmLayerKeepsMetersAndDisplaysInLonLat();
+    void singleLayerExportTargetsOnlyRequestedLayer();
 };
 
 static QString writeSquare(const QString &path, double lon, bool water = false)
@@ -1216,6 +1217,55 @@ void TstLayers::utmLayerKeepsMetersAndDisplaysInLonLat()
     QVERIFY(result.scene->bounds.valid);
     QVERIFY(qAbs(result.scene->bounds.minLon - 114.0) < 1e-6);
     QVERIFY(qAbs(result.scene->bounds.minLat - 30.0) < 1e-6);
+}
+
+
+// 图层右键的单图层导出：即使该图层没有勾选，也只导出它自己，不合并其它图层。
+void TstLayers::singleLayerExportTargetsOnlyRequestedLayer()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto a = writeSquare(dir.filePath("a.osm"), 110.0);
+    const auto b = writeSquare(dir.filePath("b.osm"), 114.0);
+    QVERIFY(!a.isEmpty() && !b.isEmpty());
+    QFile sourceA(a);
+    QVERIFY(sourceA.open(QIODevice::ReadOnly));
+    const auto originalA = sourceA.readAll();
+    sourceA.close();
+
+    AppController controller;
+    QVERIFY(controller.addFiles({ a, b }));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.filesLoading() && !controller.busy(), 15000);
+    QString idA, idB;
+    for (const auto &layer : controller.fileLayers()) {
+        if (layer.path == a) idA = layer.id;
+        if (layer.path == b) idB = layer.id;
+    }
+    QVERIFY(!idA.isEmpty());
+    QVERIFY(!idB.isEmpty());
+
+    // 取消勾选 A：右键导出不受「左侧勾选」影响
+    controller.setFileLayerVisible(idA, false);
+    QSignalSpy finished(&controller, &AppController::exportFinished);
+    QSignalSpy failed(&controller, &AppController::exportFailed);
+    const auto output = dir.filePath("only_a.osmx");
+    controller.exportLayerTo(idA, QUrl::fromLocalFile(output));
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 15000);
+    QVERIFY(failed.isEmpty());
+
+    osm::OsmData written;
+    QString error;
+    QFile out(output);
+    QVERIFY(out.open(QIODevice::ReadOnly));
+    QVERIFY2(osm::io::OsmBinaryReader().read(out, written, &error), qPrintable(error));
+    QCOMPARE(written.nodes.size(), 4);   // 只有 A 的 4 个节点
+    QCOMPARE(written.ways.size(), 1);
+    for (const auto &node : written.nodes) {
+        QVERIFY(node.lon >= 110.0 && node.lon <= 111.0);   // 不含 B（114°）
+    }
+    // 源文件不被改写
+    QVERIFY(sourceA.open(QIODevice::ReadOnly));
+    QCOMPARE(sourceA.readAll(), originalA);
 }
 
 QTEST_MAIN(TstLayers)

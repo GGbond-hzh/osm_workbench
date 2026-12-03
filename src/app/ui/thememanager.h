@@ -53,7 +53,7 @@ private:
     ThemeManager();
     void apply();
 
-    ThemeMode m_mode = ThemeMode::Dark;
+    ThemeMode m_mode = ThemeMode::Light;
     Theme m_theme;
 };
 

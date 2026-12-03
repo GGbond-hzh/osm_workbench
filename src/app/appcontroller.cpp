@@ -506,9 +506,13 @@ QStringList AppController::spatialExportSources() const
     return sources;
 }
 
-void AppController::exportSpatial(const osm::io::SpatialTarget &target)
+void AppController::exportSpatial(const osm::io::SpatialTarget &target, const QStringList &layerIds)
 {
-    startExport(target.kind == osm::io::SpatialTarget::Spatialite ? target.path : tr("PostgreSQL %1:%2/%3 (%4)").arg(target.host).arg(target.port).arg(target.database, target.schema), &target);
+    startExport(target.kind == osm::io::SpatialTarget::Spatialite
+                    ? target.path
+                    : tr("PostgreSQL %1:%2/%3 (%4)")
+                          .arg(target.host).arg(target.port).arg(target.database, target.schema),
+                &target, layerIds);
 }
 
 void AppController::exportTo(const QUrl &saveUrl)
@@ -516,7 +520,8 @@ void AppController::exportTo(const QUrl &saveUrl)
     startExport(saveUrl.isLocalFile() ? saveUrl.toLocalFile() : saveUrl.toString(), nullptr);
 }
 
-void AppController::startExport(const QString &outputPath, const osm::io::SpatialTarget *target)
+void AppController::startExport(const QString &outputPath, const osm::io::SpatialTarget *target,
+                                const QStringList &layerIds)
 {
     // 以前这里是静默 return：用户点了导出、什么都没发生，而磁盘上留着上一次
     // 导出的内容（很可能是清洗前的），看上去就像「导出没生效」
@@ -524,36 +529,61 @@ void AppController::startExport(const QString &outputPath, const osm::io::Spatia
         emit exportFailed(tr("有任务正在运行（解析/检查/清洗/导出），请等它结束后再导出。"));
         return;
     }
-    const auto suffix = QFileInfo(outputPath).suffix().toLower();
-    const bool spatial = target || suffix == "geojson" || suffix == "sqlite";
-    const auto sources = (spatial || suffix == "osmnav") ? spatialExportSources() : checkedExportFiles();
-    if (sources.isEmpty()) {
-        emit exportFailed(tr("请先勾选左侧需要导出的文件图层。"));
-        return;
-    }
-    for (const auto &layer : m_fileLayers) {
-        if (layer.visible && (!layer.data || !layer.error.isEmpty())) {
-            emit exportFailed(tr("勾选的文件尚未成功解析：%1。请重新解析或取消勾选。").arg(layer.path));
+    const QString suffix = QFileInfo(outputPath).suffix().toLower();
+    const bool spatial = target || suffix == QLatin1String("geojson")
+                         || suffix == QLatin1String("sqlite");
+    const bool navigationExport = suffix == QLatin1String("osmnav");
+
+    // 单图层导出（右键菜单）只收集指定的文件图层，不受左侧勾选影响；
+    // 其余入口沿用“可见文件图层 + 空间/导航导出时的派生图层”规则。
+    QStringList sources;
+    QStringList exportIds = layerIds;
+    if (layerIds.isEmpty()) {
+        sources = (spatial || navigationExport) ? spatialExportSources() : checkedExportFiles();
+        if (sources.isEmpty()) {
+            emit exportFailed(tr("请先勾选左侧需要导出的文件图层。"));
+            return;
+        }
+        for (const auto &layer : m_fileLayers) {
+            if (layer.visible && (!layer.data || !layer.error.isEmpty())) {
+                emit exportFailed(tr("勾选的文件尚未成功解析：%1。请重新解析或取消勾选。").arg(layer.path));
+                return;
+            }
+        }
+        if (!spatial && !navigationExport)
+            for (const auto &layer : m_fileLayers)
+                if (layer.visible)
+                    exportIds.append(layer.id);
+    } else {
+        for (const auto &layer : m_fileLayers) {
+            if (!layerIds.contains(layer.id))
+                continue;
+            if (!layer.data || !layer.error.isEmpty()) {
+                emit exportFailed(tr("文件图层尚未成功解析：%1。").arg(layer.path));
+                return;
+            }
+            sources.append(layer.path);
+        }
+        if (sources.isEmpty()) {
+            emit exportFailed(tr("找不到要导出的文件图层，请刷新图层列表后重试。"));
             return;
         }
     }
+
     if (outputPath.isEmpty()) {
         emit exportFailed(tr("未选择导出文件"));
         return;
     }
-
     for (const auto &layer : m_fileLayers) {
         const QFileInfo source(layer.path), output(outputPath);
-        if (source.absoluteFilePath().compare(output.absoluteFilePath(),Qt::CaseInsensitive)==0 ||
-            (output.exists()&&source.canonicalFilePath()==output.canonicalFilePath())) {
-            emit exportFailed(tr("不能覆盖工作区中的源文件，请选择新的导出文件名。"));return;
+        if (source.absoluteFilePath().compare(output.absoluteFilePath(), Qt::CaseInsensitive) == 0
+            || (output.exists() && source.canonicalFilePath() == output.canonicalFilePath())) {
+            emit exportFailed(tr("不能覆盖工作区中的源文件，请选择新的导出文件名。"));
+            return;
         }
     }
-    m_exportLayerIds.clear();
-    if (!spatial && suffix != "osmnav")
-        for (const auto &layer : m_fileLayers) if (layer.visible) m_exportLayerIds.append(layer.id);
-    const bool navigationExport = QFileInfo(outputPath).suffix().compare(
-        QLatin1String("osmnav"), Qt::CaseInsensitive) == 0;
+
+    m_exportLayerIds = exportIds;
     setTaskPhase(navigationExport ? tr("导出标准化导航数据") : tr("导出文件"));
     m_busy = true;
     emit busyChanged();
@@ -565,13 +595,18 @@ void AppController::startExport(const QString &outputPath, const osm::io::Spatia
     // 快照按路径挂上去：凡是「已被编辑或已自动清洗」的图层，导出时都用工作区
     // 那份数据，而不是回源文件重新读一遍。漏掉一条就会导出原始数据
     QHash<QString, std::shared_ptr<const osm::OsmData>> snapshots;
-    for (const auto &layer : m_fileLayers)
-        if (layer.visible && layer.editedData) snapshots.insert(layer.path, layer.editedData);
-    if (target) m_exportWorker->setSpatialTarget(*target);
+    for (const auto &layer : m_fileLayers) {
+        const bool included = layerIds.isEmpty() ? layer.visible : layerIds.contains(layer.id);
+        if (included && layer.editedData)
+            snapshots.insert(layer.path, layer.editedData);
+    }
+    if (target)
+        m_exportWorker->setSpatialTarget(*target);
     QHash<QString, QString> crs;
-    if (spatial || suffix == "osmnav") {
+    if (layerIds.isEmpty() && (spatial || navigationExport)) {
         for (const auto &layer : m_vectorLayers) {
-            if (!layer.visible || !layer.derived || !layer.data) continue;
+            if (!layer.visible || !layer.derived || !layer.data)
+                continue;
             snapshots.insert(layer.id, layer.data);
             crs.insert(layer.id, layer.crsAuthId);
         }
@@ -592,6 +627,37 @@ void AppController::startExport(const QString &outputPath, const osm::io::Spatia
     connect(m_exportWorker, &ExportWorker::exportFinished, m_exportThread, &QThread::quit);
     connect(m_exportWorker, &ExportWorker::exportFailed, m_exportThread, &QThread::quit);
     m_exportThread->start();
+}
+
+void AppController::exportLayerTo(const QString &layerId, const QUrl &saveUrl)
+{
+    if (busy()) {
+        emit exportFailed(tr("有任务正在运行（解析/检查/清洗/导出），请等它结束后再导出。"));
+        return;
+    }
+    const int index = layerIndex(layerId);
+    if (index < 0) {
+        emit exportFailed(tr("找不到该图层，请刷新图层列表后重试。"));
+        return;
+    }
+    const app::FileLayer &layer = m_fileLayers.at(index);
+    if (!layer.error.isEmpty() || !layer.data) {
+        emit exportFailed(tr("该文件图层尚未成功解析，无法导出：%1").arg(layer.path));
+        return;
+    }
+    const QString outputPath = saveUrl.isLocalFile() ? saveUrl.toLocalFile() : saveUrl.toString();
+    if (outputPath.isEmpty()) {
+        emit exportFailed(tr("未选择导出文件"));
+        return;
+    }
+    startExport(outputPath, nullptr, { layerId });
+}
+
+bool AppController::fileLayerExportable(const QString &layerId) const
+{
+    const int index = layerIndex(layerId);
+    return index >= 0 && m_fileLayers.at(index).data
+           && m_fileLayers.at(index).error.isEmpty();
 }
 
 void AppController::openNavigation(const QString &path)

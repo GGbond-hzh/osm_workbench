@@ -1,6 +1,7 @@
 #include "layersdock.h"
 #include "appcontroller.h"
 #include "browser/browserdrag.h"
+#include "ui/featurecatalog.h"
 #include "ui/formatutils.h"
 #include "ui/icons.h"
 #include "ui/thememanager.h"
@@ -134,25 +135,100 @@ LayersDock::LayersDock(AppController *ctrl, QWidget *parent)
         const auto id = itemId(item);
         m_tree->setCurrentItem(item);
         QMenu menu(this);
+        menu.setToolTipsVisible(true);
         auto *properties = menu.addAction(tr("属性…"));
         menu.addSeparator();
         auto *fit = menu.addAction(tr("缩放到此图层"));
-        auto *exportLayer = menu.addAction(tr("导出图层…"));
+
+        // ---- 导出子菜单：只针对当前右键的图层 ------------------------------
+        // 工具箱里的「格式与导出」已整体迁移到这里：文件图层导出 OSMX/JSON/
+        // 导航数据，重投影图层导出 CSV/OSMX/JSON；规划中的格式与格式说明也
+        // 保留在同一位置，点击由功能目录统一弹说明。
+        const bool vector = isVectorItem(item);
+        const bool busy = m_ctrl->busy();
+        bool derived = false;
+        bool vectorHasData = false;
+        if (vector) {
+            for (const auto &layer : m_ctrl->vectorLayers()) {
+                if (layer.id != id)
+                    continue;
+                derived = layer.derived;
+                vectorHasData = layer.data != nullptr;
+                break;
+            }
+        }
+        const bool fileLayer = !vector;
+        const bool fileReady = fileLayer && m_ctrl->fileLayerExportable(id);
+
+        QMenu *exportMenu = menu.addMenu(tr("导出"));
+        exportMenu->setToolTipsVisible(true);
+        const auto addFormat = [&](QMenu *menu, const QString &text, const QString &format,
+                                   bool enabled) {
+            auto *action = menu->addAction(text);
+            action->setData(format);
+            action->setEnabled(enabled);
+            connect(action, &QAction::triggered, this, [this, id, format] {
+                emit exportLayerFormatRequested(id, format);
+            });
+        };
+        const auto addFeature = [&](const QString &featureId, bool planned) {
+            const auto *spec = FeatureCatalog::find(featureId);
+            if (!spec)
+                return;
+            auto *action = exportMenu->addAction(
+                planned ? spec->title + tr("（规划中）") : spec->title);
+            action->setData(featureId);
+            action->setToolTip(spec->summary);
+            connect(action, &QAction::triggered, this, [this, featureId] {
+                emit featureRequested(featureId);
+            });
+        };
+
+        if (fileLayer) {
+            addFormat(exportMenu, tr("导出为 OSMX…"), QStringLiteral("osmx"), fileReady && !busy);
+            addFormat(exportMenu, tr("导出为 JSON…"), QStringLiteral("json"), fileReady && !busy);
+            addFormat(exportMenu, tr("标准化导航数据导出…"), QStringLiteral("osmnav"), fileReady && !busy);
+            addFormat(exportMenu, tr("导出为 GeoJSON…"), QStringLiteral("geojson"), fileReady && !busy);
+            // 数据库类格式再收一层，和「文件 → 导出到数据库」保持同一结构
+            QMenu *databaseMenu = exportMenu->addMenu(tr("数据库"));
+            databaseMenu->setToolTipsVisible(true);
+            addFormat(databaseMenu, tr("空间 SQLite…"), QStringLiteral("sqlite"), fileReady && !busy);
+            addFormat(databaseMenu, tr("PostgreSQL / PostGIS…"), QStringLiteral("postgis"),
+                      fileReady && !busy);
+            exportMenu->addSeparator();
+            addFeature(QStringLiteral("job3.format.spec"), false);
+            exportMenu->addSeparator();
+            addFeature(QStringLiteral("job3.export.custom"), true);
+            if (!fileReady) {
+                auto *hint = exportMenu->addAction(tr("该文件图层尚未成功解析，解析后再导出"));
+                hint->setEnabled(false);
+            }
+        } else if (derived) {
+            addFormat(exportMenu, tr("CSV 点表…"), QStringLiteral("csv"), vectorHasData && !busy);
+            addFormat(exportMenu, tr("OSMX 中间格式…"), QStringLiteral("osmx"), vectorHasData && !busy);
+            addFormat(exportMenu, tr("JSON 调试导出…"), QStringLiteral("json"), vectorHasData && !busy);
+            exportMenu->addSeparator();
+            addFeature(QStringLiteral("job3.export.custom"), true);
+            if (!vectorHasData) {
+                auto *hint = exportMenu->addAction(tr("该图层没有可导出的内存数据"));
+                hint->setEnabled(false);
+            }
+        } else {
+            auto *hint = exportMenu->addAction(tr("数据库图层为只读快照，不能直接导出"));
+            hint->setEnabled(false);
+            exportMenu->setToolTip(tr("请从数据库端导出源数据；本程序只保存显示快照"));
+        }
+
         auto *up = menu.addAction(tr("上移图层"));
         auto *down = menu.addAction(tr("下移图层"));
         menu.addSeparator();
         auto *remove = menu.addAction(tr("移除图层"));
-        const bool vector = isVectorItem(item);
-        const bool exportable = vector && m_ctrl->vectorLayerHasData(id);
-        exportLayer->setVisible(vector);
-        exportLayer->setEnabled(exportable && !m_ctrl->busy());
-        up->setEnabled(!m_ctrl->busy());
-        down->setEnabled(!m_ctrl->busy());
-        remove->setEnabled(!m_ctrl->busy());
+        up->setEnabled(!busy);
+        down->setEnabled(!busy);
+        remove->setEnabled(!busy);
         const auto *selected = menu.exec(m_tree->viewport()->mapToGlobal(position));
         if (selected == properties) emit layerPropertiesRequested(id);
         if (selected == fit) emit fitLayerRequested(id);
-        if (selected == exportLayer) emit exportLayerRequested(id);
         if (selected == up) {
             if (vector) m_ctrl->moveVectorLayer(id, 1);
             else m_ctrl->moveFileLayer(id, 1);
