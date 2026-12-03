@@ -52,6 +52,11 @@ if errorlevel 1 (
     exit /b 1
 )
 
+REM vcvars64.bat 靠 reg.exe 定位 Windows SDK。若 reg.exe 被安全策略拦掉，
+REM vcvars 会"成功"但 INCLUDE 只注入一半，首次编译报 stddef.h 找不到；
+REM 这里探一次并就地补齐，正常环境不会有任何额外动作。
+call "%~dp0msvc_env_probe.bat"
+
 REM 编译时要 qmake 的路径，运行时还要 Qt6Cored.dll 等 —— 都在 bin 里
 set "PATH=%OSM_QT_ROOT%\bin;%PATH%"
 

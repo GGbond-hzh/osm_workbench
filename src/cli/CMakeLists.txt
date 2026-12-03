@@ -12,3 +12,8 @@ target_link_libraries(osm_cli PRIVATE osm_core Qt6::Core)
 if(WIN32)
     target_link_libraries(osm_cli PRIVATE psapi)
 endif()
+
+# 构建期把 Qt / GEOS / SQLite / SpatiaLite 运行库拷到 exe 同目录（见顶层 CMakeLists）
+if(WIN32)
+    osm_deploy_runtime_dlls(osm_cli)
+endif()
