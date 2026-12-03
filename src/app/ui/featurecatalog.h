@@ -57,6 +57,9 @@ struct FeatureSpec {
     // 工具栏却只要两个字；留空表示沿用 title。经 QAction::setIconText() 生效，
     // 同一个 QAction 在菜单与工具栏上呈现不同文案。
     QString toolbarText;
+    // false = 只出现在菜单/路线图，不进入工具箱（已迁移到图层右键的导出项、
+    // 已收进帮助菜单的效率工具）。
+    bool toolboxVisible = true;
 
     bool inToolbar() const { return !toolbarGroup.isEmpty(); }
 

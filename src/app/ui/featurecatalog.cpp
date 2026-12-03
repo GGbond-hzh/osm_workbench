@@ -443,7 +443,7 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              "的耗时与峰值内存）以便回归对比。"),
           tr("性能配置面板 + 配置持久化 + 基线对比记录"),
           { QStringLiteral("src/app/ui"), QStringLiteral("src/core") }));
-    add(D(F(QStringLiteral("job4.ux.guide"), tr("操作引导"), g4, Plan, J4,
+    add(D(F(QStringLiteral("job4.ux.guide"), tr("操作引导"), kHelp, Plan, J4,
              {}, {}, 40),
           tr("首次启动时的分步操作引导"),
           tr("用浮层引导用户走完「打开文件 → 解析 → 查看统计 → 导出」主流程，引"
@@ -451,7 +451,7 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              "勾选「不再提示」后写入 QSettings。"),
           tr("分步引导浮层（含跳过与不再提示）"),
           { QStringLiteral("src/app/ui") }));
-    add(D(F(QStringLiteral("job4.docs.manual"), tr("生成用户手册"), g4, Plan, J4,
+    add(D(F(QStringLiteral("job4.docs.manual"), tr("生成用户手册"), kHelp, Plan, J4,
              {}, {}, 50),
           tr("从功能目录自动生成用户手册文档"),
           tr("遍历 FeatureCatalog，按作业分组输出每个功能的名称、说明、快捷键与实"
@@ -507,6 +507,22 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     add(D(F(QStringLiteral("help.about"), tr("关于 OSM Workbench"), kHelp, Impl, NoJob,
              QStringLiteral("about"), {}, 40),
           tr("版本、构建信息与工程说明")));
+
+    // 这些条目已迁移到图层右键菜单或帮助菜单，不再占用工具箱分组：
+    // 导出项（OSMX/JSON/导航数据、格式说明、规划中的 GeoJSON/SQLite/自定义）
+    // 与作业4的两项文档/引导工具。job 保持不变，路线图分组不受影响。
+    const QStringList hiddenFromToolbox = {
+        QStringLiteral("file.export.normalized"),
+        QStringLiteral("job3.format.spec"),
+        QStringLiteral("job3.export.geojson"),
+        QStringLiteral("job3.export.sqlite"),
+        QStringLiteral("job3.export.custom"),
+        QStringLiteral("job4.ux.guide"),
+        QStringLiteral("job4.docs.manual"),
+    };
+    for (auto &spec : v)
+        if (hiddenFromToolbox.contains(spec.id))
+            spec.toolboxVisible = false;
 
     return v;
 }

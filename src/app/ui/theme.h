@@ -38,7 +38,7 @@ struct Theme {
     QColor text1;    // 次文字
     QColor text2;    // 弱文字（标签、表头）
     QColor text3;    // 最弱文字（占位、禁用）
-    QColor accent;     // 主强调色（橙）
+    QColor accent;     // 主强调色（钴蓝 #1A5EFF，取自软件 logo）
     QColor accentSoft; // 主强调色的淡背景
     QColor blue;
     QColor blueSoft;
@@ -55,6 +55,6 @@ struct Theme {
 
 // 主题模式的字符串互转：用于 QSettings 持久化
 QString themeModeToString(ThemeMode mode);
-ThemeMode themeModeFromString(const QString &value, ThemeMode fallback = ThemeMode::Dark);
+ThemeMode themeModeFromString(const QString &value, ThemeMode fallback = ThemeMode::Light);
 
 } // namespace app
