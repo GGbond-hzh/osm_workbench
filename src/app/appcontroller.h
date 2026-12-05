@@ -91,6 +91,8 @@ public:
     // 都要额外分支判断。
     const QVector<app::VectorLayer> &vectorLayers() const { return m_vectorLayers; }
     bool addVectorLayer(const app::VectorLayer &layer);
+    /** 插件产出的一层：转成只读派生图层并加入工作区（不进工程文件）。 */
+    bool addPluginLayer(const app::VectorLayerResult &result, const QString &displayName);
     void openNavigation(const QString &path);
     bool removeVectorLayer(const QString &id);
     void setVectorLayerVisible(const QString &id, bool visible);
@@ -268,6 +270,8 @@ signals:
     void busyChanged();
     void filePathChanged();
     void layersChanged();
+    // 插件加进来一个图层：窗口据此缩放到它（layersChanged 只负责重绘）
+    void pluginLayerAdded(const QString &id);
     void activeLayerChanged();
     void filesLoadFinished();
     // 统计数据（计数/耗时/内存/statsText/标签模型）已更新
@@ -389,6 +393,7 @@ private:
     void startExport(const QString &outputPath, const osm::io::SpatialTarget *target,
                      const QStringList &layerIds = {});
     QVector<app::VectorLayer> m_vectorLayers;
+    int m_pluginLayerSerial = 0;
     core::DataProviderRegistry m_providerRegistry;
     QString m_activeLayerId;
     QStringList m_pendingFiles;

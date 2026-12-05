@@ -416,6 +416,27 @@ bool AppController::addVectorLayer(const app::VectorLayer &layer)
     return true;
 }
 
+bool AppController::addPluginLayer(const app::VectorLayerResult &result, const QString &displayName)
+{
+    if (!result.ok())
+        return false;
+    app::VectorLayer layer;
+    // id 用递增序号而不是名字：同名结果重复执行时是"新增一层"，
+    // 而不是覆盖上一次的结果（曲线比原地替换更好对照）。
+    layer.id = QStringLiteral("plugin:%1").arg(++m_pluginLayerSerial);
+    layer.name = displayName;
+    layer.source = result.sourceText;
+    layer.crsAuthId = result.crsAuthId;
+    layer.geometryType = result.geometryTypeName;
+    layer.featureCount = result.importedCount;
+    layer.scene = result.scene;
+    layer.derived = true;   // 派生图层：不写进 .osmwp，重开工程按需重新生成
+    if (!addVectorLayer(layer))
+        return false;
+    emit pluginLayerAdded(layer.id);
+    return true;
+}
+
 bool AppController::removeVectorLayer(const QString &id)
 {
     for (int i = 0; i < m_vectorLayers.size(); ++i) {

@@ -432,33 +432,24 @@ QRectF WkbDecodeResult::bounds() const
     return QRectF(QPointF(minLon, minLat), QPointF(maxLon, maxLat));
 }
 
-VectorLayerResult buildVectorLayer(const DatabaseTable &table,
-                                   const core::DataProviderRegistry &registry,
-                                   std::atomic_bool *cancel)
+VectorLayerResult buildVectorLayerFromProvider(std::unique_ptr<core::DataProvider> provider,
+                                               const QString &displayName,
+                                               const QString &sourceText,
+                                               const QString &layerId,
+                                               std::atomic_bool *cancel)
 {
     VectorLayerResult result;
-    result.layerId = table.layerId();
-    result.displayName = table.displayName();
-    result.sourceText = table.sourceText();
-    result.crsAuthId = table.crsAuthId;
-    result.geometryTypeName = table.wkbTypeName;
-
-    const QString reason = unsupportedTableReason(table);
-    if (!reason.isEmpty()) {
-        result.error = reason;
-        return result;
-    }
-
-    const QString providerKey = table.providerKey.trimmed().toLower();
-    if (!registry.contains(providerKey)) {
-        result.error = QStringLiteral("未知的数据源类型：%1").arg(providerKey);
-        return result;
-    }
-
-    QString error;
-    const auto provider = registry.createProvider(dataSourceUri(table), &error);
+    result.layerId = layerId;
+    result.displayName = displayName;
+    result.sourceText = sourceText;
     if (!provider) {
-        result.error = error;
+        result.error = QStringLiteral("数据源为空，无法作为图层导入。");
+        return result;
+    }
+    if (!provider->isValid()) {
+        result.error = provider->lastError().isEmpty()
+                           ? QStringLiteral("数据源打不开，无法作为图层导入。")
+                           : provider->lastError();
         return result;
     }
 
@@ -615,6 +606,40 @@ VectorLayerResult buildVectorLayer(const DatabaseTable &table,
 
     result.scene = scene;
     return result;
+}
+
+VectorLayerResult buildVectorLayer(const DatabaseTable &table,
+                                   const core::DataProviderRegistry &registry,
+                                   std::atomic_bool *cancel)
+{
+    VectorLayerResult result;
+    result.layerId = table.layerId();
+    result.displayName = table.displayName();
+    result.sourceText = table.sourceText();
+    result.crsAuthId = table.crsAuthId;
+    result.geometryTypeName = table.wkbTypeName;
+
+    const QString reason = unsupportedTableReason(table);
+    if (!reason.isEmpty()) {
+        result.error = reason;
+        return result;
+    }
+
+    const QString providerKey = table.providerKey.trimmed().toLower();
+    if (!registry.contains(providerKey)) {
+        result.error = QStringLiteral("未知的数据源类型：%1").arg(providerKey);
+        return result;
+    }
+
+    QString error;
+    auto provider = registry.createProvider(dataSourceUri(table), &error);
+    if (!provider) {
+        result.error = error;
+        return result;
+    }
+
+    return buildVectorLayerFromProvider(std::move(provider), table.displayName(),
+                                        table.sourceText(), table.layerId(), cancel);
 }
 
 VectorLayerResult buildNavigationLayer(const QString &path, std::atomic_bool *cancel,

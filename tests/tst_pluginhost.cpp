@@ -52,6 +52,16 @@ public:
     void warn(const QString &message) override { m_logs.append(message); }
     core::plugin::BuildKey buildKey() const override { return m_key; }
 
+    // v2 能力：测试宿主不落图层，只证明接口可被实现
+    QVector<core::plugin::LayerSummary> layers() const override { return {}; }
+    bool addLayerFromProvider(std::unique_ptr<core::DataProvider>, const QString &,
+                              QString *error) override
+    {
+        if (error)
+            *error = QStringLiteral("测试宿主不支持添加图层");
+        return false;
+    }
+
     core::DataProviderRegistry m_registry;
     QVector<core::plugin::FeatureContribution> m_features;
     QStringList m_logs;

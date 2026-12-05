@@ -27,7 +27,7 @@
 #include <functional>
 #include <memory>
 
-namespace core { class DataProviderRegistry; }
+namespace core { class DataProviderRegistry; class DataProvider; }
 
 namespace app {
 
@@ -144,6 +144,14 @@ VectorLayerResult buildNavigationLayer(const QString &path, std::atomic_bool *ca
 VectorLayerResult buildVectorLayer(const DatabaseTable &table,
                                    const core::DataProviderRegistry &registry,
                                    std::atomic_bool *cancel = nullptr);
+
+/** 同上，但数据源由调用方给定（插件把自己的结果包装成 Provider 后走这里）。
+ *  只做「读要素 → 建 MapScene」，不碰注册表，也不负责把图层加进工作区。 */
+VectorLayerResult buildVectorLayerFromProvider(std::unique_ptr<core::DataProvider> provider,
+                                               const QString &displayName,
+                                               const QString &sourceText,
+                                               const QString &layerId,
+                                               std::atomic_bool *cancel = nullptr);
 
 } // namespace app
 

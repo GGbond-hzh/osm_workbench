@@ -834,6 +834,10 @@ void MainWindow::connectController()
     connect(m_ctrl, &AppController::filePathChanged, this, &MainWindow::onFilePathChanged);
     connect(m_ctrl, &AppController::statsChanged, this, &MainWindow::onStatsChanged);
     connect(m_ctrl, &AppController::layersChanged, this, &MainWindow::onLayersChanged);
+    // 插件加了图层：先重绘（layersChanged 已处理），再缩放到它，否则结果在视野外
+    connect(m_ctrl, &AppController::pluginLayerAdded, this, [this](const QString &) {
+        m_canvas->fitToBounds();
+    });
     // 图层集合变了（增删、显隐、要素开关、叠放顺序）就意味着工程文件该重写了
     connect(m_ctrl, &AppController::layersChanged, this, &MainWindow::markProjectDirty);
     connect(m_ctrl, &AppController::qualityOptionsChanged, this, &MainWindow::markProjectDirty);

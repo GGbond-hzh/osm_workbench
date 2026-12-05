@@ -82,7 +82,7 @@ int main(int argc, char *argv[])
         app::PluginManager::instance().setDisabledIds(disabledSet);
     }
 
-    app::AppPluginHost pluginHost(&controller.providerRegistry());
+    app::AppPluginHost pluginHost(&controller.providerRegistry(), &controller);
     app::PluginManager::instance().loadAll(&pluginHost);
     app::FeatureCatalog::freeze();
 

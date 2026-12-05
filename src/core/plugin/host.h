@@ -15,12 +15,15 @@
 #include "plugin/buildkey.h"
 
 #include <QtCore/qstring.h>
+#include <QtCore/qvector.h>
 
 #include <functional>
+#include <memory>
 
 namespace core {
 
 class DataProviderRegistry;
+class DataProvider;
 
 namespace plugin {
 
@@ -40,6 +43,21 @@ struct FeatureContribution
     /// 设 false 则只出现在「插件」菜单与工具箱里。
     bool inToolbar = true;
     int order = 100;   ///< 同一分组内排序，内置功能用 0-99
+};
+
+/**
+ * 宿主里当前打开的一个图层。只做"描述"，不暴露图层对象本身——
+ * 插件拿到的是 id / 名称 / 文件路径，够它选输入、够它在日志里说明来源，
+ * 但改不到图层内容。
+ */
+struct LayerSummary
+{
+    QString id;            ///< 宿主内的图层标识
+    QString name;          ///< 显示名（文件名或"schema.table"）
+    QString path;          ///< 本地文件路径；非文件图层为空
+    QString source;        ///< 来源说明（数据源 URI / SQL 表）
+    qint64 featureCount = 0;
+    bool isFile = false;   ///< 有本地文件、插件可自行读取
 };
 
 /**
@@ -75,6 +93,21 @@ public:
 
     /** 主程序的构建标识；插件应拿自己的 metadata().buildKey 与它比对。 */
     virtual BuildKey buildKey() const = 0;
+
+    // ---- v2 追加（放在末尾：老插件的既有槽位偏移不变）----
+
+    /** 当前打开的图层清单。没有图层时返回空。 */
+    virtual QVector<LayerSummary> layers() const { return {}; }
+
+    /**
+     * 把插件产出的一层数据加进宿主并显示在画布上。
+     * @param provider 由插件创建、所有权移交宿主；只读数据源即可。
+     * @param displayName 图层面板里显示的名字。
+     * @return false 时写 *error（坐标系不支持、几何无效、没有要素等）。
+     * 宿主会同步读完 provider 再返回；provider 不得在其它线程使用。
+     */
+    virtual bool addLayerFromProvider(std::unique_ptr<DataProvider> provider,
+                                      const QString &displayName, QString *error) = 0;
 };
 
 } // namespace plugin

@@ -13,13 +13,16 @@
 |------|------|------|
 | 注册命令 | `Host::registerFeature()` | 出现在「插件」菜单、插件工具栏、工具箱里，可带快捷键 |
 | 注册数据源 | `Host::providers().registerProvider()` | 新的 URI scheme，主程序的数据源面板能用它读表 |
+| 列出已打开图层 | `Host::layers()` | 返回 id / 名称 / 文件路径 / 来源说明，插件据此做输入选择 |
+| 把结果加入画布 | `Host::addLayerFromProvider()` | 插件把自己的一层数据包成只读 `DataProvider`，宿主导入成派生图层并缩放显示 |
 | 写日志 | `Host::log()` / `Host::warn()` | 带 `[plugin]` 前缀输出，管理器里也看得到 |
 
 **不能做**（v1 的边界，不是没实现）：
 
 - **不能热卸载/热重载**。Qt 无法安全卸载正在被调用的 DLL，所以启用、禁用、卸载都**重启后生效**。
-- **不能往界面里塞自定义面板**。插件只能贡献命令（点了执行你的代码）和数据源，不能加 Dock。
+- **不能往界面里塞自定义面板**。插件只能贡献命令（点了执行你的代码）、数据源与图层，不能加 Dock。
 - **不能修改内置功能的行为**。只能新增，不能替换。
+- **不能改图层内容**。`Host::layers()` 只给描述，插件拿不到宿主图层对象；要处理某个图层，按它给的路径自己再读一遍。
 
 如果你需要"电池式的复杂界面"，正确做法是命令里弹自己的 `QDialog`/`QMainWindow`。
 
@@ -285,6 +288,36 @@ const bool ok = host->providers().registerProvider(
 
 注册后，`demo:` 就和内置的 `sqlite:`、`postgresql:` 平起平坐：主程序数据源面板、图层导入、
 导出流程都会走你的工厂。
+
+### 7.3 把结果放进画布
+
+```cpp
+// 1) 插件自己造一个只读 Provider（内存、文件、网络都行）
+auto provider = std::make_unique<MyProvider>(uri, &error);
+if (!provider->isValid()) { /* 报错 */ }
+
+// 2) 交给宿主：它同步读完全部要素、建显示索引、作为「派生图层」加入工作区并缩放过去
+const bool ok = host->addLayerFromProvider(std::move(provider), tr("分析结果"), &error);
+```
+
+约束：
+
+- 调用发生在 GUI 主线程，Provider 也在主线程创建；**不要**把它挪到别的线程后再交。
+- 宿主会按图层 CRS 判断能否显示（只认 EPSG:4326/4490 与 3857/900913），其余明确拒绝并回错误。
+- 图层是派生的：不写进 `.osmwp`，工程重开后需要重新生成。
+- 加入后宿主会发 `layersChanged` 并缩放到该图层，插件不用自己找窗口。
+
+### 7.4 拿到"用户现在打开了什么"
+
+```cpp
+for (const auto &layer : host->layers()) {
+    // layer.id / name / path / source / featureCount / isFile
+}
+```
+
+`isFile` 为真表示有本地文件、插件可以按 `path` 自己读；数据库或派生图层没有文件路径，
+插件无法直接读取（这是能力边界，不是遗漏）。`layers()` 是快照：调用时刻的清单，
+不要缓存到下次命令。
 
 ### 7.1 工厂在哪个线程跑
 

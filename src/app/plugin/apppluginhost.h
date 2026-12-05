@@ -20,12 +20,14 @@ namespace core {
 class DataProviderRegistry;
 }
 
+class AppController;   // 全局命名空间（appcontroller.h 没有 namespace app）
+
 namespace app {
 
 class AppPluginHost : public core::plugin::Host
 {
 public:
-    explicit AppPluginHost(core::DataProviderRegistry *providers);
+    AppPluginHost(core::DataProviderRegistry *providers, ::AppController *controller);
 
     core::DataProviderRegistry &providers() override;
     bool registerFeature(const core::plugin::FeatureContribution &spec,
@@ -35,11 +37,17 @@ public:
     void warn(const QString &message) override;
     core::plugin::BuildKey buildKey() const override;
 
+    // v2：把工作区图层告诉插件、把插件的成果接进画布
+    QVector<core::plugin::LayerSummary> layers() const override;
+    bool addLayerFromProvider(std::unique_ptr<core::DataProvider> provider,
+                              const QString &displayName, QString *error) override;
+
     /** 加载过程中产生的警告（快捷键无法解析、功能 id 冲突等），供界面展示。 */
     const QStringList &warnings() const { return m_warnings; }
 
 private:
     core::DataProviderRegistry *m_providers = nullptr;
+    ::AppController *m_controller = nullptr;
     QStringList m_warnings;
 };
 

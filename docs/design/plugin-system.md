@@ -50,7 +50,7 @@
 | CLI 加载插件 | v1 插件只能贡献 Provider 与菜单命令：Provider 只有 GUI 浏览器在用，菜单命令本身是 GUI 概念。CLI 加载插件买不到任何能力，却要为此把 app 侧源码编进 `osm_cli`（见 7.9） |
 | 插件市场 / 签名 / 沙箱 | 与本期目标无关 |
 | 插件注入自定义停靠面板 | 需要 `IGuiPlugin` 与 `PluginUiContext`，等 v2；v1 只给功能项 |
-| 插件访问"当前打开的数据" | 同上，v2 通过 `Host::currentDocument()` 提供 |
+| ~~插件访问"当前打开的数据"~~ | v2 已补：`Host::layers()` 给图层清单（只读），`Host::addLayerFromProvider()` 让插件把结果加进画布；仍不暴露图层对象本身 |
 
 ## 3. 现状盘点
 

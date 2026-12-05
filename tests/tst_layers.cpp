@@ -15,6 +15,8 @@
 #include <QTimer>
 #include <QTableWidget>
 #include "maprenderer.h"
+#include "vectorlayers.h"
+#include "io/provider/MemoryDataProvider.h"
 #include "io/format/osmbinaryreader.h"
 #include "browser/browserdrag.h"
 #include "ui/docks/layersdock.h"
@@ -80,6 +82,8 @@ private slots:
     void mercatorLayerKeepsTargetValuesAndDisplaysInLonLat();
     void utmLayerKeepsMetersAndDisplaysInLonLat();
     void singleLayerExportTargetsOnlyRequestedLayer();
+    // 插件产出的图层：从 Provider 构建场景 → 加入工作区 → 出现在可见图层里
+    void pluginLayerEntersWorkspaceAndCanvas();
 };
 
 static QString writeSquare(const QString &path, double lon, bool water = false)
@@ -1266,6 +1270,44 @@ void TstLayers::singleLayerExportTargetsOnlyRequestedLayer()
     // 源文件不被改写
     QVERIFY(sourceA.open(QIODevice::ReadOnly));
     QCOMPARE(sourceA.readAll(), originalA);
+}
+
+void TstLayers::pluginLayerEntersWorkspaceAndCanvas()
+{
+    AppController controller;
+    QSignalSpy added(&controller, &AppController::pluginLayerAdded);
+
+    core::Fields fields;
+    fields.append(core::Field(QStringLiteral("city"), core::FieldType::String));
+    auto provider = std::make_unique<core::MemoryDataProvider>(
+        fields, core::CoordinateReferenceSystem::fromAuthId(QStringLiteral("EPSG:4326")),
+        core::WkbType::Point);
+
+    core::Feature pointFeature;
+    pointFeature.setGeometry(core::Geometry::fromWkt(QStringLiteral("POINT (114.30 30.50)")));
+    pointFeature.setAttributes({QVariant(QStringLiteral("武汉"))});
+    QVector<core::Feature> features{pointFeature};
+    QVERIFY(provider->addFeatures(features));
+
+    auto imported = app::buildVectorLayerFromProvider(
+        std::move(provider), QStringLiteral("缓冲区结果"),
+        QStringLiteral("插件：缓冲区结果"), QStringLiteral("plugin"), nullptr);
+    QVERIFY2(imported.ok(), qPrintable(imported.error));
+    QCOMPARE(imported.importedCount, qint64(1));
+    QVERIFY(imported.scene != nullptr);
+    QVERIFY(!imported.scene->points.isEmpty());
+
+    QVERIFY(controller.addPluginLayer(imported, QStringLiteral("缓冲区结果")));
+    QCOMPARE(controller.vectorLayers().size(), 1);
+    QCOMPARE(added.count(), 1);
+    QCOMPARE(controller.vectorLayers().first().name, QStringLiteral("缓冲区结果"));
+    QVERIFY(controller.vectorLayers().first().derived);
+
+    // 画布拿到的就是 visibleMapLayers()，这里断言结果真的在里面
+    const auto visible = controller.visibleMapLayers();
+    QCOMPARE(visible.size(), 1);
+    QCOMPARE(visible.first().id, controller.vectorLayers().first().id);
+    QVERIFY(visible.first().scene != nullptr);
 }
 
 QTEST_MAIN(TstLayers)

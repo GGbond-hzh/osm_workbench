@@ -13,19 +13,24 @@
 
 #include "plugin/apppluginhost.h"
 
+#include "appcontroller.h"
+#include "vectorlayers.h"
+
+#include "io/provider/DataProvider.h"
 #include "io/provider/DataProviderRegistry.h"
 #include "ui/actionregistry.h"
 #include "ui/featurecatalog.h"
 
 #include <QtCore/qdebug.h>
+#include <QtCore/qfileinfo.h>
 #include <QtGui/qkeysequence.h>
 
 #include <utility>
 
 namespace app {
 
-AppPluginHost::AppPluginHost(core::DataProviderRegistry *providers)
-    : m_providers(providers)
+AppPluginHost::AppPluginHost(core::DataProviderRegistry *providers, ::AppController *controller)
+    : m_providers(providers), m_controller(controller)
 {
 }
 
@@ -35,6 +40,67 @@ core::DataProviderRegistry &AppPluginHost::providers()
     // 因为回退到全局单例正好会毁掉"注册表唯一"这个前提。
     Q_ASSERT(m_providers);
     return *m_providers;
+}
+
+QVector<core::plugin::LayerSummary> AppPluginHost::layers() const
+{
+    QVector<core::plugin::LayerSummary> result;
+    if (!m_controller)
+        return result;
+
+    for (const app::FileLayer &file : m_controller->fileLayers()) {
+        core::plugin::LayerSummary summary;
+        summary.id = file.id;
+        summary.name = QFileInfo(file.path).fileName();
+        summary.path = file.path;
+        summary.source = file.path;
+        summary.isFile = !file.path.isEmpty();
+        if (file.data)
+            summary.featureCount = file.data->summaryNodeCount + file.data->summaryWayCount;
+        result.append(summary);
+    }
+    for (const app::VectorLayer &vector : m_controller->vectorLayers()) {
+        core::plugin::LayerSummary summary;
+        summary.id = vector.id;
+        summary.name = vector.name;
+        summary.source = vector.source;
+        summary.featureCount = vector.featureCount;
+        summary.isFile = false;   // 数据库/派生图层没有本地文件，插件读不到
+        result.append(summary);
+    }
+    return result;
+}
+
+bool AppPluginHost::addLayerFromProvider(std::unique_ptr<core::DataProvider> provider,
+                                         const QString &displayName, QString *error)
+{
+    if (!m_controller) {
+        if (error)
+            *error = QStringLiteral("宿主没有绑定工作区，无法加入图层");
+        return false;
+    }
+    if (!provider) {
+        if (error)
+            *error = QStringLiteral("插件没有提供数据源");
+        return false;
+    }
+
+    app::VectorLayerResult imported = app::buildVectorLayerFromProvider(
+        std::move(provider), displayName,
+        QStringLiteral("插件：%1").arg(displayName), QStringLiteral("plugin"), nullptr);
+    if (!imported.ok()) {
+        if (error)
+            *error = imported.error;
+        return false;
+    }
+    if (!imported.warning.isEmpty())
+        m_warnings.append(imported.warning);
+    if (!m_controller->addPluginLayer(imported, displayName)) {
+        if (error)
+            *error = QStringLiteral("图层加入工作区失败");
+        return false;
+    }
+    return true;
 }
 
 bool AppPluginHost::registerFeature(const core::plugin::FeatureContribution &spec,
