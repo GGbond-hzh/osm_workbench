@@ -20,6 +20,7 @@ FeatureInfoDock::FeatureInfoDock(MapCanvasWidget *canvas, QWidget *parent)
     auto *layout = new QVBoxLayout(body);
     m_hint = new QLabel(body);
     m_hint->setWordWrap(true);
+    m_hint->setTextFormat(Qt::PlainText);
     layout->addWidget(m_hint);
     auto *splitter = new QSplitter(Qt::Vertical, body);
     m_hits = new QTreeWidget(splitter);
@@ -64,10 +65,12 @@ void FeatureInfoDock::refresh()
     m_hits->clear(); m_details->setRowCount(0);
     const auto selected = m_canvas->selectedElement();
     const auto &hits = m_canvas->selectionCandidates();
-    m_hint->setText(hits.isEmpty()
-        ? tr("使用箭头工具单击节点、路线或面查看属性。重叠要素可在下方列表切换；Esc 清除选择。")
-        : tr("找到 %1 个候选要素（最多显示最近的 32 个），点击列表切换高亮。此处为只读；修改请使用“开始编辑”后的“编辑属性”面板。")
-              .arg(hits.size()));
+    m_hint->setText(selected.valid()
+        ? tr("%1\n%2 · OSM ID %3%4")
+              .arg(MapCanvasWidget::featureName(selected), MapCanvasWidget::featureType(selected))
+              .arg(selected.id())
+              .arg(hits.size() > 1 ? tr(" · %1 个候选").arg(hits.size()) : QString())
+        : tr("使用箭头工具点击地图要素查看属性。Esc 清除选择。"));
     for (int i = 0; i < hits.size(); ++i) {
         const auto &hit = hits[i];
         const QString type = hit.layer == 0 ? tr("节点 Node") : hit.layer == 1 ? tr("路径 Way") : tr("关系 Relation");

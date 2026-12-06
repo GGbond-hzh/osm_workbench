@@ -13,6 +13,8 @@
 #include <QDropEvent>
 #include <QFileInfo>
 #include <QImage>
+#include <QLabel>
+#include <QListWidget>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QSignalSpy>
@@ -574,11 +576,23 @@ void TstMapCanvas::pickNodesWaysAndInspector()
     canvas.setMapLayers({{"test.osm", scene, 7}});
     canvas.setBounds({true, -1, -1, 1, 1});
     app::FeatureInfoDock inspector(&canvas);
+    canvas.show();
     QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(400, 300));
     QCOMPARE(canvas.selectedElement().layer, 0);
     QCOMPARE(canvas.selectedElement().id(), qint64(3));
     QCOMPARE(canvas.selectedElement().tags().first().value, QString("中心点"));
     QCOMPARE(canvas.selectionCandidates().size(), 2);
+    auto *pick = canvas.findChild<QWidget *>("MapPickPreview");
+    auto *title = canvas.findChild<QLabel *>("MapPickTitle");
+    auto *list = canvas.findChild<QListWidget *>("MapPickCandidates");
+    QVERIFY(pick && pick->isVisible() && title && list);
+    QCOMPARE(title->text(), QString("中心点"));
+    QCOMPARE(list->count(), 2);
+    QTest::keyClick(&canvas, Qt::Key_Down);
+    QCOMPARE(canvas.selectedElement().id(), qint64(10));
+    QCOMPARE(title->text(), QString("测试路"));
+    QTest::keyClick(&canvas, Qt::Key_Up);
+    QCOMPARE(canvas.selectedElement().id(), qint64(3));
     auto *tree = inspector.findChild<QTreeWidget *>("PickedFeatures");
     auto *details = inspector.findChild<QTableWidget *>("PickedFeatureDetails");
     QVERIFY(tree && details);
@@ -596,6 +610,7 @@ void TstMapCanvas::pickNodesWaysAndInspector()
     QVERIFY(foundName);
     QTest::keyClick(&canvas, Qt::Key_Escape);
     QVERIFY(!canvas.selectedElement().valid());
+    QVERIFY(!pick->isVisible());
     QTRY_COMPARE(tree->topLevelItemCount(), 0);
     QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(470, 304));
     QCOMPARE(canvas.selectedElement().id(), qint64(10)); // pixel tolerance off line

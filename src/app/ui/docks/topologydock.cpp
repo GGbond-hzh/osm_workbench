@@ -17,7 +17,10 @@
 
 #include "appcontroller.h"
 #include "topologyissuemodel.h"
+#include "ui/formatutils.h"
 #include "ui/thememanager.h"
+#include <QComboBox>
+#include <QSortFilterProxyModel>
 
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -97,6 +100,23 @@ TopologyDock::TopologyDock(AppController *ctrl, QWidget *parent)
     m_tabs->addTab(m_danglingView, tr("悬挂边"));
     m_tabs->addTab(m_isolatedView, tr("孤立节点"));
     m_tabs->addTab(m_duplicateView, tr("重复节点"));
+    auto *filters = new QHBoxLayout;
+    m_verdict = new QComboBox(this);
+    m_verdict->setObjectName(QStringLiteral("TopologyVerdictFilter"));
+    m_verdict->setAccessibleName(tr("悬挂边判定"));
+    m_verdict->addItem(tr("全部判定"), QString());
+    m_verdict->addItem(tr("确认断链"), QStringLiteral("true"));
+    m_verdict->addItem(tr("待确认"), QStringLiteral("false"));
+    filters->addWidget(m_verdict);
+    m_filterCount = new QLabel(this);
+    m_filterCount->setObjectName(QStringLiteral("TopologyFilterCount"));
+    filters->addWidget(m_filterCount, 1);
+    connect(m_verdict, &QComboBox::currentIndexChanged, this, [this] {
+        m_danglingFilter->setFilterFixedString(m_verdict->currentData().toString());
+        emit issuePreviewCleared();
+        updateFilterCount();
+        updateSelectionActions();
+    });
 
     auto *exportButton = new QPushButton(tr("导出清单…"), this);
     m_export = exportButton;
@@ -120,7 +140,8 @@ TopologyDock::TopologyDock(AppController *ctrl, QWidget *parent)
         const auto *view=type==0?m_danglingView:type==1?m_isolatedView:m_duplicateView;
         const auto *model=type==0?m_danglingModel:type==1?m_isolatedModel:m_duplicateModel;
         const auto index=view->currentIndex();if(!index.isValid())return;
-        if(const auto *issue=model->issueAt(index.row())) emit editFeatureRequested(type==0?1:0,issue->id);
+        const auto sourceIndex = type == 0 ? m_danglingFilter->mapToSource(index) : index;
+        if(const auto *issue=model->issueAt(sourceIndex.row())) emit editFeatureRequested(type==0?1:0,issue->id);
     });
     buttonRow->addStretch(1);
     m_recheck = new QToolButton(this); m_recheck->setText(tr("重新检查"));
@@ -132,6 +153,7 @@ TopologyDock::TopologyDock(AppController *ctrl, QWidget *parent)
     contentLayout->setContentsMargins(6, 6, 6, 6);
     contentLayout->setSpacing(6);
     contentLayout->addWidget(m_summaryLabel);
+    contentLayout->addLayout(filters);
     contentLayout->addWidget(m_tabs, 1);
 
     m_stack = new QStackedWidget(this);
@@ -148,7 +170,11 @@ TopologyDock::TopologyDock(AppController *ctrl, QWidget *parent)
         connect(&ThemeManager::instance(), &ThemeManager::themeChanged, view->viewport(),
                 qOverload<>(&QWidget::repaint));
     }
-    connect(m_tabs, &QTabWidget::currentChanged, this, &TopologyDock::updateSelectionActions);
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this] {
+        emit issuePreviewCleared();
+        updateFilterCount();
+        updateSelectionActions();
+    });
     connect(m_ctrl, &AppController::busyChanged, this, &TopologyDock::updateSelectionActions);
     connect(m_ctrl, &AppController::statsChanged, this, &TopologyDock::updateSelectionActions);
 
@@ -162,7 +188,14 @@ QTableView *TopologyDock::createPage(osm::qa::IssueType type, TopologyIssueModel
 
     auto *view = new QTableView(this);
     view->setObjectName(QStringLiteral("TopologyResults%1").arg(static_cast<int>(type)));
-    view->setModel(model);
+    if (type == osm::qa::IssueType::DanglingEdge) {
+        m_danglingFilter = new QSortFilterProxyModel(view);
+        m_danglingFilter->setSourceModel(model);
+        m_danglingFilter->setFilterRole(TopologyIssueModel::ConfirmedRole);
+        view->setModel(m_danglingFilter);
+    } else {
+        view->setModel(model);
+    }
     view->setSelectionBehavior(QAbstractItemView::SelectRows);
     view->setSelectionMode(QAbstractItemView::SingleSelection);
     view->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -209,6 +242,9 @@ QTableView *TopologyDock::createPage(osm::qa::IssueType type, TopologyIssueModel
     connect(view, &QTableView::doubleClicked, this, [this, model](const QModelIndex &index) {
         activateRow(model, index);
     });
+    connect(view, &QTableView::clicked, this, [this, model](const QModelIndex &index) {
+        activateRow(model, index, false);
+    });
     return view;
 }
 
@@ -225,6 +261,7 @@ void TopologyDock::refresh()
     m_duplicateModel->setReport(report);
     m_summaryLabel->setText(m_ctrl->topologySummaryText());
     updateTabTitles();
+    updateFilterCount();
 
     m_stack->setCurrentWidget(m_content);
     updateSelectionActions();
@@ -238,7 +275,9 @@ void TopologyDock::clear()
     m_duplicateModel->setReport(nullptr);
     m_summaryLabel->clear();
     updateTabTitles();
+    updateFilterCount();
     m_stack->setCurrentWidget(m_emptyLabel);
+    emit issuePreviewCleared();
     updateSelectionActions();
 }
 
@@ -286,9 +325,27 @@ void TopologyDock::updateTabTitles()
     m_tabs->setTabText(2, title(tr("重复节点"), osm::qa::IssueType::DuplicateNode));
 }
 
-void TopologyDock::activateRow(TopologyIssueModel *model, const QModelIndex &index)
+void TopologyDock::updateFilterCount()
 {
-    const osm::qa::TopologyIssue *issue = model->issueAt(index.row());
+    const int tab = m_tabs->currentIndex();
+    m_verdict->setVisible(tab == 0);
+    const auto *report = m_ctrl->topologyReport();
+    if (!report || tab < 0) {
+        m_filterCount->clear();
+        return;
+    }
+    const auto *view = tab == 0 ? m_danglingView : tab == 1 ? m_isolatedView : m_duplicateView;
+    const auto *source = tab == 0 ? m_danglingModel : tab == 1 ? m_isolatedModel : m_duplicateModel;
+    const qint64 total = report->count(source->issueType());
+    m_filterCount->setText(tr("显示 %1 / 共 %2 条%3")
+        .arg(formatCount(view->model()->rowCount()), formatCount(total),
+             source->rowCount() < total ? tr("（明细截断）") : QString()));
+}
+
+void TopologyDock::activateRow(TopologyIssueModel *model, const QModelIndex &index, bool zoom)
+{
+    const auto sourceIndex = model == m_danglingModel ? m_danglingFilter->mapToSource(index) : index;
+    const osm::qa::TopologyIssue *issue = model->issueAt(sourceIndex.row());
     if (!issue)
         return;
 
@@ -304,7 +361,10 @@ void TopologyDock::activateRow(TopologyIssueModel *model, const QModelIndex &ind
         label = tr("重复节点组 %1").arg(issue->id);
         break;
     }
-    emit issueActivated(issue->lon, issue->lat, label);
+    if (zoom)
+        emit issueActivated(issue->lon, issue->lat, label);
+    else
+        emit issuePreviewRequested(issue->lon, issue->lat, label);
 }
 
 } // namespace app

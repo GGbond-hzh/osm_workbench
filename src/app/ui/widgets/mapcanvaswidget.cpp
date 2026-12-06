@@ -12,7 +12,11 @@
 
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QFileInfo>
 #include <QFontMetrics>
+#include <QFrame>
+#include <QLabel>
+#include <QListWidget>
 #include <QLocale>
 #include <QMouseEvent>
 #include <QKeyEvent>
@@ -21,8 +25,10 @@
 #include <QMimeData>
 #include <QPainter>
 #include <QPainterPath>
+#include <QSignalBlocker>
 #include <QStringList>
 #include <QUrl>
+#include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QtMath>
 
@@ -150,6 +156,30 @@ MapCanvasWidget::MapCanvasWidget(QWidget *parent)
     setMouseTracking(true);
     setAcceptDrops(true);
     setFocusPolicy(Qt::StrongFocus);
+
+    m_pickPreview = new QFrame(this);
+    m_pickPreview->setObjectName(QStringLiteral("MapPickPreview"));
+    m_pickPreview->setFixedWidth(224);
+    auto *previewLayout = new QVBoxLayout(m_pickPreview);
+    previewLayout->setContentsMargins(10, 8, 10, 8);
+    previewLayout->setSpacing(4);
+    m_pickTitle = new QLabel(m_pickPreview);
+    m_pickTitle->setObjectName(QStringLiteral("MapPickTitle"));
+    m_pickTitle->setTextFormat(Qt::PlainText);
+    previewLayout->addWidget(m_pickTitle);
+    m_pickMetadata = new QLabel(m_pickPreview);
+    m_pickMetadata->setObjectName(QStringLiteral("MapPickMetadata"));
+    m_pickMetadata->setTextFormat(Qt::PlainText);
+    previewLayout->addWidget(m_pickMetadata);
+    m_pickList = new QListWidget(m_pickPreview);
+    m_pickList->setObjectName(QStringLiteral("MapPickCandidates"));
+    m_pickList->setAccessibleName(tr("地图候选要素"));
+    m_pickList->setFocusPolicy(Qt::NoFocus);
+    m_pickList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_pickList->setUniformItemSizes(true);
+    previewLayout->addWidget(m_pickList);
+    connect(m_pickList, &QListWidget::currentRowChanged, this, &MapCanvasWidget::selectCandidate);
+    m_pickPreview->hide();
 
     // 自绘控件不会随 QApplication::setPalette 自动重绘，必须显式刷新
     qRegisterMetaType<MapRenderRequest>();
@@ -296,6 +326,7 @@ void MapCanvasWidget::setTool(Tool tool)
     if (!m_editingEnabled&&(tool==Tool::Node||tool==Tool::Road||tool==Tool::Area)) return;
     if (m_tool == tool)
         return;
+    m_pickPreview->hide();
     m_draft.clear();
     m_tool = tool;
     m_dragging = false;
@@ -358,11 +389,29 @@ void MapCanvasWidget::focusOn(double lon, double lat, const QString &label)
     const QPointF current = toPixel(lon, lat);
     m_pan += canvasArea().center() - current;
 
+    highlightIssue(lon, lat, label);
+    emit zoomChanged(m_zoom);
+}
+
+void MapCanvasWidget::highlightIssue(double lon, double lat, const QString &label)
+{
+    if (!m_hasBounds || !std::isfinite(lon) || !std::isfinite(lat)) {
+        clearIssueHighlight();
+        return;
+    }
+    m_pickPreview->hide();
     m_focusValid = true;
     m_focusLon = lon;
     m_focusLat = lat;
     m_focusLabel = label;
-    emit zoomChanged(m_zoom);
+    update();
+}
+
+void MapCanvasWidget::clearIssueHighlight()
+{
+    if (!m_focusValid)
+        return;
+    m_focusValid = false;
     update();
 }
 
@@ -708,11 +757,23 @@ void MapCanvasWidget::paintFocus(QPainter &p)
     if (!m_focusValid || !m_hasBounds)
         return;
 
-    const QPointF pt = toPixel(m_focusLon, m_focusLat);
-    if (!QRectF(rect()).contains(pt))
-        return;
-
     const Theme &t = ThemeManager::instance().theme();
+    const QPointF pt = toPixel(m_focusLon, m_focusLat);
+    const QRectF visible = QRectF(rect()).adjusted(15, 15, -15, -15);
+    if (!visible.contains(pt)) {
+        const QPointF delta = pt - visible.center();
+        const double ratio = qMax(qAbs(delta.x()) / (visible.width() / 2),
+                                  qAbs(delta.y()) / (visible.height() / 2));
+        const QPointF tip = visible.center() + delta / ratio;
+        const QPointF direction = delta / std::hypot(delta.x(), delta.y());
+        const QPointF side(-direction.y(), direction.x());
+        const QPointF base = tip - direction * 16;
+        p.setPen(QPen(t.bg2, 2));
+        p.setBrush(t.accent);
+        p.drawPolygon(QPolygonF{tip, base + side * 7, base - side * 7});
+        return;
+    }
+
     p.setBrush(Qt::NoBrush);
     p.setPen(QPen(t.text0, 1.4, Qt::DashLine));
     p.drawEllipse(pt, kFocusRingRadius, kFocusRingRadius);
@@ -915,6 +976,7 @@ void MapCanvasWidget::updateToolCursor()
 void MapCanvasWidget::zoomAt(const QPointF &pixel, double factor)
 {
     if (!m_hasBounds) return;
+    m_pickPreview->hide();
     double lon, lat;
     toGeo(pixel, &lon, &lat);
     m_zoom = qBound(kMinZoom, m_zoom * factor, kMaxZoom);
@@ -925,8 +987,10 @@ void MapCanvasWidget::zoomAt(const QPointF &pixel, double factor)
 
 void MapCanvasWidget::clearSelection()
 {
+    m_pickPreview->hide();
     if (m_candidates.isEmpty() && !m_selected.valid()) return;
     m_candidates.clear(); m_selected = {};
+    m_pickIndex = -1;
     emit selectionChanged(); update();
 }
 
@@ -939,7 +1003,8 @@ void MapCanvasWidget::selectFeature(const MapSelection &selection)
             (layer.elements&(1<<selection.layer))) {visible=true;break;}
         if(!visible)return;
     }
-    m_candidates={selection};m_selected=selection;emit selectionChanged();update();
+    m_pickPreview->hide();
+    m_candidates={selection};m_selected=selection;m_pickIndex=0;emit selectionChanged();update();
 }
 void MapCanvasWidget::selectCandidate(int index)
 {
@@ -947,9 +1012,79 @@ void MapCanvasWidget::selectCandidate(int index)
     const auto &hit = m_candidates[index];
     if (hit.scene == m_selected.scene && hit.layer == m_selected.layer &&
         hit.index == m_selected.index && hit.fileId == m_selected.fileId) return;
-    m_selected = hit; emit selectionChanged(); update();
+    m_selected = hit;
+    m_pickIndex = index;
+    if (m_pickPreview->isVisible())
+        updatePickPreview();
+    emit selectionChanged(); update();
 }
 
+QString MapCanvasWidget::featureName(const MapSelection &selection)
+{
+    const auto tags = selection.tags();
+    for (const auto *key : {"name", "name:zh", "name:en", "ref"}) {
+        for (const auto &tag : tags) {
+            if (tag.key == QLatin1String(key) && !tag.value.trimmed().isEmpty())
+                return tag.value.simplified();
+        }
+    }
+    return tr("未命名要素");
+}
+
+QString MapCanvasWidget::featureType(const MapSelection &selection)
+{
+    if (selection.layer == NodeLayer)
+        return tr("节点");
+    if (selection.layer == RelationLayer)
+        return tr("关系");
+    return tr("路径");
+}
+
+void MapCanvasWidget::showPickPreview(const QPoint &anchor)
+{
+    if (m_candidates.isEmpty())
+        return;
+    const QSignalBlocker blocker(m_pickList);
+    m_pickList->clear();
+    for (const auto &hit : std::as_const(m_candidates)) {
+        const QString name = featureName(hit);
+        const QString identity = tr("%1 · %2").arg(featureType(hit)).arg(hit.id());
+        auto *item = new QListWidgetItem(tr("%1 · %2").arg(name, identity), m_pickList);
+        item->setToolTip(tr("%1\n%2\n%3").arg(name, identity, QFileInfo(hit.fileId).fileName()));
+    }
+    const bool hasChoices = m_candidates.size() > 1;
+    m_pickList->setVisible(hasChoices);
+    if (hasChoices)
+        m_pickList->setFixedHeight(qMin(5, int(m_candidates.size())) * m_pickList->sizeHintForRow(0) + 4);
+    updatePickPreview();
+    m_pickPreview->adjustSize();
+    m_pickAnchor = anchor;
+    positionPickPreview();
+    m_pickPreview->show();
+    m_pickPreview->raise();
+}
+
+void MapCanvasWidget::positionPickPreview()
+{
+    const QPoint anchor = m_pickAnchor;
+    const QSize size = m_pickPreview->size();
+    const int x = anchor.x() + 14 + size.width() > width() ? anchor.x() - size.width() - 14 : anchor.x() + 14;
+    const int y = anchor.y() + 10 + size.height() > height() ? anchor.y() - size.height() - 10 : anchor.y() + 10;
+    m_pickPreview->move(qBound(4, x, qMax(4, width() - size.width() - 4)),
+                        qBound(4, y, qMax(4, height() - size.height() - 4)));
+}
+
+void MapCanvasWidget::updatePickPreview()
+{
+    if (!m_selected.valid())
+        return;
+    const QString name = featureName(m_selected);
+    m_pickTitle->setText(m_pickTitle->fontMetrics().elidedText(name, Qt::ElideRight, m_pickPreview->width() - 20));
+    m_pickTitle->setToolTip(name);
+    m_pickMetadata->setText(tr("%1 · OSM ID %2").arg(featureType(m_selected)).arg(m_selected.id()));
+    const QSignalBlocker blocker(m_pickList);
+    m_pickList->setCurrentRow(m_pickIndex);
+}
 bool MapCanvasWidget::cursorGeo(double *lon, double *lat) const
 {
     if (!m_cursorValid || !m_hasBounds) return false;
@@ -966,7 +1101,7 @@ bool MapCanvasWidget::rightClickGeo(double *lon, double *lat) const
     return true;
 }
 
-void MapCanvasWidget::pickElement(const QPointF &pixel)
+void MapCanvasWidget::pickElement(const QPointF &pixel, bool preview)
 {
     clearSelection();
     const auto transform = mapTransform();
@@ -1035,7 +1170,12 @@ void MapCanvasWidget::pickElement(const QPointF &pixel)
         }
     }
     for (const auto &hit : hits) m_candidates.append(hit.selection);
-    if (!m_candidates.isEmpty()) m_selected = m_candidates.first();
+    if (!m_candidates.isEmpty()) {
+        m_selected = m_candidates.first();
+        m_pickIndex = 0;
+        if (preview)
+            showPickPreview(pixel.toPoint());
+    }
     emit selectionChanged(); update();
 }
 
@@ -1065,6 +1205,12 @@ void MapCanvasWidget::paintSelection(QPainter &p)
 
 void MapCanvasWidget::keyPressEvent(QKeyEvent *event)
 {
+    if (m_pickPreview->isVisible() && m_candidates.size() > 1 &&
+        (event->key() == Qt::Key_Up || event->key() == Qt::Key_Down)) {
+        selectCandidate(qBound(0, m_pickIndex + (event->key() == Qt::Key_Up ? -1 : 1), int(m_candidates.size()) - 1));
+        event->accept();
+        return;
+    }
     if (m_editingEnabled && (m_tool==Tool::Road||m_tool==Tool::Area)) {
         if (event->key()==Qt::Key_Return||event->key()==Qt::Key_Enter) {finishDrawing();event->accept();return;}
         if (event->key()==Qt::Key_Backspace) {if(!m_draft.isEmpty())m_draft.removeLast();update();event->accept();return;}
@@ -1075,6 +1221,13 @@ void MapCanvasWidget::keyPressEvent(QKeyEvent *event)
         clearSelection(); updateToolCursor(); update(); event->accept(); return;
     }
     QWidget::keyPressEvent(event);
+}
+
+void MapCanvasWidget::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    if (m_pickPreview && m_pickPreview->isVisible())
+        positionPickPreview();
 }
 
 void MapCanvasWidget::contextMenuEvent(QContextMenuEvent *event)
@@ -1095,6 +1248,7 @@ void MapCanvasWidget::contextMenuEvent(QContextMenuEvent *event)
 
 void MapCanvasWidget::mousePressEvent(QMouseEvent *event)
 {
+    m_pickPreview->hide();
     setFocus();
     if (m_editingEnabled && event->button()==Qt::RightButton && (m_tool==Tool::Road||m_tool==Tool::Area)) {
         m_suppressContextMenu = true; // 这次右键属于「完成草稿」，不弹菜单
@@ -1148,7 +1302,7 @@ void MapCanvasWidget::mouseReleaseEvent(QMouseEvent *event)
             } else zoomAt(event->position(), m_tool == Tool::ZoomOut ? .5 : 2.0);
         }
         else if (m_tool == Tool::Select && (event->position() - m_pressPosition).manhattanLength() < 6)
-            pickElement(event->position());
+            pickElement(event->position(), true);
     }
     update();
     event->accept();
@@ -1184,6 +1338,7 @@ void MapCanvasWidget::leaveEvent(QEvent *event)
 
 void MapCanvasWidget::wheelEvent(QWheelEvent *event)
 {
+    m_pickPreview->hide();
     if (!m_hasBounds) {
         QWidget::wheelEvent(event);
         return;

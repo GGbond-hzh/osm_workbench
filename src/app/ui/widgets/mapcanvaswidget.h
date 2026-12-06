@@ -18,6 +18,10 @@
 #include <QThread>
 #include <QTimer>
 
+class QFrame;
+class QLabel;
+class QListWidget;
+
 namespace app {
 
 class MapCanvasWidget : public QWidget
@@ -85,6 +89,8 @@ public:
     void setIssueMarkers(const QVector<IssueMarker> &markers,
                          const QVector<int> &totals = QVector<int>());
     void clearIssueMarkers();
+    void highlightIssue(double lon, double lat, const QString &label);
+    void clearIssueHighlight();
     bool hasIssueMarkers() const { return !m_markers.isEmpty(); }
     int issueMarkerCount() const { return m_markers.size(); }
     // 把某个经纬度移到视野中央并放大到可辨识的倍数，同时用高亮环标出它
@@ -112,6 +118,8 @@ public:
     bool rightClickGeo(double *lon, double *lat) const;
     const QVector<MapSelection> &selectionCandidates() const { return m_candidates; }
     MapSelection selectedElement() const { return m_selected; }
+    static QString featureName(const MapSelection &selection);
+    static QString featureType(const MapSelection &selection);
     void selectCandidate(int index);
     void selectFeature(const app::MapSelection &selection);
     void clearSelection();
@@ -139,6 +147,7 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
@@ -174,7 +183,16 @@ private:
     bool m_multiFileMode = false;
     QVector<MapSelection> m_candidates;
     MapSelection m_selected;
-    void pickElement(const QPointF &pixel);
+    void pickElement(const QPointF &pixel, bool preview = false);
+    void showPickPreview(const QPoint &anchor);
+    void updatePickPreview();
+    void positionPickPreview();
+    QFrame *m_pickPreview = nullptr;
+    QLabel *m_pickTitle;
+    QLabel *m_pickMetadata;
+    QListWidget *m_pickList;
+    int m_pickIndex = -1;
+    QPoint m_pickAnchor;
     void paintSelection(QPainter &p);
     QTransform mapTransform() const;
     void updateToolCursor();

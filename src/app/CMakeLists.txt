@@ -84,6 +84,12 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/mainwindow.cpp
     ui/mainwindow.h
     ui/theme.cpp
+    ui/glassstyle.cpp
+    ui/glassstyle.h
+    ui/widgets/componenttoolbar.cpp
+    ui/widgets/componenttoolbar.h
+    ui/widgets/toolboxlauncher.cpp
+    ui/widgets/toolboxlauncher.h
     ui/theme.h
     ui/thememanager.cpp
     ui/thememanager.h
