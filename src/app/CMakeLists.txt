@@ -163,6 +163,41 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
 
 target_link_libraries(osm_workbench PRIVATE osm_core Qt6::Widgets)
 
+# ---- 应用图标 ---------------------------------------------------------------
+# 三层是同一份矢量主稿（brand/icon/vector/osm_workbench.svg）的不同产物，
+# 由 brand/_build/make_icons.py 生成，改图标只改那一支脚本后重跑：
+#   1) qrc → main.cpp 用 :/icons/osm_workbench_<px>.png 组装 QIcon，
+#      管窗口标题栏、任务栏、Alt+Tab、关于框；
+#   2) Windows .rc → 把 .ico 嵌进 exe，管资源管理器、快捷方式，以及
+#      fileassociation.cpp 注册的 ".osmwp → <exe>,0" 文件关联图标；
+#   3) macOS .icns → 打进 .app 的 Resources，管 Finder/Dock。
+set(OSM_WB_QRC "${CMAKE_SOURCE_DIR}/resources/icons/osm_workbench.qrc")
+set_property(TARGET osm_workbench APPEND PROPERTY
+             SOURCES "${OSM_WB_QRC}")
+# rcc 生成 qrc_osm_workbench.cpp 需要 AUTORCC（qt_standard_project_setup
+# 在部分 Qt 版本里不默认打开，这里显式指定，避免换机器构建时资源悄悄缺失）。
+set_property(TARGET osm_workbench PROPERTY AUTORCC ON)
+
+if(WIN32)
+    set(_osm_wb_icon_dir "${CMAKE_SOURCE_DIR}/resources/platform/win")
+    set(_osm_wb_rc "${_osm_wb_icon_dir}/osm_workbench.rc")
+    set_property(TARGET osm_workbench APPEND PROPERTY SOURCES "${_osm_wb_rc}")
+    # .rc 用相对文件名引用 .ico，这里把图标目录加进 rc.exe 的头文件搜索路径
+    set_source_files_properties("${_osm_wb_rc}" PROPERTIES
+        COMPILE_FLAGS "/I\"${_osm_wb_icon_dir}\"")
+endif()
+
+if(APPLE)
+    set(_osm_wb_icns "${CMAKE_SOURCE_DIR}/resources/platform/mac/osm_workbench.icns")
+    set_property(TARGET osm_workbench APPEND PROPERTY SOURCES "${_osm_wb_icns}")
+    set_source_files_properties("${_osm_wb_icns}" PROPERTIES
+        MACOSX_PACKAGE_LOCATION Resources)
+    set_target_properties(osm_workbench PROPERTIES
+        MACOSX_BUNDLE_ICON_FILE osm_workbench.icns
+        MACOSX_BUNDLE_BUNDLE_NAME "OSM Workbench"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "org.osmworkbench.app")
+endif()
+
 # 让 ui/ 内部可以写 "appcontroller.h" / "ui/theme.h" 这类短路径
 target_include_directories(osm_workbench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 

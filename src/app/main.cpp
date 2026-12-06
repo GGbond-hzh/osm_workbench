@@ -2,9 +2,9 @@
 // main.cpp —— GUI 程序 osm_workbench 的入口
 // 所属：src/app（osm_workbench 可执行目标）
 //
-// 作用：创建 QApplication；把样式固定为 Fusion；注册跨线程元类型
-//       shared_ptr<osm::OsmData>；加载中文翻译；应用持久化的主题；创建
-//       AppController 与 MainWindow 并显示。
+// 作用：创建 QApplication；装配应用图标；把样式固定为 Fusion；注册跨线程
+//       元类型 shared_ptr<osm::OsmData>；加载中文翻译；应用持久化的主题；
+//       创建 AppController 与 MainWindow 并显示。
 // 思路：界面已全面改为 QtWidgets（原 QML 实现作废），因此这里不再有
 //       QQmlApplicationEngine 与 contextProperty。启动顺序有两点讲究：
 //         · organizationName/applicationName 必须先于任何 QSettings 使用，
@@ -25,6 +25,7 @@
 #include "ui/thememanager.h"
 
 #include <QApplication>
+#include <QIcon>
 #include <QSet>
 #include <QSettings>
 #include <QCommandLineParser>
@@ -41,6 +42,19 @@ int main(int argc, char *argv[])
     QCoreApplication::setOrganizationName(QStringLiteral("OSMWorkbench"));
     QCoreApplication::setApplicationName(QStringLiteral("OSM Workbench"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.1"));
+
+    // 应用图标（矢量主稿 brand/icon/vector/osm_workbench.svg 光栅化而来）：
+    // qrc 里按像素档位各存一张，逐档 addFile 让 Qt 在标题栏、任务栏、Alt+Tab、
+    // 关于框里直接挑到最合适的一张，不用从一个尺寸缩放。
+    // 每一档都是同一份主稿渲出来的同一个图形——曾经给 32px 以下另配过简化画法，
+    // 结果标题栏（16/24）和任务栏（32）看上去跟大图标不是同一个 logo，故废弃。
+    // 这里不喂 QIcon 一个 SVG：QIcon 走 SVG 依赖 qsvg 图像插件，而本工程没有
+    // 链接 Qt6Svg 组件，打包时插件未必跟着走，宁可只用 PNG。
+    QIcon appIcon;
+    for (const int px : {16, 20, 24, 32, 48, 64, 128, 256}) {
+        appIcon.addFile(QStringLiteral(":/icons/osm_workbench_%1.png").arg(px));
+    }
+    QApplication::setWindowIcon(appIcon);
 
     // Fusion 是唯一能完整响应 QPalette 的内置样式，深色主题的前提
     app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));

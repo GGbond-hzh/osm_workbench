@@ -1,0 +1,27 @@
+<!--
+  osm_workbench.qrc —— 应用图标资源
+
+  用途：main.cpp 用 :/icons/osm_workbench_<px>.png 组装 QIcon，
+        给窗口、任务栏、关于框统一图标。
+  说明：只放 PNG 不放 SVG。QIcon 走 SVG 要依赖 Qt 的 qsvg 图像插件，
+        而本工程没有链接 Qt6Svg 组件，windeployqt 未必会把插件打进去；
+        图标只有十几个，PNG 多档位足够，且不会有运行期缺插件的风险。
+        SVG 主稿（osm_workbench.svg）仍随资源打包，供高分辨率输出与后续
+        改色/改尺寸时取用。
+  档位：16 起到 256 全部出自同一份矢量主稿（brand/icon/vector/osm_workbench.svg），
+        只按像素档位分别渲染，不另做简化画法——标题栏、任务栏、关于框必须是
+        同一个图形，见 brand/_build/make_icons.py。
+-->
+<RCC>
+  <qresource prefix="/icons">
+    <file alias="osm_workbench.svg">osm_workbench.svg</file>
+    <file alias="osm_workbench_16.png">osm_workbench_16.png</file>
+    <file alias="osm_workbench_20.png">osm_workbench_20.png</file>
+    <file alias="osm_workbench_24.png">osm_workbench_24.png</file>
+    <file alias="osm_workbench_32.png">osm_workbench_32.png</file>
+    <file alias="osm_workbench_48.png">osm_workbench_48.png</file>
+    <file alias="osm_workbench_64.png">osm_workbench_64.png</file>
+    <file alias="osm_workbench_128.png">osm_workbench_128.png</file>
+    <file alias="osm_workbench_256.png">osm_workbench_256.png</file>
+  </qresource>
+</RCC>

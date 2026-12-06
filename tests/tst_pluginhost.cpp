@@ -99,13 +99,20 @@ void TestPluginHost::loadsPluginAndRegistersProvider()
     StubHost host;
     app::PluginManager manager;
 
+    // 插件目录里可能不止一个插件（示例插件与真实插件并存），所以这里不能断言
+    // "总数恰好为 1"——那会把测试绑死在某台机器的目录内容上。改为按 id 找目标插件。
     const int loaded = manager.loadAll(mPluginDir, &host);
-    QCOMPARE(loaded, 1);
-    QCOMPARE(manager.entries().size(), 1);
+    QVERIFY(loaded >= 1);
 
-    const app::PluginManager::Entry &entry = manager.entries().first();
-    QCOMPARE(entry.status, app::PluginManager::Status::Loaded);
-    QCOMPARE(entry.id, QStringLiteral("org.example.demo"));
+    const app::PluginManager::Entry *entry = nullptr;
+    for (const auto &candidate : manager.entries()) {
+        if (candidate.id == QStringLiteral("org.example.demo")) {
+            entry = &candidate;
+            break;
+        }
+    }
+    QVERIFY2(entry != nullptr, "插件目录里没有 org.example.demo（示例插件未构建或未放到该目录）");
+    QCOMPARE(entry->status, app::PluginManager::Status::Loaded);
 
     // ---- 关键断言：插件注册的 scheme 出现在【宿主】的注册表里 ----
     QVERIFY2(host.m_registry.contains(QStringLiteral("demo")),
@@ -116,10 +123,16 @@ void TestPluginHost::loadsPluginAndRegistersProvider()
     QVERIFY2(provider != nullptr, qPrintable(error));
     QVERIFY(provider->isValid());
 
-    // 功能项也要能收到
-    QCOMPARE(host.m_features.size(), 1);
-    QCOMPARE(host.m_features.first().id, QStringLiteral("org.example.demo.hello"));
-    QCOMPARE(host.m_features.first().menuPath, QStringLiteral("插件/示例插件"));
+    // 功能项也要能收到（同样按 id 找，不假设只有一条）
+    const core::plugin::FeatureContribution *greet = nullptr;
+    for (const auto &feature : host.m_features) {
+        if (feature.id == QStringLiteral("org.example.demo.hello")) {
+            greet = &feature;
+            break;
+        }
+    }
+    QVERIFY2(greet != nullptr, "示例插件的命令没有注册到宿主");
+    QCOMPARE(greet->menuPath, QStringLiteral("插件/示例插件"));
 }
 
 void TestPluginHost::rejectsAbiMismatch()
@@ -133,8 +146,10 @@ void TestPluginHost::rejectsAbiMismatch()
     app::PluginManager manager;
 
     QCOMPARE(manager.loadAll(mPluginDir, &host), 0);
-    QCOMPARE(manager.entries().size(), 1);
-    QCOMPARE(manager.entries().first().status, app::PluginManager::Status::AbiMismatch);
+    QVERIFY(!manager.entries().isEmpty());
+    // 目录里每个插件都应被拒绝——不是"至少有一个被拒绝"
+    for (const auto &entry : manager.entries())
+        QCOMPARE(entry.status, app::PluginManager::Status::AbiMismatch);
     QVERIFY(!host.m_registry.contains(QStringLiteral("demo")));
     QVERIFY(host.m_features.isEmpty());
 }

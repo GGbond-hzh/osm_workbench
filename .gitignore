@@ -93,3 +93,10 @@ CMakeUserPresets.json
 /data/*
 !/data/sample/
 !/data/hubei260926/
+
+# 图标设计过程产物：保留主稿与生成脚本，其余中间图（候选、对比、缩略）不入库
+brand/_build/*
+!brand/_build/make_icons.py
+!brand/_build/libicon.py
+!brand/_build/icon-master.svg
+!brand/_build/icon-prompt.md
