@@ -186,10 +186,12 @@ void BrowserWorker::loadVectorTable(quint64 requestId, const app::DatabaseTable 
 
     app::VectorLayerResult result = app::buildVectorLayer(table, *m_registry);
     // 结果会被图层长期持有（保存工程时要用它写连接参数），所以先把密码摘掉：
-    // 密码只在这次请求里用一次，没有理由留在内存在图层里
+    // 密码只在本进程内存里留一份（sessionPassword），用来让插件在同一会话里
+    // 重新读取这张表；工程文件与日志里都不会出现它。
     app::DatabaseTable source = table;
     source.password.clear();
     result.table = source;
+    result.sessionPassword = table.password;
     emit vectorTableLoaded(requestId, result);
 }
 

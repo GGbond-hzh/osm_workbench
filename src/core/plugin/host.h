@@ -14,6 +14,8 @@
 
 #include "plugin/buildkey.h"
 
+#include "io/provider/DataProvider.h"
+
 #include <QtCore/qstring.h>
 #include <QtCore/qvector.h>
 
@@ -23,7 +25,6 @@
 namespace core {
 
 class DataProviderRegistry;
-class DataProvider;
 
 namespace plugin {
 
@@ -58,6 +59,13 @@ struct LayerSummary
     QString source;        ///< 来源说明（数据源 URI / SQL 表）
     qint64 featureCount = 0;
     bool isFile = false;   ///< 有本地文件、插件可自行读取
+    /**
+     * 插件能否取到这一层的要素：文件图层靠 path，数据库图层靠来源表
+     * （Host::openLayer）。派生图层（重投影结果等）没有来源表，为 false，
+     * 插件不该把它列进「以图层为输入」的下拉里。
+     * v3 追加字段；插件与宿主需同时重建。
+     */
+    bool readable = false;
 };
 
 /**
@@ -108,6 +116,30 @@ public:
      */
     virtual bool addLayerFromProvider(std::unique_ptr<DataProvider> provider,
                                       const QString &displayName, QString *error) = 0;
+
+    // ---- v3 追加（同样只看槽位偏移）----
+
+    /**
+     * 打开某个已打开图层的只读数据源，供插件取要素（属性 + 几何）。
+     *
+     * 为什么需要：`LayerSummary.path` 只对文件图层有值，数据库图层
+     * （sqlite:/postgresql:）没有本地文件，插件拿不到要素也就无法参与运算。
+     * 本方法把「图层的来源表 + 连接参数」翻成 DataProvider 交给插件，
+     * 插件用 `fields()` / `getFeatures()` 正常读取即可。
+     *
+     * 线程：Provider 绑定创建它的线程。在 GUI 线程调用适合只读字段（快），
+     *       需要遍历全部要素时请让插件的工作线程调用一次，用完 close()/析构。
+     * 范围：文件图层不提供（插件自己按 path 读，避免重复解析 OSM）；
+     *       密码只在本次进程内存中保留，工程文件里没有，重开工程需重新输入。
+     * @return Provider 所有权归插件；失败返回 nullptr 并写 *error。
+     */
+    virtual std::unique_ptr<DataProvider> openLayer(const QString &layerId, QString *error)
+    {
+        Q_UNUSED(layerId);
+        if (error)
+            *error = QStringLiteral("宿主不支持读取图层数据（需要 v3 插件能力）");
+        return nullptr;
+    }
 };
 
 } // namespace plugin

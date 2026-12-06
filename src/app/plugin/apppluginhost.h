@@ -42,6 +42,10 @@ public:
     bool addLayerFromProvider(std::unique_ptr<core::DataProvider> provider,
                               const QString &displayName, QString *error) override;
 
+    // v3：让插件读到数据库图层的要素（图层没有本地文件时唯一的通路）
+    std::unique_ptr<core::DataProvider> openLayer(const QString &layerId,
+                                                  QString *error) override;
+
     /** 加载过程中产生的警告（快捷键无法解析、功能 id 冲突等），供界面展示。 */
     const QStringList &warnings() const { return m_warnings; }
 

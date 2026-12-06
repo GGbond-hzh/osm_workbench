@@ -3277,6 +3277,7 @@ void MainWindow::onVectorLayerReady(const VectorLayerResult &result)
             layer.visible = pending.visible;
             layer.scene = result.scene;
             layer.sourceTable = result.table;
+            layer.sessionPassword = result.sessionPassword;
             if (!pending.styleJson.isEmpty())
                 layer.style = app::makeStylePtr(app::LayerStyle::fromJson(pending.styleJson));
             if (m_ctrl->addVectorLayer(layer)) {
@@ -3313,6 +3314,7 @@ void MainWindow::onVectorLayerReady(const VectorLayerResult &result)
     layer.visible = true;
     layer.scene = result.scene;
     layer.sourceTable = result.table;
+    layer.sessionPassword = result.sessionPassword;
     if (!m_ctrl->addVectorLayer(layer)) {
         showNotice(this, QMessageBox::Warning, tr("导入失败"),
                    tr("无法把「%1」登记到图层列表。").arg(result.displayName));

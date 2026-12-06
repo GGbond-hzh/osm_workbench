@@ -238,9 +238,15 @@ qt_add_executable(tst_layers
     ${CMAKE_SOURCE_DIR}/src/app/ui/icons.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/theme.cpp
     ${CMAKE_SOURCE_DIR}/src/app/ui/thememanager.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/plugin/apppluginhost.cpp
 )
 target_include_directories(tst_layers PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
 target_link_libraries(tst_layers PRIVATE osm_core Qt6::Test Qt6::Widgets)
+if(OSM_WB_WITH_SQLITE)
+    # 插件读数据库图层的用例要自己建 SpatiaLite 库（没有运行时用例内部 QSKIP）
+    target_link_libraries(tst_layers PRIVATE SQLite3::SQLite3)
+    target_compile_definitions(tst_layers PRIVATE OSM_WB_TEST_SQLITE=1)
+endif()
 if(WIN32)
     target_link_libraries(tst_layers PRIVATE psapi dwmapi)
 endif()

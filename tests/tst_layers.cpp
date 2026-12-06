@@ -16,6 +16,7 @@
 #include <QTableWidget>
 #include "maprenderer.h"
 #include "vectorlayers.h"
+#include "plugin/apppluginhost.h"
 #include "io/provider/MemoryDataProvider.h"
 #include "io/format/osmbinaryreader.h"
 #include "browser/browserdrag.h"
@@ -34,6 +35,12 @@
 #include <QtTest>
 
 #include <memory>
+
+#ifdef OSM_WB_TEST_SQLITE
+#include "support/spatialitefixture.h"
+
+#include <sqlite3.h>
+#endif
 
 namespace {
 
@@ -84,6 +91,8 @@ private slots:
     void singleLayerExportTargetsOnlyRequestedLayer();
     // 插件产出的图层：从 Provider 构建场景 → 加入工作区 → 出现在可见图层里
     void pluginLayerEntersWorkspaceAndCanvas();
+    // 插件读取数据库图层：Host::openLayer 能把「来源表」重新打开成 Provider
+    void pluginHostOpensDatabaseLayer();
 };
 
 static QString writeSquare(const QString &path, double lon, bool water = false)
@@ -1308,6 +1317,93 @@ void TstLayers::pluginLayerEntersWorkspaceAndCanvas()
     QCOMPARE(visible.size(), 1);
     QCOMPARE(visible.first().id, controller.vectorLayers().first().id);
     QVERIFY(visible.first().scene != nullptr);
+}
+
+void TstLayers::pluginHostOpensDatabaseLayer()
+{
+#ifdef OSM_WB_TEST_SQLITE
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("plugin_layer.sqlite"));
+
+    sqlite3 *db = nullptr;
+    QVERIFY(sqlite3_open(path.toUtf8().constData(), &db) == SQLITE_OK);
+    QString error;
+    if (!test_support::loadSpatialite(db, &error)) {
+        sqlite3_close(db);
+        QSKIP(qPrintable(error));   // 本机没有 mod_spatialite 运行时不制造假绿
+    }
+    const bool created =
+        test_support::execSqlite(db, QStringLiteral("SELECT InitSpatialMetadata(1)"), &error)
+        && test_support::execSqlite(
+            db, QStringLiteral("CREATE TABLE roads (id INTEGER PRIMARY KEY, name TEXT)"), &error)
+        && test_support::execSqlite(
+            db,
+            QStringLiteral("SELECT AddGeometryColumn('roads','geom',4326,'LINESTRING','XY')"),
+            &error)
+        && test_support::execSqlite(
+            db,
+            QStringLiteral("INSERT INTO roads (id,name,geom) VALUES "
+                           "(1,'a',GeomFromText('LINESTRING(114.30 30.50,114.31 30.51)',4326)),"
+                           "(2,'b',GeomFromText('LINESTRING(114.32 30.52,114.33 30.53)',4326))"),
+            &error);
+    sqlite3_close(db);
+    QVERIFY2(created, qPrintable(error));
+
+    app::DatabaseTable table;
+    table.providerKey = QStringLiteral("sqlite");
+    table.path = path;
+    table.name = QStringLiteral("roads");
+    table.geometryColumn = QStringLiteral("geom");
+    table.keyColumn = QStringLiteral("id");
+    table.crsAuthId = QStringLiteral("EPSG:4326");
+
+    AppController controller;
+    const app::VectorLayerResult imported =
+        app::buildVectorLayer(table, controller.providerRegistry());
+    QVERIFY2(imported.ok(), qPrintable(imported.error));
+
+    app::VectorLayer layer;
+    layer.id = table.layerId();
+    layer.name = table.displayName();
+    layer.source = imported.sourceText;
+    layer.crsAuthId = imported.crsAuthId;
+    layer.featureCount = imported.importedCount;
+    layer.scene = imported.scene;
+    layer.sourceTable = table;   // 生产代码里由 BrowserWorker 回填（密码已摘掉）
+    QVERIFY(controller.addVectorLayer(layer));
+
+    app::AppPluginHost host(&controller.providerRegistry(), &controller);
+
+    // 1. 插件看到这一层"可读"，且没有本地文件（以前被直接跳过，就是这个 bug）
+    bool found = false;
+    for (const core::plugin::LayerSummary &summary : host.layers()) {
+        if (summary.id != layer.id)
+            continue;
+        found = true;
+        QVERIFY2(summary.readable, "数据库图层应标记为可读");
+        QVERIFY(summary.path.isEmpty());
+        QCOMPARE(summary.featureCount, qint64(2));
+    }
+    QVERIFY(found);
+
+    // 2. Host::openLayer 真的能重新打开来源表并读到要素与字段
+    QString openError;
+    std::unique_ptr<core::DataProvider> provider = host.openLayer(layer.id, &openError);
+    QVERIFY2(provider != nullptr, qPrintable(openError));
+    QCOMPARE(provider->featureCount(), qint64(2));
+    QCOMPARE(provider->fields().count(), 1);
+    QCOMPARE(provider->fields().at(0).name(), QStringLiteral("name"));
+    provider->close();
+
+    // 3. 未知 id 明确报错，而不是悄悄给空数据源
+    std::unique_ptr<core::DataProvider> missing =
+        host.openLayer(QStringLiteral("db:missing"), &openError);
+    QVERIFY(!missing);
+    QVERIFY(!openError.isEmpty());
+#else
+    QSKIP("本次构建未启用 SQLite");
+#endif
 }
 
 QTEST_MAIN(TstLayers)

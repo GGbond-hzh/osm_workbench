@@ -49,6 +49,11 @@ struct VectorLayerResult
     QString warning;
     std::shared_ptr<const MapScene> scene;
     /**
+     * 本次导入用的连接密码（仅内存）：图层要留给插件重新读取时用，
+     * 由 MainWindow 存进 VectorLayer::sessionPassword，不写工程文件。
+     */
+    QString sessionPassword;
+    /**
      * 导入所用的表引用（密码已清空）。保存工程时需要它把「图层来自哪张表」
      * 写成配置；不带上就得反解析 sourceText，既脆弱又拿不到 schema/key。
      */
@@ -130,6 +135,11 @@ struct VectorLayer
     QString sourceLayerId;
     /** 目标坐标数据（导出用）；数据库图层为空。 */
     std::shared_ptr<const osm::OsmData> data;
+    /**
+     * 本次会话里导入时用的连接密码：只存在内存，不写工程、不写日志。
+     * 插件要在同一会话里重新读取这张表（空间分析等）才需要它；进程退出即消失。
+     */
+    QString sessionPassword;
 };
 
 /** 读入导航文件，保留文件内道路与 POI 的记录和属性。 */

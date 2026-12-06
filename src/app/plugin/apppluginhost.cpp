@@ -55,6 +55,7 @@ QVector<core::plugin::LayerSummary> AppPluginHost::layers() const
         summary.path = file.path;
         summary.source = file.path;
         summary.isFile = !file.path.isEmpty();
+        summary.readable = !file.path.isEmpty();
         if (file.data)
             summary.featureCount = file.data->summaryNodeCount + file.data->summaryWayCount;
         result.append(summary);
@@ -65,7 +66,10 @@ QVector<core::plugin::LayerSummary> AppPluginHost::layers() const
         summary.name = vector.name;
         summary.source = vector.source;
         summary.featureCount = vector.featureCount;
-        summary.isFile = false;   // 数据库/派生图层没有本地文件，插件读不到
+        summary.isFile = false;   // 数据库/派生图层没有本地文件
+        // 有来源表才能被 Host::openLayer 重新打开；派生/导航图层没有，
+        // 插件拿不到要素，明确标成"不可读"。
+        summary.readable = !vector.sourceTable.providerKey.isEmpty();
         result.append(summary);
     }
     return result;
@@ -101,6 +105,52 @@ bool AppPluginHost::addLayerFromProvider(std::unique_ptr<core::DataProvider> pro
         return false;
     }
     return true;
+}
+
+std::unique_ptr<core::DataProvider> AppPluginHost::openLayer(const QString &layerId,
+                                                             QString *error)
+{
+    if (error)
+        error->clear();
+    if (!m_controller) {
+        if (error)
+            *error = QStringLiteral("宿主没有绑定工作区，无法读取图层");
+        return nullptr;
+    }
+
+    // 数据库/派生图层：用导入时记下的表引用重建一个只读 Provider。
+    // 文件图层不在这里提供——插件按 path 自己读，避免重复解析整份 OSM。
+    for (const app::VectorLayer &layer : m_controller->vectorLayers()) {
+        if (layer.id != layerId)
+            continue;
+        if (layer.sourceTable.providerKey.isEmpty()) {
+            if (error)
+                *error = QStringLiteral("图层「%1」的来源不明，无法重新读取").arg(layer.name);
+            return nullptr;
+        }
+
+        app::DatabaseTable table = layer.sourceTable;
+        if (table.password.isEmpty())
+            table.password = layer.sessionPassword;   // 仅内存，见 VectorLayer 注释
+
+        const core::DataSourceURI uri = app::dataSourceUri(table);
+        QString createError;
+        std::unique_ptr<core::DataProvider> provider =
+            m_providers->createProvider(uri, &createError);
+        if (!provider) {
+            if (error) {
+                *error = createError.isEmpty()
+                             ? QStringLiteral("无法打开图层「%1」的数据源").arg(layer.name)
+                             : createError;
+            }
+            return nullptr;
+        }
+        return provider;
+    }
+
+    if (error)
+        *error = QStringLiteral("找不到图层「%1」（可能已被移除）").arg(layerId);
+    return nullptr;
 }
 
 bool AppPluginHost::registerFeature(const core::plugin::FeatureContribution &spec,
