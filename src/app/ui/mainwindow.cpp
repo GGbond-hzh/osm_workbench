@@ -48,6 +48,8 @@
 #include "ui/docks/tagdistributiondock.h"
 #include "ui/docks/topologydock.h"
 #include "ui/docks/toolboxdock.h"
+#include "ui/widgets/componenttoolbar.h"
+#include "ui/widgets/toolboxlauncher.h"
 #include "ui/widgets/taskprogresswidget.h"
 #include "ui/actionregistry.h"
 #include "ui/featurecatalog.h"
@@ -522,19 +524,24 @@ void MainWindow::buildToolBars()
     bar->addSeparator();
     auto *toolboxAction = m_toolboxDock->toggleViewAction();
     toolboxAction->setIconText(tr("工具箱"));
-    bar->addAction(toolboxAction);
-    if (auto *button = qobject_cast<QToolButton *>(bar->widgetForAction(toolboxAction)))
-        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    const QList<QAction *> quickTools = {
+        m_actions.value(QStringLiteral("job2.allchecks")),
+        m_actions.value(QStringLiteral("job2.quality.score")),
+        m_actions.value(QStringLiteral("job2.clean.auto")),
+        m_actions.value(QStringLiteral("job4.batch.process"))
+    };
+    bar->addWidget(new ToolboxLauncher(toolboxAction, quickTools, bar));
     m_toolbars.insert(QStringLiteral("workspace"), bar);
-    auto *components = new QToolBar(tr("组件"), this);
-    components->setObjectName(QStringLiteral("ToolBar_components"));
+    auto *components = new ComponentToolBar(tr("组件"), this);
     components->setMovable(true);
     components->setIconSize(QSize(18, 18));
     components->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     addToolBar(Qt::TopToolBarArea, components);
-    for (const auto &id : {"OverviewDock", "QualityDashboardDock", "EditorDock", "AllChecksDock"})
-        if (auto *action = findChild<QAction *>(QStringLiteral("OpenComponent_%1").arg(QString::fromLatin1(id))))
-            components->addAction(action);
+    for (const auto &id : {"OverviewDock", "QualityDashboardDock", "EditorDock", "AllChecksDock"}) {
+        auto *action = findChild<QAction *>(QStringLiteral("OpenComponent_%1").arg(QString::fromLatin1(id)));
+        if (action)
+            components->addComponent(action);
+    }
     m_toolbars.insert(QStringLiteral("components"), components);
 
     // 插件工具栏：只在真的有插件命令时才建，否则会留一条空 toolbar。
@@ -702,6 +709,14 @@ void MainWindow::buildDocks()
     connect(m_topologyDock, &TopologyDock::exportRequested, this, &MainWindow::actExportIssues);
     connect(m_topologyDock, &TopologyDock::issueActivated, this,
             &MainWindow::onIssueActivated);
+    const auto previewIssue = [this](double lon, double lat, const QString &label) {
+        if (m_ctrl->activeLayerVisible())
+            m_canvas->highlightIssue(lon, lat, label);
+    };
+    connect(m_topologyDock, &TopologyDock::issuePreviewRequested, this, previewIssue);
+    connect(m_attributeDock, &AttributeDock::issuePreviewRequested, this, previewIssue);
+    connect(m_topologyDock, &TopologyDock::issuePreviewCleared, m_canvas, &MapCanvasWidget::clearIssueHighlight);
+    connect(m_attributeDock, &AttributeDock::issuePreviewCleared, m_canvas, &MapCanvasWidget::clearIssueHighlight);
 
     connect(m_ctrl, &AppController::editFailed, this, [this](const QString &message) {
         addEvent(message, EventKind::Error); setStatusText(message, QStringLiteral("red"));
@@ -3404,7 +3419,13 @@ void MainWindow::updateActionStates()
     const QStringList toolIds={QStringLiteral("tool.select"),QStringLiteral("tool.pan"),QStringLiteral("tool.zoomin"),QStringLiteral("tool.zoomout"),QStringLiteral("tool.node"),QStringLiteral("tool.road"),QStringLiteral("tool.area")};
     for (int i=0;i<toolIds.size();++i) {
         auto *action=m_actions.value(toolIds[i]);
-        if(i>=4) action->setEnabled(m_ctrl->editing()&&!busy);
+        if (i >= 4) {
+            const bool enabled = m_ctrl->editing() && !busy;
+            action->setStatusTip(enabled ? action->toolTip()
+                : busy ? tr("有后台任务正在运行，请等待任务完成。")
+                       : tr("请先在可编辑的文件图层上开始编辑。"));
+            action->setEnabled(enabled);
+        }
         action->setChecked(int(m_canvas->tool())==i);
     }
     setEnabled("file.export.choose", !busy && !m_ctrl->spatialExportSources().isEmpty());
@@ -3434,20 +3455,20 @@ void MainWindow::updateActionStates()
                                .arg(m_ctrl->checkedExportFiles().size()));
         action->setStatusTip(action->toolTip());
     }
-    // 拓扑检查必须先有数据——检查读的是文件本身而不是内存里的汇总数据，
-    // 但没有解析过就点它，用户多半是搞错了顺序，直接禁用比弹提示更清楚
-    setEnabled("job2.topology.dangling", !busy && hasStats);
-    setEnabled("job2.topology.isolated", !busy && hasStats);
-    setEnabled("job2.topology.duplicate", !busy && hasStats);
-    setEnabled("job2.allchecks", !busy && hasStats);
-    // 清洗同样必须先有数据：它要在完整要素上改，没有解析过就点它只是搞错顺序
-    setEnabled("job2.clean.auto", !busy && hasStats);
-    setEnabled("job2.quality.score", !busy && hasStats);
-    setEnabled("job2.quality.dashboard", !busy && hasStats);
-    setEnabled("job2.attr.roadname", !busy && hasStats);
-    setEnabled("job2.attr.roadclass", !busy && hasStats);
-    setEnabled("job2.attr.oneway", !busy && hasStats);
-    setEnabled("job4.batch.process", !busy && !m_ctrl->fileLayers().isEmpty());
+    const auto setProcessingState = [this, busy](const char *id, bool hasInput, const QString &inputHint) {
+        if (auto *action = m_actions.value(QString::fromLatin1(id))) {
+            const bool enabled = !busy && hasInput;
+            action->setStatusTip(enabled ? action->toolTip()
+                : busy ? tr("有后台任务正在运行，请等待任务完成。") : inputHint);
+            action->setEnabled(enabled);
+        }
+    };
+    for (const auto *id : {"job2.topology.dangling", "job2.topology.isolated", "job2.topology.duplicate",
+                           "job2.allchecks", "job2.clean.auto", "job2.quality.score", "job2.quality.dashboard",
+                           "job2.attr.roadname", "job2.attr.roadclass", "job2.attr.oneway"}) {
+        setProcessingState(id, hasStats, tr("请先打开并解析一个 OSM 文件图层。"));
+    }
+    setProcessingState("job4.batch.process", !m_ctrl->fileLayers().isEmpty(), tr("请先添加至少一个文件图层。"));
     // 规划中的功能始终可点（需求：按钮先摆出来，点击查看规划说明），
     // 因此这里不把 busy 状态传播给它们。
 }

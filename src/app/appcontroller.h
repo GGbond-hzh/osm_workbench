@@ -72,6 +72,7 @@ public:
 
     int progress() const { return m_progress; }
     bool busy() const { return m_busy || m_batchLoading; }
+    bool parsing() const { return m_busy && m_worker; }
 
     QString filePath() const { return m_filePath; }
     void setFilePath(const QString &path);

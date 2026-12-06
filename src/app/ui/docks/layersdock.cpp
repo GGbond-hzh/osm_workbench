@@ -77,7 +77,8 @@ LayersDock::LayersDock(AppController *ctrl, QWidget *parent)
     m_tree = new QTreeWidget(container);
     m_tree->setObjectName(QStringLiteral("FileLayerTree"));
     m_tree->setColumnCount(2);
-    m_tree->setHeaderLabels({tr("图层 / 要素类型"), tr("要素数 / 状态")});
+    m_tree->setHeaderLabels({tr("图层 / 要素类型"), tr("状态 / 要素数")});
+    m_tree->setIconSize(QSize(16, 16));
     m_tree->setUniformRowHeights(true);
     m_tree->setFrameShape(QFrame::NoFrame);
     m_tree->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -274,6 +275,9 @@ void LayersDock::onItemChanged(QTreeWidgetItem *item, int column)
 
 void LayersDock::refreshTree()
 {
+    const auto *previousItem = m_tree->currentItem();
+    const auto previousId = itemId(m_tree->currentItem());
+    const int previousElement = previousItem && previousItem->parent() ? previousItem->data(0, kElementRole).toInt() : -1;
     QHash<QString, bool> expanded;
     for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
         auto *item = m_tree->topLevelItem(i);
@@ -311,7 +315,7 @@ void LayersDock::refreshTree()
         const QColor color = layer.geometryType.contains(QLatin1String("Point")) ? theme.blue
                            : layer.geometryType.contains(QLatin1String("LineString")) ? theme.green
                                                                                      : theme.yellow;
-        root->setIcon(0, makeIcon(geometryIconKey(layer.geometryType), color, 14));
+        root->setIcon(0, makeIcon(geometryIconKey(layer.geometryType), color, 16));
         root->setText(1, formatCount(layer.featureCount));
         root->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
         root->setFlags(root->flags() & ~Qt::ItemIsDropEnabled);
@@ -320,12 +324,20 @@ void LayersDock::refreshTree()
         const auto &file = files[i];
         auto *root = new QTreeWidgetItem(m_tree);
         root->setData(0, Qt::UserRole, file.id);
-        root->setText(0, QFileInfo(file.path).fileName() + (file.unsaved ? QStringLiteral(" *") : QString()));
+        root->setText(0, QFileInfo(file.path).fileName());
+        root->setIcon(0, makeIcon(QStringLiteral("browser-osm"), theme.accent, 16));
         root->setToolTip(0, file.path + (file.error.isEmpty() ? QString() : "\n" + file.error));
         root->setCheckState(0, file.visible ? Qt::Checked : Qt::Unchecked);
-        root->setText(1, !file.error.isEmpty() ? tr("解析失败") : file.data ? (file.unsaved ? tr("未导出编辑") : file.modified ? tr("已编辑") : tr("已解析")) : tr("待解析"));
-        if (file.id == m_ctrl->activeLayerId() && m_ctrl->busy() && !file.data)
-            root->setText(1, tr("解析中…"));
+        const bool parsing = file.id == m_ctrl->activeLayerId() && m_ctrl->parsing();
+        const QString state = parsing ? tr("正在解析")
+            : !file.error.isEmpty() ? tr("解析失败")
+            : file.unsaved ? tr("未导出编辑")
+            : file.modified ? tr("已编辑")
+            : file.data ? tr("已解析") : tr("待解析");
+        root->setData(1, Qt::UserRole, state);
+        root->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
+        root->setForeground(1, parsing ? theme.blue : !file.error.isEmpty() ? theme.red
+                               : file.unsaved ? theme.yellow : theme.text2);
         const qint64 counts[] = {file.data ? file.data->summaryNodeCount : 0,
                                  file.data ? file.data->summaryWayCount : 0,
                                  file.data ? file.data->summaryRelationCount : 0};
@@ -333,12 +345,22 @@ void LayersDock::refreshTree()
             auto *child = new QTreeWidgetItem(root);
             child->setText(0, titles[type]);
             child->setForeground(0, colors[type]);
-            child->setData(0, Qt::UserRole + 1, type);
+            const QString iconKeys[] = {QStringLiteral("browser-point"), QStringLiteral("browser-line"), QStringLiteral("browser-geometry")};
+            child->setIcon(0, makeIcon(iconKeys[type], colors[type], 16));
+            child->setData(0, kElementRole, type);
             child->setCheckState(0, file.elements & (1 << type) ? Qt::Checked : Qt::Unchecked);
             child->setText(1, file.data ? formatCount(counts[type]) : QStringLiteral("--"));
             child->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
         }
         root->setExpanded(expanded.value(file.id, true));
+    }
+    for (int i = 0; i < m_tree->topLevelItemCount() && !previousId.isEmpty(); ++i) {
+        auto *root = m_tree->topLevelItem(i);
+        if (itemId(root) == previousId) {
+            m_tree->setCurrentItem(previousElement >= 0 && previousElement < root->childCount()
+                                   ? root->child(previousElement) : root);
+            break;
+        }
     }
     m_updating = false;
     refreshSelection();
@@ -355,7 +377,12 @@ void LayersDock::refreshSelection()
         auto font = item->font(0);
         font.setBold(active);
         item->setFont(0, font);
-        if (active && itemId(m_tree->currentItem()) != itemId(item))
+        const auto state = item->data(1, Qt::UserRole).toString();
+        if (!state.isEmpty()) {
+            item->setText(1, active ? tr("当前 · %1").arg(state) : state);
+            item->setToolTip(1, active ? tr("当前操作图层 · %1").arg(state) : state);
+        }
+        if (active && !isVectorItem(m_tree->currentItem()) && itemId(m_tree->currentItem()) != itemId(item))
             m_tree->setCurrentItem(item);
     }
     updateButtons();

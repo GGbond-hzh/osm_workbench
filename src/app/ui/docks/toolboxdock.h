@@ -26,6 +26,7 @@ public:
 private:
     void filterTools(const QString &query);
     void refreshShortcuts();
+    void updateDescription();
     void toggleFavorite(const QString &id);
     QHash<QString, QAction *> m_tools;
     QStringList m_recent, m_favorites;

@@ -14,6 +14,7 @@
 #include <QColor>
 #include <QFrame>
 #include <QString>
+#include <QVariantAnimation>
 
 QT_BEGIN_NAMESPACE
 class QLabel;
@@ -37,6 +38,7 @@ protected:
     void paintEvent(QPaintEvent *event) override;
     void enterEvent(QEnterEvent *event) override;
     void leaveEvent(QEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
 
 private slots:
     void applyTheme();
@@ -46,6 +48,8 @@ private:
     QLabel *m_value = nullptr;
     QLabel *m_note = nullptr;
     QColor m_valueColor; // 无效表示使用主题默认色
+    QPointF m_lightPosition;
+    QVariantAnimation m_light;
 };
 
 } // namespace app

@@ -24,6 +24,8 @@
 
 QT_BEGIN_NAMESPACE
 class QLabel;
+class QComboBox;
+class QSortFilterProxyModel;
 class QStackedWidget;
 class QTableView;
 class QTabWidget;
@@ -57,6 +59,8 @@ signals:
     void recheckRequested();
     // 双击明细行：请求把画布定位到该问题点
     void issueActivated(double lon, double lat, const QString &label);
+    void issuePreviewRequested(double lon, double lat, const QString &label);
+    void issuePreviewCleared();
     // 点击「导出清单…」：文件对话框与写盘由 MainWindow 处理
     void exportRequested();
 
@@ -64,7 +68,8 @@ private:
     // 装配一个标签页（视图 + 模型），返回视图；模型经 modelOut 带出
     QTableView *createPage(osm::qa::IssueType type, TopologyIssueModel **modelOut);
     // 双击行的公共处理：取回原条目并发出定位请求
-    void activateRow(TopologyIssueModel *model, const QModelIndex &index);
+    void activateRow(TopologyIssueModel *model, const QModelIndex &index, bool zoom = true);
+    void updateFilterCount();
     // 刷新标签标题上的计数（「悬挂边（2）」这类）
     void updateTabTitles();
     void updateSelectionActions();
@@ -79,6 +84,9 @@ private:
     QLabel *m_emptyLabel = nullptr;
     QWidget *m_content = nullptr;
     QLabel *m_summaryLabel = nullptr;
+    QLabel *m_filterCount = nullptr;
+    QComboBox *m_verdict = nullptr;
+    QSortFilterProxyModel *m_danglingFilter = nullptr;
     QTabWidget *m_tabs = nullptr;
 
     TopologyIssueModel *m_danglingModel = nullptr;

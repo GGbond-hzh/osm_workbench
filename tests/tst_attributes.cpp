@@ -4,6 +4,7 @@
 #include "io/format/osmbinarywriter.h"
 #include "support/cacheenvironment.h"
 #include "ui/docks/attributedock.h"
+#include <QComboBox>
 #include <QFile>
 #include <QLabel>
 #include <QPlainTextEdit>
@@ -163,6 +164,24 @@ void TstAttributes::workerAndResultPanel()
     QCOMPARE(dock.findChild<QTabWidget *>("AttributeTabs")->currentIndex(), 2);
     dock.showType(AttributeType::RoadName);
     QVERIFY(dock.findChild<QPlainTextEdit *>("AttributeDetail")->toPlainText().contains("name"));
+    auto mixed = std::make_shared<AttributeReport>(*report);
+    auto second = mixed->details[0].first();
+    second.severity = AttributeSeverity::Warning;
+    second.wayId = 20;
+    second.lon += 1;
+    mixed->details[0].append(second);
+    mixed->counts[0] += 1;
+    dock.setReport(mixed, path);
+    auto *severity = dock.findChild<QComboBox *>("AttributeSeverityFilter"); QVERIFY(severity);
+    severity->setCurrentIndex(severity->findData(QString::number(int(AttributeSeverity::Warning))));
+    QCOMPARE(view->model()->rowCount(), 1);
+    const auto filtered = view->model()->index(0, 0);
+    QCOMPARE(filtered.data().toString(), QString("20"));
+    QSignalSpy preview(&dock, &app::AttributeDock::issuePreviewRequested);
+    QVERIFY(QMetaObject::invokeMethod(view, "clicked", Qt::DirectConnection, Q_ARG(QModelIndex, filtered)));
+    QCOMPARE(preview.size(), 1);
+    QCOMPARE(preview.first().first().toDouble(), second.lon);
+    QCOMPARE(focus.size(), 1);
     dock.setReport({}, {}); QCOMPARE(view->model()->rowCount(), 0);
     AttributeWorker cancelled; cancelled.setSourceFile(path); cancelled.cancel();
     QSignalSpy cancelledSpy(&cancelled, &AttributeWorker::failed); cancelled.run();

@@ -1,24 +1,93 @@
 #include "toolboxdock.h"
 
 #include "ui/featurecatalog.h"
+#include "ui/glassstyle.h"
 #include "ui/icons.h"
 #include "ui/thememanager.h"
 
 #include <QAction>
+#include <QCursor>
+#include <QElapsedTimer>
 #include <QLabel>
 #include <QHBoxLayout>
 #include <QLineEdit>
 #include <QPainter>
 #include <QMenu>
 #include <QSettings>
+#include <QStyledItemDelegate>
 #include <QToolButton>
 #include <QTimer>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <functional>
 
 namespace app {
+namespace {
+
+constexpr int GroupPathRole = Qt::UserRole + 1;
+constexpr int SearchTermsRole = Qt::UserRole + 2;
+
+class ToolboxRowDelegate final : public QStyledItemDelegate
+{
+public:
+    explicit ToolboxRowDelegate(QTreeWidget *tree) : QStyledItemDelegate(tree), m_tree(tree)
+    {
+        m_clock.start();
+        m_beam.setInterval(45);
+        connect(&m_beam, &QTimer::timeout, this, [this] {
+            auto *viewport = m_tree->viewport();
+            const QPoint point = viewport->mapFromGlobal(QCursor::pos());
+            if (!viewport->isVisible() || !viewport->rect().contains(point)) {
+                m_beam.stop();
+                return;
+            }
+            viewport->update(m_tree->visualRect(m_tree->indexAt(point)));
+        });
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        const QSize size = QStyledItemDelegate::sizeHint(option, index);
+        return QSize(size.width() + 8, qMax(30, size.height() + 4));
+    }
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override
+    {
+        const bool hovered = option.state.testFlag(QStyle::State_MouseOver);
+        const bool selected = option.state.testFlag(QStyle::State_Selected);
+        const auto &theme = ThemeManager::instance().theme();
+        const QRectF surface = QRectF(option.rect).adjusted(1, 1, -2, -1);
+        const QPointF light = m_tree->viewport()->mapFromGlobal(QCursor::pos());
+        paintFrostedSurface(*painter, surface, 8, theme.accent, light, hovered ? 0.85 : 0.0);
+        if (selected) {
+            painter->save();
+            painter->setRenderHint(QPainter::Antialiasing);
+            painter->setPen(QPen(theme.accentSoft, 2));
+            painter->setBrush(Qt::NoBrush);
+            painter->drawRoundedRect(surface, 8, 8);
+            painter->restore();
+        }
+        const qreal beamStrength = hovered ? 0.8 : (selected ? 0.4 : 0.12);
+        paintBorderBeam(*painter, surface, 8, theme.accent,
+                        m_clock.elapsed() * 0.16 + option.rect.top() * 1.2, beamStrength);
+        if (hovered && !m_beam.isActive())
+            m_beam.start();
+        QStyleOptionViewItem label(option);
+        label.rect.adjust(4, 0, -4, 0);
+        label.state &= ~(QStyle::State_MouseOver | QStyle::State_Selected);
+        QStyledItemDelegate::paint(painter, label, index);
+    }
+
+private:
+    QTreeWidget *m_tree;
+    QElapsedTimer m_clock;
+    mutable QTimer m_beam;
+};
+
+} // namespace
 
 ToolboxDock::ToolboxDock(const QHash<QString, QAction *> &actions,
                          QWidget *parent)
@@ -44,7 +113,7 @@ ToolboxDock::ToolboxDock(const QHash<QString, QAction *> &actions,
     layout->addLayout(heading);
     m_search = new QLineEdit(body);
     m_search->setObjectName(QStringLiteral("ToolboxSearch"));
-    m_search->setPlaceholderText(tr("搜索工具、分组或功能…"));
+    m_search->setPlaceholderText(tr("搜索工具，如断链、缺名、转坐标"));
     m_search->setClearButtonEnabled(true);
     m_search->setMinimumHeight(30);
     layout->addWidget(m_search);
@@ -62,6 +131,9 @@ ToolboxDock::ToolboxDock(const QHash<QString, QAction *> &actions,
     layout->addLayout(shortcuts);
     m_tree = new QTreeWidget(body);
     m_tree->setObjectName(QStringLiteral("ToolboxTree"));
+    m_tree->setItemDelegate(new ToolboxRowDelegate(m_tree));
+    m_tree->setMouseTracking(true);
+    m_tree->viewport()->setAttribute(Qt::WA_Hover);
     m_tree->setHeaderHidden(true);
     m_tree->setIndentation(16);
     m_tree->setUniformRowHeights(true);
@@ -78,6 +150,7 @@ ToolboxDock::ToolboxDock(const QHash<QString, QAction *> &actions,
     layout->addWidget(m_empty);
     m_description = new QLabel(tr("双击工具或按 Enter 运行。\n标记“规划中”的工具可查看方案。"), body);
     m_description->setObjectName(QStringLiteral("ToolboxDescription"));
+    m_description->setTextFormat(Qt::PlainText);
     m_description->setWordWrap(true);
     m_description->setMinimumHeight(54);
     layout->addWidget(m_description);
@@ -92,6 +165,18 @@ ToolboxDock::ToolboxDock(const QHash<QString, QAction *> &actions,
     setWidget(body);
 
     QHash<QString, QTreeWidgetItem *> groups;
+    const QHash<QString, QString> aliases = {
+        {QStringLiteral("job2.topology.dangling"), tr("断链 断路 路网断线 尽头路")},
+        {QStringLiteral("job2.topology.isolated"), tr("孤点 散点 未引用节点")},
+        {QStringLiteral("job2.topology.duplicate"), tr("重合点 重复点 去重")},
+        {QStringLiteral("job2.attr.roadname"), tr("缺名 无名道路 路名")},
+        {QStringLiteral("job2.attr.roadclass"), tr("道路分类 道路类型 等级")},
+        {QStringLiteral("job2.attr.oneway"), tr("单向 方向 通行方向")},
+        {QStringLiteral("job2.allchecks"), tr("一键质检 全部检查 六项检查")},
+        {QStringLiteral("job2.quality.score"), tr("质量分 质检评分")},
+        {QStringLiteral("job3.coord.convert"), tr("转坐标 换坐标 经纬度 WGS84 GCJ02 BD09")},
+        {QStringLiteral("job3.coord.projection"), tr("重投影 墨卡托 UTM EPSG")}
+    };
     for (const FeatureSpec &spec : FeatureCatalog::all()) {
         // Keep implemented and planned processing modules. Ordinary workspace
         // commands stay in the menus/toolbars, sharing their existing actions.
@@ -137,20 +222,29 @@ ToolboxDock::ToolboxDock(const QHash<QString, QAction *> &actions,
         }
         auto *item = new QTreeWidgetItem(parentItem);
         item->setData(0, Qt::UserRole, spec.id);
+        item->setData(0, GroupPathRole, QString(group).replace(QLatin1Char('/'), QStringLiteral(" / ")));
+        item->setData(0, SearchTermsRole, aliases.value(spec.id));
         const bool planned = spec.status == FeatureStatus::Planned;
         const auto sync = [this, item, action, planned] {
-            item->setText(0, action->text().remove(QLatin1Char('&')) + (planned ? tr(" · 规划中") : QString()));
+            const QString title = action->text().remove(QLatin1Char('&'))
+                + (planned ? tr(" · 规划中") : !action->isEnabled() ? tr(" · 不可用") : QString());
+            const bool titleChanged = title != item->text(0);
+            item->setText(0, title);
             item->setIcon(0, action->icon().isNull()
                 ? makeIcon(planned ? QStringLiteral("gear") : QStringLiteral("check"),
                            planned ? ThemeManager::instance().theme().text3 : ThemeManager::instance().theme().accent, 16)
                 : action->icon());
-            item->setToolTip(0, action->text() + QLatin1Char('\n') + action->toolTip());
+            QString tip = item->data(0, GroupPathRole).toString() + QLatin1Char('\n') + action->toolTip();
+            if (!action->isEnabled() && !action->statusTip().isEmpty() && action->statusTip() != action->toolTip())
+                tip += QLatin1Char('\n') + action->statusTip();
+            item->setToolTip(0, tip);
             // Keep unavailable tools selectable so their explanation remains readable.
             item->setForeground(0, action->isEnabled() ? ThemeManager::instance().theme().text0
                                                      : ThemeManager::instance().theme().text3);
             if (action->isCheckable()) item->setCheckState(0, action->isChecked() ? Qt::Checked : Qt::Unchecked);
             item->setFlags(item->flags() & ~Qt::ItemIsUserCheckable);
-            if (!m_search->text().isEmpty()) filterTools(m_search->text());
+            if (titleChanged && !m_search->text().isEmpty()) filterTools(m_search->text());
+            if (m_tree->currentItem() == item) updateDescription();
         };
         m_actions.insert(item, action);
         m_tools.insert(spec.id, action);
@@ -216,12 +310,8 @@ ToolboxDock::ToolboxDock(const QHash<QString, QAction *> &actions,
             if (action->isEnabled()) action->trigger();
         }
     });
-    connect(m_tree, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem *item) {
-        if (auto *action = m_actions.value(item)) {
-            QString text = action->toolTip();
-            if (!action->isEnabled()) text.prepend(tr("当前不可用：请先加载数据或等待任务完成。\n"));
-            m_description->setText(text);
-        } else m_description->setText(tr("展开分类，双击工具或按 Enter 运行。\n标记“规划中”的工具可查看方案。"));
+    connect(m_tree, &QTreeWidget::currentItemChanged, this, [this] {
+        updateDescription();
         refreshShortcuts();
     });
     connect(m_search, &QLineEdit::returnPressed, this, [this] {
@@ -278,7 +368,8 @@ void ToolboxDock::toggleFavorite(const QString &id)
 
 void ToolboxDock::filterTools(const QString &query)
 {
-    const auto text = query.trimmed();
+    const auto text = query.simplified();
+    const auto terms = text.split(QLatin1Char(' '), Qt::SkipEmptyParts);
     const bool searching = !text.isEmpty();
     if (searching && !m_searching) {
         m_expandedBeforeSearch.clear();
@@ -290,7 +381,12 @@ void ToolboxDock::filterTools(const QString &query)
     }
     m_searching = searching;
     std::function<bool(QTreeWidgetItem *, bool)> visit = [&](QTreeWidgetItem *item, bool parentMatches) {
-        const bool matches = parentMatches || item->text(0).contains(text, Qt::CaseInsensitive);
+        const QString searchable = item->text(0) + QLatin1Char(' ')
+            + item->data(0, GroupPathRole).toString() + QLatin1Char(' ')
+            + item->data(0, SearchTermsRole).toString();
+        const bool matches = parentMatches || std::all_of(terms.cbegin(), terms.cend(), [&](const QString &term) {
+            return searchable.contains(term, Qt::CaseInsensitive);
+        });
         bool visible = matches;
         for (int i = 0; i < item->childCount(); ++i) visible = visit(item->child(i), matches) || visible;
         item->setHidden(!visible);
@@ -314,6 +410,24 @@ void ToolboxDock::filterTools(const QString &query)
             if (visibleLeaf(*it)) { m_tree->setCurrentItem(*it); break; }
     }
     if (!searching) m_expandedBeforeSearch.clear();
+}
+
+void ToolboxDock::updateDescription()
+{
+    auto *item = m_tree->currentItem();
+    auto *action = m_actions.value(item);
+    if (!action) {
+        m_description->setText(tr("双击工具或按 Enter 运行。"));
+        return;
+    }
+    QString text = item->data(0, GroupPathRole).toString();
+    if (!action->isEnabled()) {
+        const auto reason = action->statusTip();
+        text += QLatin1Char('\n') + (!reason.isEmpty() && reason != action->toolTip()
+                                     ? reason : tr("该命令当前不可用。"));
+    }
+    text += QLatin1Char('\n') + action->toolTip();
+    m_description->setText(text);
 }
 
 } // namespace app

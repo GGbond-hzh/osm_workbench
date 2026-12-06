@@ -21,6 +21,7 @@
 #include "plugin/apppluginhost.h"
 #include "plugin/pluginmanager.h"
 #include "ui/featurecatalog.h"
+#include "ui/glassstyle.h"
 #include "ui/mainwindow.h"
 #include "ui/thememanager.h"
 
@@ -30,7 +31,6 @@
 #include <QSettings>
 #include <QCommandLineParser>
 #include <QLocale>
-#include <QStyleFactory>
 #include <QTime>
 #include <QTranslator>
 
@@ -56,8 +56,8 @@ int main(int argc, char *argv[])
     }
     QApplication::setWindowIcon(appIcon);
 
-    // Fusion 是唯一能完整响应 QPalette 的内置样式，深色主题的前提
-    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    // 外观样式由 glassstyle 提供（原 Fusion + QPalette 方案已被替换）
+    app.setStyle(app::createGlassStyle());
 
     // 解析 worker 在子线程里通过信号回传数据，类型必须先注册
     qRegisterMetaType<std::shared_ptr<osm::OsmData>>("std::shared_ptr<osm::OsmData>");
