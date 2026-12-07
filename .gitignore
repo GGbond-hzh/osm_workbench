@@ -88,6 +88,9 @@ CMakeLists.txt.user*
 # 每个开发者可选的本地 CMake 预设覆盖（含机器路径，不入库）
 CMakeUserPresets.json
 
+# 工具运行日志（会记下本机绝对路径，不入库）
+.slidep/
+
 # OSM 数据与中间格式
 *.osmx
 /data/*
