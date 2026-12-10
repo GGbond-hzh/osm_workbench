@@ -59,6 +59,7 @@
 #include "ui/thememanager.h"
 #include "ui/widgets/mapcanvaswidget.h"
 #include "ui/widgets/presetbar.h"
+#include "ui/widgets/searchbar.h"
 #include "preset/presetcatalog.h"
 
 #include <QAction>
@@ -109,6 +110,20 @@ QString databaseConnectionKey(const osm::project::DatabaseSource &source)
         .arg(source.provider, source.host)
         .arg(source.port)
         .arg(source.database, source.userName);
+}
+
+// 当前活动图层的文件图层记录。数据库/矢量图层没有 OsmData，也不是文件图层，
+// 查找与图层相关操作都用这个函数取「能用场景的那一层」。
+const FileLayer *activeFileLayer(const AppController &ctrl)
+{
+    const QString id = ctrl.activeLayerId();
+    if (id.isEmpty())
+        return nullptr;
+    for (const auto &file : ctrl.fileLayers()) {
+        if (file.id == id)
+            return &file;
+    }
+    return nullptr;
 }
 
 // 布局状态版本号：布局结构有破坏性变更时递增，可让旧设置自动失效。
@@ -600,6 +615,10 @@ void MainWindow::buildDocks()
     workspaceLayout->addWidget(m_canvas, 1);
     setCentralWidget(workspace);
 
+    // 查找栏是画布的子控件，贴右上角浮动；这里只创建，显示由 Ctrl+F 触发。
+    // 放在画布上而不是布局里：它是「按需出现」的浮层，占布局会挤地图。
+    m_searchBar = new SearchBar(m_canvas);
+
     // ---- 左侧：Browser 在上，Layers 在下 ----
     m_browserDock = new BrowserDock(this, QString(), &m_ctrl->providerRegistry());
     addDockWidget(Qt::LeftDockWidgetArea, m_browserDock);
@@ -898,6 +917,17 @@ void MainWindow::connectController()
     connect(m_editorDock, &EditorDock::createRequested, this, [this] { startNewFeature(); });
     // 按钮小箭头里直接点了「点 / 线 / 区域」：几何已经定了，不必再按地物推断。
     connect(m_editorDock, &EditorDock::createRequestedFor, this, &MainWindow::startNewFeatureFor);
+
+    // ---- 查找栏（Ctrl+F）----
+    // 查找栏只发「该查什么」「往哪翻」，结果集与当前下标都在主窗口，
+    // 这样菜单动作、按钮、快捷键都不会各自算一份命中列表。
+    connect(m_searchBar, &SearchBar::searchRequested, this, &MainWindow::runFind);
+    connect(m_searchBar, &SearchBar::navigateRequested, this, &MainWindow::navigateFind);
+    connect(m_searchBar, &SearchBar::closed, this, [this] {
+        // 收起时要撤掉定位环，否则那个圈会一直挂在地图上，像是还有未完成的动作。
+        m_canvas->clearIssueHighlight();
+        m_canvas->setFocus();
+    });
     // 点画布空白 = 不打算改刚才那条要素了。地物必须回到「无」：留着上一条的
     // 地物，下一次「应用」会把它的标签又写一遍，这正是用户说的「误改」。
     connect(m_canvas, &MapCanvasWidget::blankClicked, this, [this] {
@@ -1038,6 +1068,7 @@ void MainWindow::registerHandlers()
         { QStringLiteral("edit.copy"), [this] { actCopyFeature(); } },
         { QStringLiteral("edit.paste"), [this] { if (!m_editorDock->canLeave()) return; actPasteFeature(); } },
         { QStringLiteral("edit.delete"), [this] { actDeleteFeature(); } },
+        { QStringLiteral("edit.find"), [this] { showFindBar(); } },
         { QStringLiteral("job2.allchecks"), [this] { actAllChecks(); } },
         { QStringLiteral("job2.clean.auto"), [this] { actAutoClean(); } },
         { QStringLiteral("job2.quality.score"), [this] {
@@ -3532,6 +3563,107 @@ void MainWindow::startNewFeatureFor(int kind, bool area)
                                        : MapCanvasWidget::Tool::Road);
     m_canvas->setFocus();
     updateActionStates();
+}
+
+// ---------------------------------------------------------------- 查找要素
+
+void MainWindow::showFindBar()
+{
+    if (!m_searchBar)
+        return;
+    m_searchBar->showBar();
+    if (m_findHits.isEmpty())
+        m_searchBar->setMessage(tr("名称 / ID / 键=值，回车查找"));
+}
+
+void MainWindow::clearFindResults()
+{
+    m_findHits.clear();
+    m_findIndex = -1;
+}
+
+void MainWindow::runFind(const QString &query)
+{
+    const QString text = query.trimmed();
+    if (!m_searchBar)
+        return;
+    if (text.isEmpty()) {
+        clearFindResults();
+        m_searchBar->setMessage(tr("名称 / ID / 键=值，回车查找"));
+        return;
+    }
+
+    // 表单里还有没应用的改动：跳走之后右侧面板会停在旧要素上，用户看着像「查找
+    // 没生效」。这里只提示、不弹「是否放弃」对话框——查找不该逼人做一个破坏性决定。
+    if (m_editorDock->hasPendingChanges()) {
+        clearFindResults();
+        m_searchBar->setMessage(tr("表单有未应用的内容，先应用或取消"));
+        return;
+    }
+
+    const FileLayer *layer = activeFileLayer(*m_ctrl);
+    if (!layer || !layer->scene) {
+        clearFindResults();
+        m_searchBar->setMessage(tr("当前图层没有可搜索的数据"));
+        return;
+    }
+
+    const int limit = 500;
+    QVector<FeatureHit> hits = searchFeatures(layer->id, layer->scene, text, limit);
+    if (hits.isEmpty()) {
+        clearFindResults();
+        m_searchBar->setMessage(tr("未找到「%1」").arg(text));
+        return;
+    }
+
+    m_findHits = hits;
+    m_findIndex = -1;
+    jumpToFindHit(0);
+}
+
+void MainWindow::navigateFind(int delta)
+{
+    if (m_findHits.isEmpty())
+        return;
+    jumpToFindHit(m_findIndex + delta);
+}
+
+void MainWindow::jumpToFindHit(int index)
+{
+    if (!m_searchBar || m_findHits.isEmpty())
+        return;
+
+    // 场景被重建（应用编辑、重投影、切换图层）之后，旧命中的下标对不上新场景，
+    // 翻页会跳到不相干的要素上。命中里带着场景指针，比一下就知道结果还作不作数。
+    // 放在这里做，是因为这是唯一会用到下标的地方，不必给每处数据变更都挂一个钩子。
+    const FileLayer *layer = activeFileLayer(*m_ctrl);
+    if (!layer || layer->scene != m_findHits.first().scene) {
+        clearFindResults();
+        m_searchBar->setMessage(tr("图层已更新，请重新查找"));
+        return;
+    }
+
+    const int count = int(m_findHits.size());
+    m_findIndex = ((index % count) + count) % count; // 取模：首尾循环，不卡在两端
+    const FeatureHit &hit = m_findHits[m_findIndex];
+
+    // 选中：编辑会话里右侧「编辑属性」会随之打开这条要素。非编辑状态下只高亮
+    // 几何、不打开面板——面板本身只在编辑会话里工作，这是它既有的边界。
+    m_canvas->selectFeature(hit.selection());
+
+    // 节点没有面积、线可能是水平/垂直的（一维为 0），focusOnBounds 内部会退化到
+    // 点定位语义，不会算出天文倍数。
+    osm::Bounds bounds;
+    bounds.valid = true;
+    bounds.minLon = hit.bounds.left();
+    bounds.maxLon = hit.bounds.right();
+    bounds.minLat = hit.bounds.top();
+    bounds.maxLat = hit.bounds.bottom();
+    m_canvas->focusOnBounds(bounds, hit.displayName);
+
+    m_searchBar->setResultInfo(m_findIndex, count,
+                               count >= 500 ? tr("仅前 %1 条").arg(count) : QString());
+    // 不抢焦点：焦点留在查找框里，才能接着改关键字或按「下一条」。
 }
 
 void MainWindow::updateActionStates()

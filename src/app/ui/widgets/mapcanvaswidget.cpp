@@ -47,6 +47,9 @@ constexpr double kPad = 46.0;       // 范围矩形四周留白（像素）
 constexpr int kMaxMarkers = 8000;   // 上限，见 setIssueMarkers() 注释
 constexpr double kMarkerRadius = 4.0;
 constexpr double kFocusZoom = 16.0; // 双击定位时至少放大到该倍数
+// 「定位到要素」时让要素占可用画布的比例。留出余量有两个用处：一眼能看出
+// 要素周围还有什么，以及细长的道路不会顶满两边而看不出走向。
+constexpr double kFocusFill = 0.72;
 constexpr int kFocusRingRadius = 16;
 
 // 问题点标注的取色。四种标记都必须一眼可分，所以刻意挑的是色板上互不相邻的
@@ -434,6 +437,60 @@ void MapCanvasWidget::focusOn(double lon, double lat, const QString &label)
     emit zoomChanged(m_zoom);
 }
 
+void MapCanvasWidget::focusOnBounds(const osm::Bounds &bounds, const QString &label)
+{
+    if (!m_hasBounds || !bounds.valid)
+        return;
+
+    const QRectF area = canvasArea();
+    if (area.width() < 8.0 || area.height() < 8.0)
+        return;
+
+    const double centerLon = (bounds.minLon + bounds.maxLon) * 0.5;
+    const double centerLat = (bounds.minLat + bounds.maxLat) * 0.5;
+
+    const double spanLon = qMax(m_bounds.maxLon - m_bounds.minLon, kMinSpan);
+    const double spanLat = qMax(m_bounds.maxLat - m_bounds.minLat, kMinSpan);
+    const double midLat = (m_bounds.minLat + m_bounds.maxLat) * 0.5;
+    const QSizeF base = basePlotSize(area, spanLon, spanLat, midLat);
+    if (base.width() <= 0.0 || base.height() <= 0.0)
+        return;
+
+    // 两个方向各算一个「刚好装下」的倍数，取较小者，两个方向就都装得下。
+    // 某一方向没有长度（节点、水平/垂直的线）就跳过它——拿 0 去除会得到无穷。
+    const double targetW = bounds.maxLon - bounds.minLon;
+    const double targetH = bounds.maxLat - bounds.minLat;
+    double zoomX = std::numeric_limits<double>::infinity();
+    double zoomY = std::numeric_limits<double>::infinity();
+    if (targetW > 0.0)
+        zoomX = kFocusFill * area.width() * spanLon / (targetW * base.width());
+    if (targetH > 0.0)
+        zoomY = kFocusFill * area.height() * spanLat / (targetH * base.height());
+
+    const double zoom = qMin(zoomX, zoomY);
+    if (!std::isfinite(zoom)) {
+        // 退化成一个点：交给 focusOn 的点定位语义（含 kFocusZoom 下限），
+        // 否则「缩放到一个点」会算出一个天文倍数，画面直接变空白。
+        focusOn(centerLon, centerLat, label);
+        return;
+    }
+
+    m_zoom = qBound(kMinZoom, zoom, kMaxZoom);
+
+    // 平移量解析求值：设目标倍数下绘制矩形的宽高为 W/H，中心点在整幅范围里的
+    // 归一化位置为 kx/ky，要让该点落在画布中心，可得 pan = W*(0.5-kx), H*(ky-0.5)。
+    // （toPixel 里 x 向右增、y 向上增，所以两个式子的符号相反。）
+    const double w = base.width() * m_zoom;
+    const double h = base.height() * m_zoom;
+    const double kx = (centerLon - m_bounds.minLon) / spanLon;
+    const double ky = (centerLat - m_bounds.minLat) / spanLat;
+    m_pan = QPointF(w * (0.5 - kx), h * (ky - 0.5));
+
+    highlightIssue(centerLon, centerLat, label);
+    emit zoomChanged(m_zoom);
+    update();
+}
+
 void MapCanvasWidget::highlightIssue(double lon, double lat, const QString &label)
 {
     if (!m_hasBounds || !std::isfinite(lon) || !std::isfinite(lat)) {
@@ -495,6 +552,22 @@ QRectF MapCanvasWidget::canvasArea() const
     return QRectF(rect()).adjusted(kPad, kPad, -kPad, -kPad);
 }
 
+QSizeF MapCanvasWidget::basePlotSize(const QRectF &area, double spanLon, double spanLat,
+                                     double midLat) const
+{
+    // 经度跨度按 cos(纬度) 收缩，使高纬度地区的显示比例接近实际
+    const double aspect = (spanLon * qCos(qDegreesToRadians(midLat))) / spanLat;
+    double w = area.width();
+    double h = area.height();
+    if (aspect > 0.0 && std::isfinite(aspect)) {
+        if (w / h > aspect)
+            w = h * aspect;
+        else
+            h = w / aspect;
+    }
+    return {w, h};
+}
+
 QRectF MapCanvasWidget::plotRect() const
 {
     if (!m_hasBounds)
@@ -508,20 +581,10 @@ QRectF MapCanvasWidget::plotRect() const
     const double spanLat = qMax(m_bounds.maxLat - m_bounds.minLat, kMinSpan);
     const double midLat = (m_bounds.minLat + m_bounds.maxLat) * 0.5;
 
-    // 经度跨度按 cos(纬度) 收缩，使高纬度地区的显示比例接近实际
-    const double aspect = (spanLon * qCos(qDegreesToRadians(midLat))) / spanLat;
-    double w = area.width();
-    double h = area.height();
-    if (aspect > 0.0 && std::isfinite(aspect)) {
-        if (w / h > aspect)
-            w = h * aspect;
-        else
-            h = w / aspect;
-    }
-
-    QRectF base(0, 0, w * m_zoom, h * m_zoom);
-    base.moveCenter(area.center() + m_pan);
-    return base;
+    const QSizeF base = basePlotSize(area, spanLon, spanLat, midLat);
+    QRectF rect(0, 0, base.width() * m_zoom, base.height() * m_zoom);
+    rect.moveCenter(area.center() + m_pan);
+    return rect;
 }
 
 QPointF MapCanvasWidget::toPixel(double lon, double lat) const

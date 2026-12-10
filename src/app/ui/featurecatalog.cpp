@@ -205,12 +205,13 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
           tr("按当前图层过滤与查询条件生成选择集，选择集以要素 ID 集合表示，"
              "与画布高亮联动。"),
           tr("当前选择集"), { QStringLiteral("src/core/edit") }));
-    add(D(F(QStringLiteral("edit.find"), tr("查找要素…"), kEdit, Plan, Editor, {}, {}, 80,
+    add(D(F(QStringLiteral("edit.find"), tr("查找要素…"), kEdit, Impl, Editor, {}, {}, 80,
              QKeySequence::Find),
-          tr("按 ID 或标签键值查找要素"),
-          tr("支持两类查询：精确 ID 查询走 QHash 直取 O(1)；标签查询走倒排索引"
-             "（标签键 → 要素 ID 集合）再做交集运算。结果列表与画布联动居中高亮。"),
-          tr("查询结果列表 + 画布高亮"), { QStringLiteral("src/core/query") }));
+          tr("按名称 / ID / 标签键值查找要素，并缩放到命中的地物"),
+          tr("画布右上角出现查找栏：名称按包含匹配（不区分大小写，覆盖 name/name:zh/"
+             "name:en/ref），纯数字按 ID 精确查，`key=value` 按标签键值查。命中多条时"
+             "用 ▲/▼ 循环跳转，每次跳转都把视野缩放到该要素并选中它。只搜当前活动图层。"),
+          tr("查找栏 + 画布定位与高亮"), { QStringLiteral("src/app/featuresearch.cpp") }));
     add(D(F(QStringLiteral("edit.preferences"), tr("首选项…"), kEdit, Plan, J4, {}, {}, 90,
              QKeySequence(Qt::CTRL | Qt::Key_Comma)),
           tr("配置默认坐标系、主题、语言、自动化等全局偏好"),

@@ -65,6 +65,7 @@ private slots:
     void contextMenuPicksUnderCursor();
     void draftPreviewPersistsUntilApplied();
     void blankClickReportsEmptySelection();
+    void focusOnBoundsCentersFeatureAndScales();
 };
 
 void TstMapCanvas::geographicScaleAndSmallNodes()
@@ -705,7 +706,26 @@ void TstMapCanvas::zoomToolsAndSelectDoesNotPan()
     QTest::mousePress(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(500, 400));
     move({300, 200}, Qt::LeftButton);
     const auto duringBox = canvas.grab().toImage();
-    QVERIFY(beforeBox.pixelColor(400, 200) != duringBox.pixelColor(400, 200));
+    // 橡皮筋是 1px 虚线，单点取样可能落在虚线空隙上；而且 grab() 出来的是设备
+    // 像素图（高 DPI 下被放大），逻辑坐标不能直接当像素下标用。这里换算比例后
+    // 扫整条上边框，只要有一个像素变了就说明框画出来了。
+    const double scale = beforeBox.width() > 0
+                             ? double(beforeBox.width()) / canvas.width()
+                             : 1.0;
+    const auto bandChanged = [&]() {
+        for (int x = 300; x <= 500; ++x) {
+            for (int dy = -2; dy <= 2; ++dy) {
+                const int px = qRound(x * scale);
+                const int py = qRound(200 * scale) + dy;
+                if (px < 0 || py < 0 || px >= beforeBox.width() || py >= beforeBox.height())
+                    continue;
+                if (beforeBox.pixelColor(px, py) != duringBox.pixelColor(px, py))
+                    return true;
+            }
+        }
+        return false;
+    };
+    QVERIFY2(bandChanged(), "缩放框必须画出来");
     QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(300, 200));
     QCOMPARE(canvas.zoom(), 1.0);
     move({400, 300}); QVERIFY(qAbs(cursor.last()[0].toDouble()) < 1e-9);
@@ -886,6 +906,49 @@ void TstMapCanvas::blankClickReportsEmptySelection()
     QVERIFY(!canvas.selectedElement().valid());
     QCOMPARE(blank.count(), 1);
 }
+
+void TstMapCanvas::focusOnBoundsCentersFeatureAndScales()
+{
+    // 查找跳转靠这一条：把一整条要素缩放到视野里，并且中心对齐。
+    app::MapCanvasWidget canvas;
+    canvas.resize(800, 600);
+    canvas.setBounds({true, -1, -1, 1, 1});
+    canvas.show();
+    const double fitZoom = canvas.zoom();
+
+    // 整幅范围 → 倍数接近 1（留给四周留白，比 1 略小）
+    canvas.focusOnBounds({true, -1, -1, 1, 1}, QStringLiteral("全部"));
+    QVERIFY2(canvas.zoom() < fitZoom, "缩放到整幅范围应当把倍数降到 1 以下");
+    QVERIFY(canvas.zoom() > 0.5);
+
+    // 一条窄路，中心不在画布中心：缩放后它的中心要落在画布中心
+    const osm::Bounds target{true, 0.30, 0.40, 0.36, 0.52};
+    canvas.focusOnBounds(target, QStringLiteral("测试路"));
+    QVERIFY2(canvas.zoom() > 1.0, "窄要素应当放大");
+
+    // QTest::mouseMove 依赖窗口系统投递，离屏/无激活窗口时收不到；这里直接送事件
+    // （zoomToolsAndSelectDoesNotPan 里也是这么做的）。
+    const auto moveTo = [&canvas](const QPointF &pos) {
+        QMouseEvent event(QEvent::MouseMove, pos, pos, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&canvas, &event);
+    };
+    moveTo(QPointF(canvas.width() / 2, canvas.height() / 2));
+    double lon = 0.0;
+    double lat = 0.0;
+    QVERIFY(canvas.cursorGeo(&lon, &lat));
+    QVERIFY2(std::abs(lon - 0.46) < 1e-3, qPrintable(QStringLiteral("中心经度 %1").arg(lon)));
+    QVERIFY2(std::abs(lat - 0.33) < 1e-3, qPrintable(QStringLiteral("中心纬度 %1").arg(lat)));
+
+    // 退化成一个点（节点）：不能算出无穷倍数，沿用点定位的下限
+    canvas.focusOnBounds({true, 0.10, 0.20, 0.10, 0.20}, QStringLiteral("节点"));
+    QVERIFY(std::isfinite(canvas.zoom()));
+    QVERIFY(canvas.zoom() >= 16.0);
+    moveTo(QPointF(canvas.width() / 2, canvas.height() / 2));
+    QVERIFY(canvas.cursorGeo(&lon, &lat));
+    QVERIFY2(std::abs(lon - 0.20) < 1e-3, qPrintable(QStringLiteral("点定位经度 %1").arg(lon)));
+    QVERIFY2(std::abs(lat - 0.10) < 1e-3, qPrintable(QStringLiteral("点定位纬度 %1").arg(lat)));
+}
+
 
 QTEST_MAIN(TstMapCanvas)
 #include "tst_mapcanvas.moc"

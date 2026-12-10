@@ -17,6 +17,7 @@
 #include "ui/widgets/taskprogresswidget.h"
 #include "ui/widgets/mapcanvaswidget.h"
 #include "ui/widgets/presetbar.h"
+#include "ui/widgets/searchbar.h"
 #include "ui/featurecatalog.h"
 #include <QAction>
 #include <QApplication>
@@ -1020,6 +1021,90 @@ private:
         const auto bytes = file.readAll();
         const auto text = QString::fromUtf8(bytes.mid(bytes.startsWith("\xEF\xBB\xBF") ? 3 : 0));
         return text.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    }
+
+public slots:
+    // 查找要素：Ctrl+F 那条动作 → 查找栏 → 命中后缩放并选中 → 下一条循环
+    void findBarLocatesFeatureAndCycles()
+    {
+        QSettings().clear();
+        AppController controller;
+        app::MainWindow window(&controller);
+        window.resize(1280, 800); window.show();
+        QVERIFY(controller.addFiles({QStringLiteral(TOPOLOGY_SAMPLE_PATH)}));
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 15000);
+
+        auto *canvas = window.findChild<app::MapCanvasWidget *>(); QVERIFY(canvas);
+        auto *bar = window.findChild<app::SearchBar *>(); QVERIFY(bar);
+        auto *input = bar->findChild<QLineEdit *>(QStringLiteral("FindInput")); QVERIFY(input);
+        auto *status = bar->findChild<QLabel *>(QStringLiteral("FindStatus")); QVERIFY(status);
+        auto *next = bar->findChild<QToolButton *>(QStringLiteral("FindNext")); QVERIFY(next);
+
+        // 查找栏平时不占地方
+        QVERIFY(!bar->isVisible());
+
+        // 「编辑 → 查找要素…」就是 Ctrl+F 那一条
+        QAction *find = nullptr;
+        for (auto *action : window.findChildren<QAction *>()) {
+            if (action->data().toString() == QLatin1String("edit.find")) { find = action; break; }
+        }
+        QVERIFY(find);
+        QCOMPARE(find->shortcut(), QKeySequence(QKeySequence::Find));
+        find->trigger();
+        QVERIFY(bar->isVisible());
+        // 贴在画布右上角（内缩 16px）
+        QCOMPARE(bar->y(), 16);
+        QCOMPARE(bar->x() + bar->width(), canvas->width() - 16);
+
+        // 名称包含：样例里有两处「饮水点」，都要命中并能循环。
+        // 这里点「查找」按钮（需求里的操作方式），下面那条改用回车覆盖键盘路径。
+        auto *go = bar->findChild<QToolButton *>(QStringLiteral("FindGo"));
+        QVERIFY(go);
+        input->setText(QStringLiteral("饮水点"));
+        go->click();
+        QTRY_COMPARE(status->text(), QStringLiteral("1/2"));
+        QVERIFY(canvas->selectedElement().valid());
+        QCOMPARE(canvas->selectedElement().layer, 0);
+        const qint64 firstId = canvas->selectedElement().id();
+
+        next->click();
+        QCOMPARE(status->text(), QStringLiteral("2/2"));
+        QVERIFY(canvas->selectedElement().valid());
+        next->click(); // 末条之后再点回到第一条
+        QCOMPARE(status->text(), QStringLiteral("1/2"));
+        QCOMPARE(canvas->selectedElement().id(), firstId);
+
+        // 路径：选中 + 视野真的落在它身上（画布中心对应的经纬度落在要素包围盒里）
+        input->setText(QStringLiteral("断头小路"));
+        QTest::keyClick(input, Qt::Key_Return);
+        QTRY_COMPARE(status->text(), QStringLiteral("1/1"));
+        const auto selected = canvas->selectedElement();
+        QCOMPARE(selected.layer, 1);
+        bool named = false;
+        for (const auto &tag : selected.tags())
+            if (tag.key == QLatin1String("name") && tag.value == QStringLiteral("断头小路"))
+                named = true;
+        QVERIFY2(named, "选中的应当就是查找命中的那条要素");
+        const QRectF bounds = selected.scene->features[selected.index].bounds;
+        QVERIFY(bounds.isValid());
+        QTest::mouseMove(canvas, QPoint(canvas->width() / 2, canvas->height() / 2));
+        double lon = 0.0, lat = 0.0;
+        QVERIFY(canvas->cursorGeo(&lon, &lat));
+        QVERIFY2(lon >= bounds.left() - 1e-6 && lon <= bounds.right() + 1e-6,
+                 qPrintable(QStringLiteral("中心经度 %1 不在包围盒 [%2, %3]")
+                                .arg(lon).arg(bounds.left()).arg(bounds.right())));
+        QVERIFY2(lat >= bounds.top() - 1e-6 && lat <= bounds.bottom() + 1e-6,
+                 qPrintable(QStringLiteral("中心纬度 %1 不在包围盒 [%2, %3]")
+                                .arg(lat).arg(bounds.top()).arg(bounds.bottom())));
+
+        // 查不到要有明确提示，而不是静默什么都不发生
+        input->setText(QStringLiteral("这条地名不存在"));
+        QTest::keyClick(input, Qt::Key_Return);
+        QVERIFY(status->text().contains(QStringLiteral("未找到")));
+
+        // Esc 收起，并且撤掉定位环
+        QTest::keyClick(input, Qt::Key_Escape);
+        QVERIFY(!bar->isVisible());
     }
 
 };

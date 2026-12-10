@@ -168,6 +168,28 @@ if(WIN32)
 endif()
 add_test(NAME tst_presetbar COMMAND tst_presetbar -platform offscreen)
 
+# 查找要素的检索层：只编 featuresearch.cpp，场景在测试里手工构造，
+# 不牵扯解析与渲染。MapScene 里带 QPainterPath，所以链 Qt6::Gui。
+qt_add_executable(tst_featuresearch
+    tst_featuresearch.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/featuresearch.cpp
+)
+target_include_directories(tst_featuresearch PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_featuresearch PRIVATE osm_core Qt6::Test Qt6::Gui)
+add_test(NAME tst_featuresearch COMMAND tst_featuresearch -platform offscreen)
+
+# 画布右上角的查找栏：纯控件契约（发信号、计数、贴边），结果集归主窗口。
+qt_add_executable(tst_searchbar
+    tst_searchbar.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/widgets/searchbar.cpp
+)
+target_include_directories(tst_searchbar PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_searchbar PRIVATE osm_core Qt6::Test Qt6::Widgets)
+if(WIN32)
+    target_link_libraries(tst_searchbar PRIVATE dwmapi)
+endif()
+add_test(NAME tst_searchbar COMMAND tst_searchbar -platform offscreen)
+
 # 功能目录的运行期追加与冻结（插件机制的进程内基础）：只编 featurecatalog.cpp，
 # 不牵界面。FeatureSpec 里的 QKeySequence 属于 QtGui，因此链 Qt6::Gui。
 qt_add_executable(tst_featurecatalog

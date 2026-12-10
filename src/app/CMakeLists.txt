@@ -31,6 +31,10 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     preset/presetcatalog.cpp
     preset/presetcatalog.h
 
+    # ---- 查找要素（Ctrl+F 的检索层，纯逻辑不依赖 Widgets）----
+    featuresearch.cpp
+    featuresearch.h
+
     # ---- 非界面部分 ----
     editing.cpp
     editmodel.cpp
@@ -133,6 +137,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/widgets/collapsiblesection.h
     ui/widgets/presetbar.cpp
     ui/widgets/presetbar.h
+    ui/widgets/searchbar.cpp
+    ui/widgets/searchbar.h
     ui/widgets/tagbardelegate.cpp
     ui/widgets/tagbardelegate.h
 
