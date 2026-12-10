@@ -63,6 +63,8 @@ private slots:
     void largeScenePublishesOverviewBeforeDetail();
     void browserFileDropSignalsPath();
     void contextMenuPicksUnderCursor();
+    void draftPreviewPersistsUntilApplied();
+    void blankClickReportsEmptySelection();
 };
 
 void TstMapCanvas::geographicScaleAndSmallNodes()
@@ -815,6 +817,74 @@ void TstMapCanvas::contextMenuPicksUnderCursor()
     QApplication::sendEvent(&canvas, &browse);
     QCOMPARE(requested.size(), 3);
     QVERIFY(!canvas.selectedElement().valid());
+}
+
+void TstMapCanvas::draftPreviewPersistsUntilApplied()
+{
+    // 右键画完到点「应用」之间，要素必须已经画在画布上：不然用户以为没画上，
+    // 转头又点一次绘制工具。预览由主窗口在 drawingFinished 后推回来，画布只
+    // 负责把它摆在那里，应用/取消/停止编辑时再清掉。
+    auto data = sample();
+    const auto scene = app::buildMapScene(data);
+    app::MapCanvasWidget canvas;
+    canvas.resize(800, 600);
+    canvas.setMapLayers({{"test.osm", scene, 7}});
+    canvas.setBounds({true, -1, -1, 1, 1});
+    canvas.setEditingEnabled(true);
+    canvas.setTool(app::MapCanvasWidget::Tool::Area);
+    canvas.show();
+
+    int finishes = 0;
+    QVector<QPointF> drawn;
+    QObject::connect(&canvas, &app::MapCanvasWidget::drawingFinished, &canvas,
+                     [&](int, bool, const QVector<QPointF> &pts) { ++finishes; drawn = pts; });
+    QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(300, 300));
+    QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(430, 300));
+    QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(430, 400));
+    QTest::mouseClick(&canvas, Qt::RightButton, Qt::NoModifier, QPoint(430, 400));
+    QCOMPARE(finishes, 1);
+    QCOMPARE(drawn.size(), 3);
+
+    // 画布本身不接管提交：还没人推坐标时没有预览
+    QVERIFY(!canvas.hasDraftGeometry());
+    const QImage bare = canvas.grab().toImage();
+    canvas.setDraftGeometry(1, true, drawn);
+    QVERIFY(canvas.hasDraftGeometry());
+    QVERIFY2(canvas.grab().toImage() != bare, "未应用的草稿必须在画布上真的画出来");
+
+    // 应用之后由主窗口清掉
+    canvas.clearDraftGeometry();
+    QVERIFY(!canvas.hasDraftGeometry());
+
+    // 停止编辑时也要清：留着会看起来像已经保存了
+    canvas.setDraftGeometry(1, true, drawn);
+    canvas.setEditingEnabled(false);
+    QVERIFY(!canvas.hasDraftGeometry());
+}
+
+void TstMapCanvas::blankClickReportsEmptySelection()
+{
+    // 点空白要显式通知：pickElement() 的 clearSelection() 在「本来就没选中」时
+    // 不发 selectionChanged，光靠那个信号收不到这次点击。
+    osm::OsmData data;
+    data.addNode({1, 0, 0, {{"name", "中心点"}}});
+    data.finalizeBounds();
+    const auto scene = app::buildMapScene(data);
+    app::MapCanvasWidget canvas;
+    canvas.resize(800, 600);
+    canvas.setMapLayers({{"test.osm", scene, 7}});
+    canvas.setBounds({true, -1, -1, 1, 1});
+    QSignalSpy blank(&canvas, &app::MapCanvasWidget::blankClicked);
+    QSignalSpy selection(&canvas, &app::MapCanvasWidget::selectionChanged);
+
+    QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(400, 300));
+    QCOMPARE(canvas.selectedElement().id(), qint64(1));
+    QCOMPARE(blank.count(), 0); // 点中要素不算点空白
+    QVERIFY(selection.count() >= 1);
+
+    QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(100, 100));
+    QVERIFY(!canvas.selectedElement().valid());
+    QCOMPARE(blank.count(), 1);
 }
 
 QTEST_MAIN(TstMapCanvas)

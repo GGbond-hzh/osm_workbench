@@ -298,9 +298,29 @@ void MapCanvasWidget::setEditingEnabled(bool enabled)
 {
     if (m_editingEnabled == enabled) return;
     m_editingEnabled = enabled;
-    if (!enabled) { cancelDrawing(); if (m_tool==Tool::Node||m_tool==Tool::Road||m_tool==Tool::Area) setTool(Tool::Select); }
+    if (!enabled) {
+        cancelDrawing();
+        // 停止编辑：没应用过的草稿也不该继续挂在画布上，否则它看起来像已保存
+        clearDraftGeometry();
+        if (m_tool==Tool::Node||m_tool==Tool::Road||m_tool==Tool::Area) setTool(Tool::Select);
+    }
 }
 void MapCanvasWidget::cancelDrawing() { m_draft.clear(); update(); }
+void MapCanvasWidget::setDraftGeometry(int type, bool area, const QVector<QPointF> &coordinates)
+{
+    m_pendingGeometry = coordinates;
+    m_pendingArea = area && type == 1;
+    m_pendingType = type;
+    // 正在画的点已经交接到「待应用」态：两边都画会让节点看起来多出一倍
+    m_draft.clear();
+    update();
+}
+void MapCanvasWidget::clearDraftGeometry()
+{
+    if (m_pendingGeometry.isEmpty()) return;
+    m_pendingGeometry.clear();
+    update();
+}
 void MapCanvasWidget::finishDrawing()
 {
     if (m_draft.size() < (m_tool==Tool::Area?3:2)) return;
@@ -309,17 +329,38 @@ void MapCanvasWidget::finishDrawing()
 }
 void MapCanvasWidget::paintDraft(QPainter &p)
 {
-    if (m_draft.isEmpty())return;
+    // 两种状态画在同一处：
+    //   · 正在画（m_draft）：虚线 + 末点连到光标，提示还能撤回/完成；
+    //   · 已画完、尚未应用（m_pendingGeometry）：实线 + 更淡的填充，提示去点「应用」。
+    // 后者是「右键完成后画布上什么都没有、看起来没画上」的正面对策：
+    // 画布不参与提交，只负责在应用之前把这条要素摆在那里。
+    const bool drawing = !m_draft.isEmpty();
+    const QVector<QPointF> &geo = drawing ? m_draft : m_pendingGeometry;
+    if (geo.isEmpty()) return;
+
     const auto &t=ThemeManager::instance().theme(); QPolygonF points;
-    for (const auto &point:m_draft) points << toPixel(point.x(),point.y());
-    p.save();p.setRenderHint(QPainter::Antialiasing);p.setPen(QPen(t.accent,2,Qt::DashLine));
-    if (m_tool==Tool::Area&&points.size()>=3) {auto fill=t.accentSoft;fill.setAlpha(80);p.setBrush(fill);p.drawPolygon(points);}
-    else p.drawPolyline(points);
-    if (m_cursorValid) p.drawLine(points.last(),toPixel(m_cursorLon,m_cursorLat));
+    points.reserve(geo.size());
+    for (const auto &point:geo) points << toPixel(point.x(),point.y());
+    const bool area = drawing ? (m_tool==Tool::Area) : m_pendingArea;
+    const bool closed = area && points.size()>=3;
+
+    p.save();p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(t.accent,2,drawing?Qt::DashLine:Qt::SolidLine));
+    if (closed) {
+        auto fill=t.accentSoft;fill.setAlpha(drawing?80:56);p.setBrush(fill);p.drawPolygon(points);
+    } else {
+        p.setBrush(Qt::NoBrush);p.drawPolyline(points);
+    }
+    if (drawing && m_cursorValid) p.drawLine(points.last(),toPixel(m_cursorLon,m_cursorLat));
     p.setBrush(t.bg1);for(const auto &point:points)p.drawEllipse(point,4,4);
-    const QString hint=tr("草稿 %1 点 · Enter/右键完成 · Backspace 撤回 · Esc 取消").arg(points.size());
+    const QString hint = drawing
+        ? tr("草稿 %1 点 · Enter/右键完成 · Backspace 撤回 · Esc 取消").arg(points.size())
+        : tr("已绘制 %1 点 · 尚未应用 · 点「应用」写入工作区").arg(points.size());
     const QRect rect(12,12,qMin(width()-24,p.fontMetrics().horizontalAdvance(hint)+20),30);
-    p.fillRect(rect,t.bg1);p.setPen(t.text0);p.drawText(rect.adjusted(8,0,-8,0),Qt::AlignVCenter,hint);p.restore();
+    p.fillRect(rect,t.bg1);
+    // 未应用状态用强调色写字：它是「还要你再点一下」的提示，不该和灰提示混同
+    p.setPen(drawing?t.text0:t.accent);
+    p.drawText(rect.adjusted(8,0,-8,0),Qt::AlignVCenter,hint);p.restore();
 }
 void MapCanvasWidget::setTool(Tool tool)
 {
@@ -1301,8 +1342,14 @@ void MapCanvasWidget::mouseReleaseEvent(QMouseEvent *event)
                 emit zoomChanged(m_zoom);
             } else zoomAt(event->position(), m_tool == Tool::ZoomOut ? .5 : 2.0);
         }
-        else if (m_tool == Tool::Select && (event->position() - m_pressPosition).manhattanLength() < 6)
+        else if (m_tool == Tool::Select && (event->position() - m_pressPosition).manhattanLength() < 6) {
             pickElement(event->position(), true);
+            // 点空白 = 不再打算改刚才那条要素。这里必须显式通知：pickElement()
+            // 的 clearSelection() 在「本来就没选中」时不会发 selectionChanged，
+            // 靠那个信号根本收不到这次点击。
+            if (!m_selected.valid())
+                emit blankClicked();
+        }
     }
     update();
     event->accept();

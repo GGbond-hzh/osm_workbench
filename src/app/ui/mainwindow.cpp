@@ -58,6 +58,8 @@
 #include "ui/plannedfeaturedialog.h"
 #include "ui/thememanager.h"
 #include "ui/widgets/mapcanvaswidget.h"
+#include "ui/widgets/presetbar.h"
+#include "preset/presetcatalog.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -544,6 +546,22 @@ void MainWindow::buildToolBars()
     }
     m_toolbars.insert(QStringLiteral("components"), components);
 
+    // ---- 地物属性栏 ----
+    // 放在「组件」下面单独一行：绘制前后都在视线内，字段随地物变化。
+    // 预设表是进程级静态数据，属性栏只拿指针，不拥有它。
+    if (const QString presetError = preset::builtinCatalogError(); !presetError.isEmpty())
+        addEvent(tr("地物预设未加载：%1").arg(presetError), EventKind::Warning);
+    auto *presetBar = new QToolBar(tr("地物"), this);
+    presetBar->setObjectName(QStringLiteral("ToolBar_presets"));
+    presetBar->setMovable(true);
+    presetBar->setIconSize(QSize(18, 18));
+    presetBar->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    addToolBar(Qt::TopToolBarArea, presetBar);
+    m_presetBar = new PresetBar(&preset::builtinCatalog(), presetBar);
+    presetBar->addWidget(m_presetBar);
+    m_toolbars.insert(QStringLiteral("presets"), presetBar);
+    refreshPresetBar();
+
     // 插件工具栏：只在真的有插件命令时才建，否则会留一条空 toolbar。
     // 插件贡献的 action 带 toolbarGroup="plugin"，inToolbar() 为真。
     QVector<const FeatureSpec *> pluginTools;
@@ -734,6 +752,7 @@ void MainWindow::buildDocks()
         // 画布上的选择也指向了已经不存在的几何，一并清掉。
         m_topologyDock->markStale(); m_attributeDock->markStale(); m_allChecksDock->refresh();
         m_canvas->clearIssueMarkers(); m_canvas->clearSelection();
+        m_canvas->clearDraftGeometry(); // 撤销后没应用的草稿坐标也失效了
         addEvent(undone ? tr("已撤销：%1。旧检测结果已失效，请重新检测。").arg(label)
                         : tr("已重做：%1。旧检测结果已失效，请重新检测。").arg(label),
                  EventKind::Success);
@@ -741,6 +760,14 @@ void MainWindow::buildDocks()
                       QStringLiteral("green"));
     });
     connect(m_ctrl, &AppController::editApplied, this, [this](int, qint64 id) {
+        // 应用完成：画布上那条「已画完、尚未应用」的预览已被工作区里的真要素取代
+        m_canvas->clearDraftGeometry();
+        // 顺手退回箭头工具。留在区域/道路工具上，下一次点地图又被当成加点——
+        // 这也是用户「以为在选中、其实在画」的来源之一。
+        if (m_canvas->tool()==MapCanvasWidget::Tool::Node || m_canvas->tool()==MapCanvasWidget::Tool::Road
+            || m_canvas->tool()==MapCanvasWidget::Tool::Area)
+            m_canvas->setTool(MapCanvasWidget::Tool::Select);
+        updateActionStates();
         m_topologyDock->markStale(); m_attributeDock->markStale(); m_allChecksDock->refresh();
         m_canvas->clearIssueMarkers();
         addEvent(tr("已应用要素 %1 的编辑；旧检测结果已失效，请重新检测。导出勾选图层将包含这些修改。").arg(id), EventKind::Success);
@@ -752,7 +779,14 @@ void MainWindow::buildDocks()
         m_actions.value(id)->setChecked(true); m_canvas->setFocus();
     });
     connect(m_editorDock, &EditorDock::featureLoaded, this, &MainWindow::updateActionStates);
-    connect(m_canvas, &MapCanvasWidget::drawingFinished, m_editorDock, &EditorDock::setDraftGeometry);
+    connect(m_canvas, &MapCanvasWidget::drawingFinished, this,
+            [this](int type, bool area, const QVector<QPointF> &points) {
+                m_editorDock->setDraftGeometry(type, area, points);
+                // 右键画完就摆在画布上：不用先点「应用」才看得见（「应用」才写工作区）。
+                // 必须放在 setDraftGeometry() 之后——面板新建草稿时会清掉上一条预览。
+                m_canvas->setDraftGeometry(type, area, points);
+                refreshPresetBar();
+            });
     connect(m_layersDock, &LayersDock::removeLayerRequested, this, [this](const QString &id) {
         if (confirmDiscardEdits(id)) m_ctrl->removeFileLayer(id, true);
     });
@@ -828,6 +862,62 @@ void MainWindow::buildStatusBar()
 
 void MainWindow::connectController()
 {
+    // 属性栏唯一的写入通道：EditorDock 实现 PresetTarget，标签表是唯一状态源。
+    // 必须显式接上——少了这一行，选地物和填字段都只会改下拉、不会写标签。
+    m_presetBar->setTarget(m_editorDock);
+    // 地物属性栏的连接：必须等到 buildToolBars() 之后（m_presetBar 才存在），
+    // 所以放在 connectController 而不是 buildDocks 里。
+    connect(m_presetBar, &PresetBar::presetChosen, this, [this](const QString &id) {
+        const auto *chosen = preset::builtinCatalog().byId(id);
+        if (!chosen)
+            return;
+        m_editorDock->setPreset(chosen);
+        if (m_editorDock->hasFeature())
+            return; // 已有要素时几何是定死的，换地物只改标签，不动工具
+        // 没有草稿时「选地物」等于「选几何」：把绘制工具切到它支持的类型
+        const bool point = (chosen->geometry & preset::Point) != 0;
+        const bool line = (chosen->geometry & preset::Line) != 0;
+        const bool area = (chosen->geometry & preset::Area) != 0;
+        const MapCanvasWidget::Tool tool = point && !line && !area ? MapCanvasWidget::Tool::Node
+                                            : (area && !line) ? MapCanvasWidget::Tool::Area
+                                                              : MapCanvasWidget::Tool::Road;
+        m_canvas->setTool(tool);
+        m_canvas->setFocus();
+        updateActionStates();
+    });
+    connect(m_presetBar, &PresetBar::applyRequested, this, [this] { m_editorDock->applyChanges(); });
+    connect(m_presetBar, &PresetBar::cancelRequested, this, [this] {
+        if (!m_editorDock->canLeave())
+            return;
+        m_editorDock->finishSession();
+        m_editorDock->setPreset(nullptr);
+        m_canvas->clearSelection();
+        m_presetBar->clearPreset(); // 取消 = 当前地物也一并放下，下次从「无」开始
+        refreshPresetBar();
+    });
+    connect(m_editorDock, &EditorDock::createRequested, this, [this] { startNewFeature(); });
+    // 按钮小箭头里直接点了「点 / 线 / 区域」：几何已经定了，不必再按地物推断。
+    connect(m_editorDock, &EditorDock::createRequestedFor, this, &MainWindow::startNewFeatureFor);
+    // 点画布空白 = 不打算改刚才那条要素了。地物必须回到「无」：留着上一条的
+    // 地物，下一次「应用」会把它的标签又写一遍，这正是用户说的「误改」。
+    connect(m_canvas, &MapCanvasWidget::blankClicked, this, [this] {
+        if (!m_ctrl->editing() || m_ctrl->busy())
+            return;
+        if (m_editorDock->hasPendingChanges())
+            return; // 表单还没应用：先别把它的地物清掉，那是它自己的内容
+        m_editorDock->finishSession();
+        // 地物回到「无」必须让面板也知道，否则主按钮还按上一条地物的几何新建，
+        // 又会画出一条用户没打算画的东西。
+        m_editorDock->setPreset(nullptr);
+        m_presetBar->clearPreset();
+        updateActionStates();
+    });
+    connect(m_editorDock, &EditorDock::featureLoaded, this, &MainWindow::refreshPresetBar);
+    connect(m_editorDock, &EditorDock::tagsEdited, this, &MainWindow::refreshPresetBar);
+    connect(m_ctrl, &AppController::editingChanged, this, &MainWindow::refreshPresetBar);
+    connect(m_ctrl, &AppController::busyChanged, this, &MainWindow::refreshPresetBar);
+    connect(m_ctrl, &AppController::activeLayerChanged, this, &MainWindow::refreshPresetBar);
+
     connect(m_ctrl, &AppController::busyChanged, this, &MainWindow::onBusyChanged);
     const auto succeeded = [this] { m_taskProgress->finishTask(tr("任务处理完成"), true); };
     const auto failed = [this](const QString &) { m_taskProgress->finishTask(tr("任务已取消或未完成，请查看提示"), false); };
@@ -977,9 +1067,9 @@ void MainWindow::registerHandlers()
                 else m_ctrl->beginEditing();
             }
         } },
-        { QStringLiteral("tool.node"), [this] { if(!m_editorDock->canLeave()){updateActionStates();return;} m_editorDock->newFeature(0); m_canvas->setTool(MapCanvasWidget::Tool::Node); } },
-        { QStringLiteral("tool.road"), [this] { if(!m_editorDock->canLeave()){updateActionStates();return;} m_editorDock->newFeature(1); m_canvas->setTool(MapCanvasWidget::Tool::Road); } },
-        { QStringLiteral("tool.area"), [this] { if(!m_editorDock->canLeave()){updateActionStates();return;} m_editorDock->newFeature(1,true); m_canvas->setTool(MapCanvasWidget::Tool::Area); } },
+        { QStringLiteral("tool.node"), [this] { if(!m_editorDock->canLeave()){updateActionStates();return;} preparePresetForTool(0,false); m_editorDock->newFeature(0); m_canvas->setTool(MapCanvasWidget::Tool::Node); } },
+        { QStringLiteral("tool.road"), [this] { if(!m_editorDock->canLeave()){updateActionStates();return;} preparePresetForTool(1,false); m_editorDock->newFeature(1); m_canvas->setTool(MapCanvasWidget::Tool::Road); } },
+        { QStringLiteral("tool.area"), [this] { if(!m_editorDock->canLeave()){updateActionStates();return;} preparePresetForTool(1,true); m_editorDock->newFeature(1,true); m_canvas->setTool(MapCanvasWidget::Tool::Area); } },
         { QStringLiteral("tool.select"), [this] { m_canvas->setTool(MapCanvasWidget::Tool::Select); } },
         { QStringLiteral("tool.pan"), [this] { m_canvas->setTool(MapCanvasWidget::Tool::Pan); } },
         { QStringLiteral("tool.zoomin"), [this] { m_canvas->setTool(MapCanvasWidget::Tool::ZoomIn); } },
@@ -3370,6 +3460,78 @@ void MainWindow::setStatusText(const QString &text, const QString &colorName)
         m_ctrl->busy() ? t.accent
                        : (colorName == QLatin1String("red") ? t.red : t.text3),
         m_ctrl->busy());
+}
+
+void MainWindow::refreshPresetBar()
+{
+    if (!m_presetBar || !m_editorDock)
+        return;
+    m_presetBar->setEditingEnabled(m_ctrl->editing() && !m_ctrl->busy());
+    const bool loaded = m_editorDock->hasFeature();
+    m_presetBar->setFeatureLoaded(loaded);
+    if (!loaded) {
+        // 没有草稿：列表不按几何过滤，让用户先挑地物；挑完由 presetChosen
+        // 把绘制工具切到该地物支持的几何。
+        m_presetBar->setGeometry(-1, false);
+        // 播种模板跟着属性栏走：属性栏是「无」时面板别再留着上一条地物，
+        // 否则主按钮会按旧几何新建，画出用户没打算画的东西。
+        m_editorDock->setPreset(preset::builtinCatalog().byId(m_presetBar->presetId()));
+        return;
+    }
+    const int kind = m_editorDock->featureKind();
+    const bool area = m_editorDock->featureIsArea();
+    m_presetBar->setGeometry(kind, area);
+    m_presetBar->syncFromTags(m_editorDock->tags(), kind, area);
+}
+
+void MainWindow::preparePresetForTool(int kind, bool area)
+{
+    if (!m_presetBar || !m_editorDock)
+        return;
+    // 属性栏会把「当前地物不支持这个几何」的情况处理成切到兜底地物，
+    // 这里只需把最终选中的地物交给编辑面板当播种模板。
+    m_presetBar->setGeometry(kind, area);
+    m_editorDock->setPreset(preset::builtinCatalog().byId(m_presetBar->presetId()));
+}
+
+void MainWindow::startNewFeature()
+{
+    if (!m_presetBar || !m_editorDock)
+        return;
+    // 几何由属性栏里选的地物决定：水体本来就是面、河流本来就是线。原来那三个
+    // 「新增节点/路线/区域」按钮是在替用户重复这个判断，还要求先点「取消」。
+    const preset::Preset *preset = preset::builtinCatalog().byId(m_presetBar->presetId());
+    int kind = 1;
+    bool area = false;
+    if (preset) {
+        const bool point = (preset->geometry & preset::Point) != 0;
+        const bool line = (preset->geometry & preset::Line) != 0;
+        const bool hasArea = (preset->geometry & preset::Area) != 0;
+        if (point && !line && !hasArea)
+            kind = 0;
+        else
+            area = hasArea && !line; // 线面都能画的地物默认画线，需要面就切「区域」工具
+    }
+    startNewFeatureFor(kind, area);
+}
+
+void MainWindow::startNewFeatureFor(int kind, bool area)
+{
+    if (!m_presetBar || !m_editorDock)
+        return;
+    // setGeometry 同时负责「当前地物不支持这个几何就回落兜底地物」（河流要画面 →
+    // 一般面），所以先设几何再取回最终地物，播种模板才不会跟实际几何对不上。
+    m_presetBar->setGeometry(kind, area);
+    m_editorDock->setPreset(preset::builtinCatalog().byId(m_presetBar->presetId()));
+    m_editorDock->newFeature(kind, area);
+    // 绘制工具只在「编辑已启用」时才允许切过去（防误画）。新建必然发生在编辑
+    // 会话内，但这里不能假设别处已经把开关推到 true，否则工具静默留在箭头工具上。
+    m_canvas->setEditingEnabled(m_ctrl->editing() && !m_ctrl->busy());
+    m_canvas->setTool(kind == 0 ? MapCanvasWidget::Tool::Node
+                                : area ? MapCanvasWidget::Tool::Area
+                                       : MapCanvasWidget::Tool::Road);
+    m_canvas->setFocus();
+    updateActionStates();
 }
 
 void MainWindow::updateActionStates()

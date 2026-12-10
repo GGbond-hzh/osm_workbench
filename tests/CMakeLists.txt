@@ -137,6 +137,37 @@ target_include_directories(tst_editmodel PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
 target_link_libraries(tst_editmodel PRIVATE osm_core Qt6::Test)
 add_test(NAME tst_editmodel COMMAND tst_editmodel)
 
+# 地物预设：解析、几何筛选、反查打分与标签合并都是纯函数；内置 JSON 通过
+# presets.qrc 编进测试目标（AUTORCC），因此测试不依赖源码目录的相对路径。
+qt_add_executable(tst_presetcatalog
+    tst_presetcatalog.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/preset/presetcatalog.cpp
+    ${CMAKE_SOURCE_DIR}/resources/presets/presets.qrc
+)
+set_property(TARGET tst_presetcatalog PROPERTY AUTORCC ON)
+target_include_directories(tst_presetcatalog PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_presetcatalog PRIVATE osm_core Qt6::Test)
+add_test(NAME tst_presetcatalog COMMAND tst_presetcatalog)
+
+# 属性栏交互：用假 PresetTarget 驱动，不牵整份 OsmData；需要 Widgets 与
+# ThemeManager（取类别色），因此也编 thememanager.cpp 并链 dwmapi。
+qt_add_executable(tst_presetbar
+    tst_presetbar.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/widgets/presetbar.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/preset/presetcatalog.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/layerstyle.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/theme.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/thememanager.cpp
+    ${CMAKE_SOURCE_DIR}/resources/presets/presets.qrc
+)
+set_property(TARGET tst_presetbar PROPERTY AUTORCC ON)
+target_include_directories(tst_presetbar PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_presetbar PRIVATE osm_core Qt6::Test Qt6::Widgets)
+if(WIN32)
+    target_link_libraries(tst_presetbar PRIVATE dwmapi)
+endif()
+add_test(NAME tst_presetbar COMMAND tst_presetbar -platform offscreen)
+
 # 功能目录的运行期追加与冻结（插件机制的进程内基础）：只编 featurecatalog.cpp，
 # 不牵界面。FeatureSpec 里的 QKeySequence 属于 QtGui，因此链 Qt6::Gui。
 qt_add_executable(tst_featurecatalog
@@ -279,6 +310,11 @@ foreach(_source IN LISTS _osm_gui_sources)
     endif()
 endforeach()
 qt_add_executable(tst_projectworkflow tst_projectworkflow.cpp ${_osm_workflow_sources})
+# 地物预设资源：上面只从 osm_workbench 的 SOURCES 里收 .cpp，.qrc 被过滤掉了。
+# 不补这一行，工作流测试里的属性栏会是空列表，和真实程序的行为不一致。
+set_property(TARGET tst_projectworkflow APPEND PROPERTY
+             SOURCES "${CMAKE_SOURCE_DIR}/resources/presets/presets.qrc")
+set_property(TARGET tst_projectworkflow PROPERTY AUTORCC ON)
 target_include_directories(tst_projectworkflow PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
 target_link_libraries(tst_projectworkflow PRIVATE osm_core Qt6::Test Qt6::Widgets)
 target_compile_definitions(tst_projectworkflow PRIVATE
