@@ -106,6 +106,14 @@ public:
     void setTool(Tool tool);
     Tool tool() const { return m_tool; }
 
+    // ---- 待应用的草稿几何 ----
+    // 绘制完成（右键/Enter）到点「应用」之间这段，要素还没写进工作区，但必须
+    // 立刻在画布上看得见：否则用户会以为没画上，转头又点一次绘制工具。
+    // 画布只负责「摆在那里」，不参与提交；应用/取消/新建都由外面显式清除。
+    void setDraftGeometry(int type, bool area, const QVector<QPointF> &coordinates);
+    void clearDraftGeometry();
+    bool hasDraftGeometry() const { return !m_pendingGeometry.isEmpty(); }
+
     void setLayerVisible(int layer, bool visible);
     bool isLayerVisible(int layer) const;
 
@@ -141,6 +149,10 @@ signals:
     void mapFrameReady();
     void selectionChanged();
     void drawingFinished(int type, bool area, const QVector<QPointF> &coordinates);
+    /** 选择工具下左键点在空白处（没点中任何要素）。主窗口据此把「当前地物」
+     *  重置为「无」：点空白就是「我不打算改那条要素了」，否则下一次「应用」
+     *  会把上一条要素的标签又写一遍。 */
+    void blankClicked();
     // 右键菜单：画布只负责「在哪儿、点到了什么」，菜单内容与动作归主窗口，
     // 这样菜单项与菜单栏共用同一批 QAction（快捷键与启用状态天然一致）。
     void contextMenuRequested(const QPoint &globalPos);
@@ -233,6 +245,9 @@ private:
     double m_rightClickLon = 0.0;
     double m_rightClickLat = 0.0;
     QVector<QPointF> m_draft;
+    QVector<QPointF> m_pendingGeometry;  // 已画完、尚未应用的草稿
+    bool m_pendingArea = false;
+    int m_pendingType = 1;
     void finishDrawing();
     void paintDraft(QPainter &p);
     bool m_layers[LayerCount] = { true, true, true };

@@ -16,6 +16,7 @@
 #include "ui/docks/attributedock.h"
 #include "ui/widgets/taskprogresswidget.h"
 #include "ui/widgets/mapcanvaswidget.h"
+#include "ui/widgets/presetbar.h"
 #include "ui/featurecatalog.h"
 #include <QAction>
 #include <QApplication>
@@ -36,6 +37,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QStyleFactory>
+#include <QToolButton>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolBar>
@@ -133,7 +135,9 @@ private slots:
             QCOMPARE(window.dockWidgetArea(info), Qt::RightDockWidgetArea);
             info->hide();
         }
-        QCOMPARE(window.findChildren<QToolBar *>().size(), 2);
+        // 三条工具栏：工作区、组件、地物属性栏（编辑属性栏是独立一条，
+        // 因为它要装下拉+字段，塞进工作区那条会把图标按钮挤没）
+        QCOMPARE(window.findChildren<QToolBar *>().size(), 3);
         const auto visibleTools = [&] {
             QStringList ids;
             for (QTreeWidgetItemIterator it(tree); *it; ++it) {
@@ -311,6 +315,198 @@ private slots:
         QVERIFY(window.width() <= 1000); QVERIFY(window.height() <= 640);
         if (!artifacts.isEmpty())
             QVERIFY(window.grab().save(QDir(artifacts).filePath("compact-workspace.png")));
+        controller.stopEditing();
+        QSettings().clear();
+    }
+
+    void presetBarSeedsNewFeatureTags()
+    {
+        QSettings().clear();
+        AppController controller;
+        app::MainWindow window(&controller); window.show();
+        QVERIFY(controller.addFiles({QStringLiteral(TOPOLOGY_SAMPLE_PATH)}));
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 15000);
+        QVERIFY(controller.beginEditing());
+        QTRY_VERIFY_WITH_TIMEOUT(controller.editing() && !controller.busy(), 15000);
+
+        auto *bar = window.findChild<app::PresetBar *>(QStringLiteral("PresetBar")); QVERIFY(bar);
+        auto *editor = window.findChild<app::EditorDock *>(); QVERIFY(editor);
+        auto *canvas = window.findChild<app::MapCanvasWidget *>(); QVERIFY(canvas);
+        auto *tags = editor->findChild<QTableWidget *>(QStringLiteral("EditFeatureTags")); QVERIFY(tags);
+        auto *apply = editor->findChild<QPushButton *>(QStringLiteral("ApplyFeatureEdit")); QVERIFY(apply);
+        const auto hasTag = [tags](const char *key, const char *value) {
+            for (int row = 0; row < tags->rowCount(); ++row) {
+                const auto *k = tags->item(row, 0);
+                const auto *v = tags->item(row, 1);
+                if (k && v && k->text() == QLatin1String(key) && v->text() == QLatin1String(value))
+                    return true;
+            }
+            return false;
+        };
+
+        // 1) 选「水体」：主窗口把地物交给编辑面板，并把绘制工具切到面
+        bar->activatePreset(QStringLiteral("water"));
+        QCOMPARE(bar->presetId(), QStringLiteral("water"));
+        QVERIFY(editor->preset());
+        QCOMPARE(editor->preset()->id, QStringLiteral("water"));
+        QCOMPARE(static_cast<int>(canvas->tool()),
+                 static_cast<int>(app::MapCanvasWidget::Tool::Area));
+
+        // 2) 新建面要素：标签表直接带 natural=water，不用再手打
+        editor->newFeature(1, true, QVector<QPointF>{{114.30, 30.60}, {114.31, 30.60},
+                                                     {114.31, 30.61}});
+        QVERIFY2(hasTag("natural", "water"), "新建水体草稿应自动带 natural=water");
+        QCOMPARE(bar->presetId(), QStringLiteral("water")); // 选中后反查回同一地物
+
+        // 字段经 PresetTarget 写回标签表：真机里每次击键都会 tagsEdited 回声一次
+        auto *nameField = bar->findChild<QLineEdit *>(QStringLiteral("PresetField_name"));
+        QVERIFY(nameField);
+        nameField->setFocus();
+        QTest::keyClicks(nameField, QStringLiteral("EastLake"));
+        QVERIFY2(hasTag("name", "EastLake"), "属性栏字段应写入标签表");
+
+        // 3) 草稿里换地物：旧固定键清掉、新固定键写入，手工填的字段保留
+        bar->activatePreset(QStringLiteral("forest"));
+        QVERIFY2(hasTag("landuse", "forest"), "换地物后应写入新固定标签");
+        QVERIFY(!hasTag("natural", "water"));
+        QVERIFY(hasTag("name", "EastLake"));
+        bar->activatePreset(QStringLiteral("water"));
+        QVERIFY(hasTag("natural", "water"));
+        QVERIFY(!hasTag("landuse", "forest"));
+
+        // 4) 应用 → 工作区真的多了带该标签的面，且整步可撤销
+        const auto countWater = [](const auto &data) -> int {
+            if (!data) return 0;
+            int count = 0;
+            for (auto it = data->ways.constBegin(); it != data->ways.constEnd(); ++it)
+                for (const auto &tag : it->tags)
+                    if (tag.key == QLatin1String("natural")
+                        && tag.value == QLatin1String("water")) { ++count; break; }
+            return count;
+        };
+        const int before = countWater(controller.editableData());
+        apply->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 15000);
+        QVERIFY2(countWater(controller.editableData()) > before,
+                 "应用后工作区应包含 natural=water 的要素");
+        QVERIFY(controller.canUndo());
+        controller.undoEdit();
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 15000);
+        QCOMPARE(countWater(controller.editableData()), before);
+        controller.stopEditing();
+        QSettings().clear();
+    }
+
+    void createFeatureMenuCanDrawAreaWithoutPreset()
+    {
+        QSettings().clear();
+        AppController controller;
+        app::MainWindow window(&controller);
+        window.resize(1280, 800); window.show();
+        QVERIFY(controller.addFiles({QStringLiteral(TOPOLOGY_SAMPLE_PATH)}));
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 15000);
+        QVERIFY(controller.beginEditing());
+        QTRY_VERIFY_WITH_TIMEOUT(controller.editing() && !controller.busy(), 15000);
+
+        auto *bar = window.findChild<app::PresetBar *>(QStringLiteral("PresetBar")); QVERIFY(bar);
+        auto *editor = window.findChild<app::EditorDock *>(); QVERIFY(editor);
+        auto *canvas = window.findChild<app::MapCanvasWidget *>(); QVERIFY(canvas);
+        auto *create = editor->findChild<QToolButton *>(QStringLiteral("CreateFeature")); QVERIFY(create);
+        auto *apply = editor->findChild<QPushButton *>(QStringLiteral("ApplyFeatureEdit")); QVERIFY(apply);
+
+        // 刚开始编辑：属性栏是「无」，按地物推断不出几何。这正是原来「只有点或线」
+        // 的场景——路径在 startNewFeature() 里默默退回 kind=1/area=false。
+        QVERIFY2(bar->presetId().isEmpty(), qPrintable(bar->presetId()));
+
+        // 小箭头里的「新建区域…」不经过地物推断，直接给定几何
+        QCOMPARE(create->menu()->actions().size(), 3);
+        create->menu()->actions().at(2)->trigger();
+        QVERIFY(editor->hasFeature());
+        QCOMPARE(editor->featureKind(), 1);
+        QVERIFY(editor->featureIsArea());
+        QCOMPARE(bar->presetId(), QStringLiteral("generic-area"));
+        QCOMPARE(static_cast<int>(canvas->tool()), static_cast<int>(app::MapCanvasWidget::Tool::Area));
+
+        // 真画一个三角形并应用，确认「面」这条路整条通
+        for (const QPoint &point : {QPoint(320, 280), QPoint(430, 280), QPoint(430, 360)})
+            QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, point);
+        QTest::mouseClick(canvas, Qt::RightButton, Qt::NoModifier, QPoint(430, 360));
+        QVERIFY2(canvas->hasDraftGeometry(), "右键画完后要素必须已经显示在画布上");
+        const int before = controller.editableData() ? int(controller.editableData()->ways.size()) : 0;
+        apply->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 15000);
+        QVERIFY(int(controller.editableData()->ways.size()) > before);
+
+        // 有地物时主按钮仍然按地物几何走（不必每次翻菜单）。先点空白结束上一条
+        // 会话，否则表单还挂着刚应用的草稿，canLeave() 会拦下新建。
+        QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, QPoint(8, 8));
+        QVERIFY(bar->presetId().isEmpty());
+        bar->activatePreset(QStringLiteral("forest"));
+        create->click();
+        QCOMPARE(static_cast<int>(canvas->tool()), static_cast<int>(app::MapCanvasWidget::Tool::Area));
+
+        controller.stopEditing();
+        QSettings().clear();
+    }
+
+    void newFeatureButtonStartsDrawingAndBlankClickClearsPreset()
+    {
+        QSettings().clear();
+        AppController controller;
+        app::MainWindow window(&controller);
+        window.resize(1280, 800); window.show();
+        QVERIFY(controller.addFiles({QStringLiteral(TOPOLOGY_SAMPLE_PATH)}));
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 15000);
+        QVERIFY(controller.beginEditing());
+        QTRY_VERIFY_WITH_TIMEOUT(controller.editing() && !controller.busy(), 15000);
+
+        auto *bar = window.findChild<app::PresetBar *>(QStringLiteral("PresetBar")); QVERIFY(bar);
+        auto *editor = window.findChild<app::EditorDock *>(); QVERIFY(editor);
+        auto *canvas = window.findChild<app::MapCanvasWidget *>(); QVERIFY(canvas);
+        auto *apply = editor->findChild<QPushButton *>(QStringLiteral("ApplyFeatureEdit")); QVERIFY(apply);
+
+        // 1) 三个「新增节点/路线/区域」已经合并成一个「新建地物」（按钮带几何菜单）
+        auto *create = editor->findChild<QToolButton *>(QStringLiteral("CreateFeature")); QVERIFY(create);
+        QVERIFY(create->menu());
+        QCOMPARE(create->menu()->actions().size(), 3);
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(!editor->findChild<QPushButton *>(QStringLiteral("CreateFeature%1").arg(i)));
+
+        // 2) 选「水体」后点「新建地物」：几何直接变成面，不需要先点「取消」
+        bar->activatePreset(QStringLiteral("water"));
+        create->click();
+        QVERIFY(editor->hasFeature());
+        QCOMPARE(editor->featureKind(), 1);
+        QVERIFY(editor->featureIsArea());
+        QCOMPARE(static_cast<int>(canvas->tool()), static_cast<int>(app::MapCanvasWidget::Tool::Area));
+
+        // 3) 地图上点三点 + 右键完成：画布上立刻有预览，工作区里还没有
+        for (const QPoint &point : {QPoint(320, 280), QPoint(430, 280), QPoint(430, 360)})
+            QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, point);
+        QTest::mouseClick(canvas, Qt::RightButton, Qt::NoModifier, QPoint(430, 360));
+        QVERIFY2(canvas->hasDraftGeometry(), "右键画完后要素必须已经显示在画布上");
+        QVERIFY(editor->hasPendingChanges());
+
+        // 4) 点「应用」才写进工作区，预览交给工作区里的真要素
+        const int before = controller.editableData() ? int(controller.editableData()->ways.size()) : 0;
+        apply->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 15000);
+        QVERIFY2(!canvas->hasDraftGeometry(), "应用之后画布上的预览该换成工作区里的要素");
+        QVERIFY(int(controller.editableData()->ways.size()) > before);
+        QCOMPARE(static_cast<int>(canvas->tool()), static_cast<int>(app::MapCanvasWidget::Tool::Select));
+
+        // 5) 点画布空白：所选地物回到「无」，否则下一次「应用」会误改这条要素
+        QCOMPARE(bar->presetId(), QStringLiteral("water"));
+        QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, QPoint(8, 8));
+        QVERIFY2(bar->presetId().isEmpty(), qPrintable(bar->presetId()));
+        QVERIFY(!editor->hasFeature());
+
+        // 6) 重新选地物再点「新建地物」，可以直接接着画
+        bar->activatePreset(QStringLiteral("forest"));
+        create->click();
+        QVERIFY(editor->hasFeature());
+        QCOMPARE(static_cast<int>(canvas->tool()), static_cast<int>(app::MapCanvasWidget::Tool::Area));
+
         controller.stopEditing();
         QSettings().clear();
     }

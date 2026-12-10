@@ -53,6 +53,7 @@ class CoordinateDock;
 class LayersDock;
 class MapCanvasWidget;
 class OverviewDock;
+class PresetBar;
 class PropertiesDock;
 class QualityDashboardDock;
 class RoadmapDock;
@@ -131,6 +132,19 @@ private:
     void connectController();
     void refreshIcons();
     void updateActionStates();
+    // 属性栏与编辑面板之间的单向同步：编辑面板是草稿的唯一持有者，属性栏是
+    // 它的视图。所有事件（换要素、应用、撤销、开始/停止编辑）都调这一个函数。
+    void refreshPresetBar();
+    // 点绘制工具前先让属性栏与工具几何对齐；当前地物不支持该几何时自动切到
+    // 对应的兜底地物（一般点/线/面），并把该地物设为新建要素的播种模板。
+    void preparePresetForTool(int kind, bool area);
+    // 「新建地物」：几何由属性栏当前地物决定（水体→面、河流→线），新建草稿并把
+    // 画布切到对应绘制工具。原来三个「新增节点/路线/区域」按钮就是在替用户做
+    // 这个判断，现在判断交给地物本身。
+    void startNewFeature();
+    /** 明确指定几何新建（按钮小箭头里的点/线/区域）。没走「地物→几何」推断，
+     *  是因为属性栏为「无」时根本推不出几何。 */
+    void startNewFeatureFor(int kind, bool area);
     void updateWindowTitle();
 
     // 已实现功能的处理器（在 registerHandlers() 中登记）
@@ -263,6 +277,7 @@ private:
     // 停靠面板
     MapCanvasWidget *m_canvas = nullptr;
     EditorDock *m_editorDock = nullptr;
+    PresetBar *m_presetBar = nullptr;
     bool confirmDiscardEdits(const QString &id = {});
     FeatureInfoDock *m_featureInfoDock = nullptr;
     AttributeDock *m_attributeDock = nullptr;

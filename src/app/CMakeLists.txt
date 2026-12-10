@@ -27,6 +27,10 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     labelplacer.cpp
     labelplacer.h
 
+    # ---- 地物预设（编辑属性栏的数据层，纯逻辑不依赖 Widgets）----
+    preset/presetcatalog.cpp
+    preset/presetcatalog.h
+
     # ---- 非界面部分 ----
     editing.cpp
     editmodel.cpp
@@ -127,6 +131,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/widgets/taskprogresswidget.cpp
     ui/widgets/taskprogresswidget.h
     ui/widgets/collapsiblesection.h
+    ui/widgets/presetbar.cpp
+    ui/widgets/presetbar.h
     ui/widgets/tagbardelegate.cpp
     ui/widgets/tagbardelegate.h
 
@@ -180,6 +186,11 @@ target_link_libraries(osm_workbench PRIVATE osm_core Qt6::Widgets)
 set(OSM_WB_QRC "${CMAKE_SOURCE_DIR}/resources/icons/osm_workbench.qrc")
 set_property(TARGET osm_workbench APPEND PROPERTY
              SOURCES "${OSM_WB_QRC}")
+# 地物预设表：presetcatalog.cpp 按 :/presets/features.json 读取。改 JSON 后
+# 重新编译即生效，不需要改代码（加地物就是这么加）。
+set(OSM_WB_PRESETS_QRC "${CMAKE_SOURCE_DIR}/resources/presets/presets.qrc")
+set_property(TARGET osm_workbench APPEND PROPERTY
+             SOURCES "${OSM_WB_PRESETS_QRC}")
 # rcc 生成 qrc_osm_workbench.cpp 需要 AUTORCC（qt_standard_project_setup
 # 在部分 Qt 版本里不默认打开，这里显式指定，避免换机器构建时资源悄悄缺失）。
 set_property(TARGET osm_workbench PROPERTY AUTORCC ON)

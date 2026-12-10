@@ -1,0 +1,12 @@
+<!-- ============================================================================
+     presets.qrc —— 把地物预设表编进二进制
+     作用：presetcatalog.cpp 按 :/presets/features.json 读取；数据是运行期资源，
+           用户改 JSON 后重编译即可生效，不需要重新发版代码逻辑。
+     注意：alias 必须写死为 features.json——代码里的路径就是这个，去掉 alias 会
+           变成 :/presets/presets/features.json 之类的双重目录。
+     ============================================================================ -->
+<RCC>
+    <qresource prefix="/presets">
+        <file alias="features.json">features.json</file>
+    </qresource>
+</RCC>

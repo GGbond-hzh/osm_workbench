@@ -1,0 +1,268 @@
+{
+  "version": 1,
+  "note": "地物预设表。加一条地物 = 在 presets 里加一段，不需要改代码。geometry 只能是 point / line / area；style 取 8 个类别 id（land/water/building/generic/waterway/railway/road/majorroad），只用于选之前的配色预览——地图上的真实颜色仍由标签现算。",
+  "groups": ["水系", "建筑与设施", "植被与土地", "交通", "其他"],
+  "presets": [
+    {
+      "id": "water", "name": "水体", "group": "水系",
+      "geometry": ["area"], "style": "water",
+      "tags": { "natural": "water" },
+      "fields": [
+        { "key": "name", "label": "名称" },
+        { "key": "water", "label": "水体类型", "type": "enum",
+          "options": ["lake", "pond", "reservoir", "river", "canal", "basin"] }
+      ],
+      "aliases": ["湖", "水库", "池塘", "水面", "pond", "lake"]
+    },
+    {
+      "id": "river", "name": "河流", "group": "水系",
+      "geometry": ["line"], "style": "waterway",
+      "tags": { "waterway": "river" },
+      "fields": [
+        { "key": "name", "label": "名称" },
+        { "key": "width", "label": "宽度", "type": "number", "unit": "m" }
+      ],
+      "aliases": ["江", "河道", "river"]
+    },
+    {
+      "id": "stream", "name": "溪流", "group": "水系",
+      "geometry": ["line"], "style": "waterway",
+      "tags": { "waterway": "stream" },
+      "fields": [ { "key": "name", "label": "名称" } ],
+      "aliases": ["小溪", "沟", "stream"]
+    },
+    {
+      "id": "canal", "name": "渠道", "group": "水系",
+      "geometry": ["line"], "style": "waterway",
+      "tags": { "waterway": "canal" },
+      "fields": [ { "key": "name", "label": "名称" } ],
+      "aliases": ["运河", "水渠", "canal"]
+    },
+    {
+      "id": "ditch", "name": "沟渠", "group": "水系",
+      "geometry": ["line"], "style": "waterway",
+      "tags": { "waterway": "ditch" },
+      "fields": [ { "key": "name", "label": "名称" } ],
+      "aliases": ["排水沟", "ditch"]
+    },
+    {
+      "id": "spring", "name": "泉", "group": "水系",
+      "geometry": ["point"], "style": "water",
+      "tags": { "natural": "spring" },
+      "fields": [ { "key": "name", "label": "名称" } ],
+      "aliases": ["泉水", "spring"]
+    },
+
+    {
+      "id": "building", "name": "建筑物", "group": "建筑与设施",
+      "geometry": ["area"], "style": "building",
+      "tags": { "building": "yes" },
+      "fields": [
+        { "key": "name", "label": "名称" },
+        { "key": "building", "label": "建筑类型", "type": "enum",
+          "options": ["yes", "house", "apartment", "commercial", "industrial", "school", "hospital", "religious", "civic"] },
+        { "key": "levels", "label": "层数", "type": "number" },
+        { "key": "height", "label": "高度", "type": "number", "unit": "m" }
+      ],
+      "aliases": ["房屋", "楼", "建筑", "building"]
+    },
+    {
+      "id": "school", "name": "学校", "group": "建筑与设施",
+      "geometry": ["area"], "style": "land",
+      "tags": { "amenity": "school" },
+      "fields": [ { "key": "name", "label": "名称", "required": true } ],
+      "aliases": ["校园", "中学", "小学", "school"]
+    },
+    {
+      "id": "hospital", "name": "医院", "group": "建筑与设施",
+      "geometry": ["area"], "style": "land",
+      "tags": { "amenity": "hospital" },
+      "fields": [ { "key": "name", "label": "名称", "required": true } ],
+      "aliases": ["卫生院", "诊所", "hospital"]
+    },
+    {
+      "id": "parking", "name": "停车场", "group": "建筑与设施",
+      "geometry": ["area"], "style": "land",
+      "tags": { "amenity": "parking" },
+      "fields": [
+        { "key": "name", "label": "名称" },
+        { "key": "parking", "label": "形式", "type": "enum",
+          "options": ["surface", "multi-storey", "underground", "street_side"] }
+      ],
+      "aliases": ["车库", "停车位", "parking"]
+    },
+    {
+      "id": "pitch", "name": "运动场", "group": "建筑与设施",
+      "geometry": ["area"], "style": "land",
+      "tags": { "leisure": "pitch" },
+      "fields": [
+        { "key": "name", "label": "名称" },
+        { "key": "sport", "label": "运动项目", "type": "enum",
+          "options": ["soccer", "basketball", "tennis", "badminton", "athletics", "volleyball"] }
+      ],
+      "aliases": ["球场", "操场", "篮球场", "pitch"]
+    },
+
+    {
+      "id": "forest", "name": "林地", "group": "植被与土地",
+      "geometry": ["area"], "style": "land",
+      "tags": { "landuse": "forest" },
+      "fields": [
+        { "key": "name", "label": "名称" },
+        { "key": "leaf_type", "label": "林种", "type": "enum",
+          "options": ["broadleaved", "needleleaved", "mixed"] }
+      ],
+      "aliases": ["森林", "树林", "林地", "forest"]
+    },
+    {
+      "id": "wood", "name": "树丛", "group": "植被与土地",
+      "geometry": ["area"], "style": "land",
+      "tags": { "natural": "wood" },
+      "fields": [ { "key": "name", "label": "名称" } ],
+      "aliases": ["小树林", "杂树", "wood"]
+    },
+    {
+      "id": "grassland", "name": "草地", "group": "植被与土地",
+      "geometry": ["area"], "style": "land",
+      "tags": { "natural": "grassland" },
+      "fields": [ { "key": "name", "label": "名称" } ],
+      "aliases": ["草坪", "草甸", "grass", "grassland"]
+    },
+    {
+      "id": "farmland", "name": "农田", "group": "植被与土地",
+      "geometry": ["area"], "style": "land",
+      "tags": { "landuse": "farmland" },
+      "fields": [
+        { "key": "name", "label": "名称" },
+        { "key": "crop", "label": "作物" }
+      ],
+      "aliases": ["耕地", "田地", "庄稼地", "farmland"]
+    },
+    {
+      "id": "orchard", "name": "果园", "group": "植被与土地",
+      "geometry": ["area"], "style": "land",
+      "tags": { "landuse": "orchard" },
+      "fields": [
+        { "key": "name", "label": "名称" },
+        { "key": "trees", "label": "果树种类" }
+      ],
+      "aliases": ["果林", "orchard"]
+    },
+    {
+      "id": "scrub", "name": "灌丛", "group": "植被与土地",
+      "geometry": ["area"], "style": "land",
+      "tags": { "natural": "scrub" },
+      "fields": [ { "key": "name", "label": "名称" } ],
+      "aliases": ["灌木", "荒草地", "scrub"]
+    },
+
+    {
+      "id": "motorway", "name": "高速公路", "group": "交通",
+      "geometry": ["line"], "style": "majorroad",
+      "tags": { "highway": "motorway" },
+      "fields": [
+        { "key": "name", "label": "名称" },
+        { "key": "ref", "label": "编号", "placeholder": "如 G42" },
+        { "key": "oneway", "label": "单向", "type": "check", "default": "yes" },
+        { "key": "lanes", "label": "车道数", "type": "number" },
+        { "key": "maxspeed", "label": "限速", "type": "number", "unit": "km/h" }
+      ],
+      "aliases": ["高速", "高速公路", "motorway"]
+    },
+    {
+      "id": "primary", "name": "主干道", "group": "交通",
+      "geometry": ["line"], "style": "majorroad",
+      "tags": { "highway": "primary" },
+      "fields": [
+        { "key": "name", "label": "名称" },
+        { "key": "oneway", "label": "单向", "type": "check", "default": "yes" },
+        { "key": "lanes", "label": "车道数", "type": "number" },
+        { "key": "surface", "label": "路面", "type": "enum",
+          "options": ["asphalt", "concrete", "paving_stones", "gravel", "unpaved"] }
+      ],
+      "aliases": ["国道", "省道", "主要道路", "primary"]
+    },
+    {
+      "id": "residential", "name": "居住区道路", "group": "交通",
+      "geometry": ["line"], "style": "road",
+      "tags": { "highway": "residential" },
+      "fields": [
+        { "key": "name", "label": "名称" },
+        { "key": "oneway", "label": "单向", "type": "check", "default": "yes" },
+        { "key": "surface", "label": "路面", "type": "enum",
+          "options": ["asphalt", "concrete", "paving_stones", "gravel", "unpaved"] },
+        { "key": "lanes", "label": "车道数", "type": "number" }
+      ],
+      "aliases": ["村道", "小区路", "支路", "residential"]
+    },
+    {
+      "id": "service", "name": "服务道路", "group": "交通",
+      "geometry": ["line"], "style": "road",
+      "tags": { "highway": "service" },
+      "fields": [
+        { "key": "name", "label": "名称" },
+        { "key": "service", "label": "用途", "type": "enum",
+          "options": ["alley", "driveway", "parking_aisle", "emergency_access"] }
+      ],
+      "aliases": ["内部路", "通道", "service"]
+    },
+    {
+      "id": "footway", "name": "人行道", "group": "交通",
+      "geometry": ["line"], "style": "road",
+      "tags": { "highway": "footway" },
+      "fields": [ { "key": "name", "label": "名称" } ],
+      "aliases": ["步道", "人行", "footway"]
+    },
+    {
+      "id": "track", "name": "乡间土路", "group": "交通",
+      "geometry": ["line"], "style": "road",
+      "tags": { "highway": "track" },
+      "fields": [
+        { "key": "name", "label": "名称" },
+        { "key": "surface", "label": "路面", "type": "enum",
+          "options": ["asphalt", "gravel", "unpaved"] }
+      ],
+      "aliases": ["机耕道", "土路", "track"]
+    },
+    {
+      "id": "railway", "name": "铁路", "group": "交通",
+      "geometry": ["line"], "style": "railway",
+      "tags": { "railway": "rail" },
+      "fields": [
+        { "key": "name", "label": "名称" },
+        { "key": "usage", "label": "用途", "type": "enum",
+          "options": ["main", "branch", "industrial", "military"] }
+      ],
+      "aliases": ["铁道", "高铁", "railway"]
+    },
+    {
+      "id": "cycleway", "name": "自行车道", "group": "交通",
+      "geometry": ["line"], "style": "road",
+      "tags": { "highway": "cycleway" },
+      "fields": [ { "key": "name", "label": "名称" } ],
+      "aliases": ["骑行道", "自行车", "cycleway"]
+    },
+
+    {
+      "id": "generic-point", "name": "一般点", "group": "其他",
+      "geometry": ["point"], "style": "generic",
+      "tags": {},
+      "fields": [],
+      "aliases": ["点", "标注点", "point"]
+    },
+    {
+      "id": "generic-line", "name": "一般线", "group": "其他",
+      "geometry": ["line"], "style": "generic",
+      "tags": {},
+      "fields": [],
+      "aliases": ["线", "折线", "line"]
+    },
+    {
+      "id": "generic-area", "name": "一般面", "group": "其他",
+      "geometry": ["area"], "style": "generic",
+      "tags": {},
+      "fields": [],
+      "aliases": ["面", "多边形", "area", "polygon"]
+    }
+  ]
+}
