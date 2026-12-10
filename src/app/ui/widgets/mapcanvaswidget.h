@@ -95,6 +95,9 @@ public:
     int issueMarkerCount() const { return m_markers.size(); }
     // 把某个经纬度移到视野中央并放大到可辨识的倍数，同时用高亮环标出它
     void focusOn(double lon, double lat, const QString &label);
+    // 把一整条要素（路径/关系）缩放到视野里：按矩形算倍数与平移量，中心对齐。
+    // 退化矩形（节点、水平/垂直的线）沿用 focusOn 的点定位语义。
+    void focusOnBounds(const osm::Bounds &bounds, const QString &label);
 
     // 告知画布「数据是否已加载」以及要素计数。与 setBounds() 相互独立：
     // 解析 PBF 会得到「已加载 + 无范围」，关闭文件则回到「未加载」。
@@ -113,6 +116,9 @@ public:
     void setDraftGeometry(int type, bool area, const QVector<QPointF> &coordinates);
     void clearDraftGeometry();
     bool hasDraftGeometry() const { return !m_pendingGeometry.isEmpty(); }
+    /** 正在画、还没落到草稿几何上的点。查找跳转时用它判断要不要提示
+     *  「你画到一半」——半张草稿不能因为跳到别处就静默清掉。 */
+    bool hasDraft() const { return !m_draft.isEmpty(); }
 
     void setLayerVisible(int layer, bool visible);
     bool isLayerVisible(int layer) const;
@@ -221,6 +227,9 @@ private:
 
     // 范围矩形四周的可用区域（去掉留白），plotRect() 与 focusOn() 共用
     QRectF canvasArea() const;
+    // 倍数 1、平移 0 时绘制矩形的大小（已按 cos(纬度) 做纵横比修正）。
+    // plotRect() 与 focusOnBounds() 共用，避免两处各写一份纵横比规则。
+    QSizeF basePlotSize(const QRectF &area, double spanLon, double spanLat, double midLat) const;
 
     osm::Bounds m_bounds;
     bool m_hasBounds = false;

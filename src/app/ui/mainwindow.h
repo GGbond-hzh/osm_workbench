@@ -22,6 +22,7 @@
 #include <QStringList>
 #include "data/osm/osmdata.h"
 #include "databasetable.h"
+#include "featuresearch.h"
 #include "io/format/projectfile.h"
 
 #include <functional>
@@ -57,6 +58,7 @@ class PresetBar;
 class PropertiesDock;
 class QualityDashboardDock;
 class RoadmapDock;
+class SearchBar;
 class TagDistributionDock;
 class TopologyDock;
 class ToolboxDock;
@@ -145,6 +147,17 @@ private:
     /** 明确指定几何新建（按钮小箭头里的点/线/区域）。没走「地物→几何」推断，
      *  是因为属性栏为「无」时根本推不出几何。 */
     void startNewFeatureFor(int kind, bool area);
+
+    // ---- 查找要素（Ctrl+F）----
+    // 查找栏只是输入与翻页的壳，结果集与当前下标都在主窗口：这样「谁拥有结果」
+    // 只有一处，翻页与工具栏/菜单动作也不会各自算一份。
+    void showFindBar();
+    void runFind(const QString &query);
+    void navigateFind(int delta);
+    /** 定位第 index 条命中：选中要素 + 把视野缩放过去。越界会被取模处理。 */
+    void jumpToFindHit(int index);
+    void clearFindResults();
+
     void updateWindowTitle();
 
     // 已实现功能的处理器（在 registerHandlers() 中登记）
@@ -278,6 +291,10 @@ private:
     MapCanvasWidget *m_canvas = nullptr;
     EditorDock *m_editorDock = nullptr;
     PresetBar *m_presetBar = nullptr;
+    // 画布右上角的查找栏（画布的子控件），以及它的结果集与当前下标。
+    SearchBar *m_searchBar = nullptr;
+    QVector<FeatureHit> m_findHits;
+    int m_findIndex = -1;
     bool confirmDiscardEdits(const QString &id = {});
     FeatureInfoDock *m_featureInfoDock = nullptr;
     AttributeDock *m_attributeDock = nullptr;

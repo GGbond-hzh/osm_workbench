@@ -254,6 +254,10 @@ QTreeWidget#FileLayerTree::item { min-height: 26px; }
 QTableView::item:focus, QTreeView::item:focus, QListView::item:focus { outline: 1px solid @accent@; }
 
 QFrame#MapPickPreview { background: @bg2@; border: 1px solid @line@; border-radius: 10px; }
+/* 画布查找栏：浮在地图上，底色与 MapPickPreview 同源，边框拉开层次 */
+QFrame#FeatureFindBar { background: @bg2@; border: 1px solid @line@; border-radius: 10px; }
+QLabel#FindStatus { color: @text2@; }
+QToolButton#FindPrev, QToolButton#FindNext, QToolButton#FindClose { border: 1px solid transparent; }
 QLabel#MapPickTitle { color: @text0@; font-weight: bold; }
 QLabel#MapPickMetadata, QLabel#TopologyFilterCount, QLabel#AttributeFilterCount { color: @text2@; }
 QListWidget#MapPickCandidates { background: @bg1@; border: 1px solid @lineSoft@; border-radius: 5px; }
