@@ -14,6 +14,7 @@ namespace app {
 
 Theme Theme::forMode(ThemeMode mode)
 {
+    // System 由 ThemeManager 解析后传入实际模式；这里兜底按浅色处理
     const bool d = (mode == ThemeMode::Dark);
     Theme t;
 
@@ -76,7 +77,15 @@ Theme Theme::forMode(ThemeMode mode)
 
 QString themeModeToString(ThemeMode mode)
 {
-    return mode == ThemeMode::Light ? QStringLiteral("light") : QStringLiteral("dark");
+    switch (mode) {
+    case ThemeMode::Light:
+        return QStringLiteral("light");
+    case ThemeMode::Dark:
+        return QStringLiteral("dark");
+    case ThemeMode::System:
+        return QStringLiteral("system");
+    }
+    return QStringLiteral("light");
 }
 
 ThemeMode themeModeFromString(const QString &value, ThemeMode fallback)
@@ -86,6 +95,8 @@ ThemeMode themeModeFromString(const QString &value, ThemeMode fallback)
         return ThemeMode::Light;
     if (v == QLatin1String("dark"))
         return ThemeMode::Dark;
+    if (v == QLatin1String("system"))
+        return ThemeMode::System;
     return fallback;
 }
 

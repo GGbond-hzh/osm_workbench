@@ -223,7 +223,7 @@ private slots:
         auto *recent = toolbox->findChild<QToolButton *>("RecentTools"); QVERIFY(recent);
         QTRY_COMPARE(recent->menu()->actions().first()->data().toString(), QStringLiteral("job4.compare.diff"));
         search->clear();
-        // 帮助菜单收编了操作引导与用户手册（仍是规划条目）
+        // 帮助菜单收编了操作引导与用户手册（作业4 已实现）
         auto *helpMenu = window.findChild<QMenu *>(QStringLiteral("HelpMenu"));
         QVERIFY(helpMenu);
         QStringList helpIds;
@@ -231,6 +231,22 @@ private slots:
             helpIds.append(action->data().toString());
         QVERIFY(helpIds.contains(QStringLiteral("job4.ux.guide")));
         QVERIFY(helpIds.contains(QStringLiteral("job4.docs.manual")));
+        QVERIFY(app::FeatureCatalog::find(QStringLiteral("job4.ux.guide"))->status
+                == app::FeatureStatus::Implemented);
+        QVERIFY(app::FeatureCatalog::find(QStringLiteral("job4.docs.manual"))->status
+                == app::FeatureStatus::Implemented);
+
+        // 主题菜单：跟随系统 / 浅色 / 深色三个互斥选项 + 快速切换
+        auto *themeMenu = window.findChild<QMenu *>(QStringLiteral("ThemeMenu"));
+        QVERIFY(themeMenu);
+        QStringList themeIds;
+        for (auto *action : themeMenu->actions())
+            if (!action->isSeparator())
+                themeIds.append(action->data().toString());
+        QVERIFY(themeIds.contains(QStringLiteral("view.theme.system")));
+        QVERIFY(themeIds.contains(QStringLiteral("view.theme.light")));
+        QVERIFY(themeIds.contains(QStringLiteral("view.theme.dark")));
+        QVERIFY(themeIds.contains(QStringLiteral("view.theme.toggle")));
 
         // Save and restore the user's choice to dock a component independently.
         score->setFloating(false); window.addDockWidget(Qt::BottomDockWidgetArea, score); score->show();
@@ -1247,6 +1263,8 @@ void TestProjectWorkflow::openNavigationFromFileMenu()
 
 int main(int argc, char **argv)
 {
+    // 首次启动引导会盖住主窗口，自动化测试不需要它
+    qputenv("OSM_WB_NO_GUIDE", "1");
     QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication application(argc, argv);
     QStandardPaths::setTestModeEnabled(true);

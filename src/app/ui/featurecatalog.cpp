@@ -133,7 +133,8 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
           tr("关闭当前文件并清空统计与标签分布")));
     // 工具栏「导出…」同时列出 OSMX、JSON 与 .osmnav；菜单里另有固定格式条目。
     add(D(F(QStringLiteral("file.export.choose"), tr("导出…"), {}, Impl, NoJob,
-             QStringLiteral("export"), QStringLiteral("file"), 60, QKeySequence(), tr("导出…")),
+             QStringLiteral("export"), QStringLiteral("file"), 60,
+             QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E), tr("导出…")),
           tr("导出当前解析结果，在保存对话框中选择 OSMX、JSON 或标准化导航数据 .osmnav")));
     add(D(F(QStringLiteral("file.export.osmx"), tr("导出为 OSMX（二进制中间格式）…"), kFile, Impl, NoJob,
              QStringLiteral("export"), {}, 61, QKeySequence()),
@@ -222,9 +223,20 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     // ------------------------------------------------------------------
     // 视图
     // ------------------------------------------------------------------
+    // 主题三选一 + 快速切换。三选一由菜单里的单选动作呈现，工具栏保留快速切换。
+    add(D(F(QStringLiteral("view.theme.system"), tr("跟随系统"), kView, Impl, NoJob,
+             QStringLiteral("theme"), {}, 5),
+          tr("跟随 Windows 的深色/浅色设置自动切换，系统主题变化时立即生效")));
+    add(D(F(QStringLiteral("view.theme.light"), tr("浅色主题"), kView, Impl, NoJob,
+             QStringLiteral("theme"), {}, 6),
+          tr("白色/浅蓝灰底 + 钴蓝强调色（软件 logo 配色）")));
+    add(D(F(QStringLiteral("view.theme.dark"), tr("深色主题"), kView, Impl, NoJob,
+             QStringLiteral("theme"), {}, 7),
+          tr("深海军蓝底，强调色保持钴蓝家族")));
     add(D(F(QStringLiteral("view.theme.toggle"), tr("切换深色 / 浅色主题"), kView, Impl, NoJob,
-             QStringLiteral("theme"), QStringLiteral("view"), 10),
-          tr("在深色与浅色两套色板之间切换，选择会记忆到设置中")));
+             QStringLiteral("theme"), QStringLiteral("view"), 10,
+             QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T)),
+          tr("在深色与浅色两套色板之间切换；跟随系统时按当前实际模式切换")));
     add(D(F(QStringLiteral("view.zoomin"), tr("放大"), kView, Impl, NoJob,
              QStringLiteral("zoom-in"), {}, 20,
              QKeySequence(Qt::CTRL | Qt::Key_Plus)),
@@ -241,7 +253,8 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              QStringLiteral("fullscreen"), {}, 50, QKeySequence(Qt::Key_F11)),
           tr("切换主窗口全屏显示")));
     add(D(F(QStringLiteral("view.resetlayout"), tr("重置界面布局"), kView, Impl, NoJob,
-             QStringLiteral("reset-layout"), QStringLiteral("view"), 60),
+             QStringLiteral("reset-layout"), QStringLiteral("view"), 60,
+             QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_L)),
           tr("把工具栏与停靠面板恢复到默认的位置与可见性")));
 
     // ------------------------------------------------------------------
@@ -449,21 +462,22 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              "的耗时与峰值内存）以便回归对比。"),
           tr("性能配置面板 + 配置持久化 + 基线对比记录"),
           { QStringLiteral("src/app/ui"), QStringLiteral("src/core") }));
-    add(D(F(QStringLiteral("job4.ux.guide"), tr("操作引导"), kHelp, Plan, J4,
+    add(D(F(QStringLiteral("job4.ux.guide"), tr("操作引导"), kHelp, Impl, J4,
              {}, {}, 40),
-          tr("首次启动时的分步操作引导"),
-          tr("用浮层引导用户走完「打开文件 → 解析 → 查看统计 → 导出」主流程，引"
-             "导文案锚定到具体工具栏按钮（mapToGlobal 定位并高亮目标区域）；用户"
-             "勾选「不再提示」后写入 QSettings。"),
-          tr("分步引导浮层（含跳过与不再提示）"),
-          { QStringLiteral("src/app/ui") }));
-    add(D(F(QStringLiteral("job4.docs.manual"), tr("生成用户手册"), kHelp, Plan, J4,
+          tr("首次启动时的分步操作引导，可从帮助菜单随时重播"),
+          tr("用浮层引导用户走完「打开文件 → 解析 → 查看统计 → 工具箱 → 导出 → "
+             "获取帮助」主流程，说明卡片锚定到具体工具栏按钮或停靠面板；用户"
+             "跳过后不再自动弹出，也可取消勾选「以后启动时自动显示」保留引导。"),
+          tr("分步引导浮层（含上一步/下一步/跳过）"),
+          { QStringLiteral("src/app/ui/widgets/guideoverlay") }));
+    add(D(F(QStringLiteral("job4.docs.manual"), tr("生成用户手册…"), kHelp, Impl, J4,
              {}, {}, 50),
-          tr("从功能目录自动生成用户手册文档"),
-          tr("遍历 FeatureCatalog，按作业分组输出每个功能的名称、说明、快捷键与实"
-             "现状态，先生成 Markdown，再转换为 Word，保证手册与程序功能不脱节。"),
-          tr("Markdown 用户手册 + Word 版"),
-          { QStringLiteral("src/app/ui/featurecatalog") }));
+          tr("导出手册 Markdown、HTML 与 Word 可直接打开的 .doc"),
+          tr("手写章节来自 docs/user-manual.md，功能参考实时遍历 FeatureCatalog，"
+             "按作业分组输出名称、说明、快捷键与实现状态；导出为 Markdown、HTML、"
+             "Word 兼容 .doc 与功能清单 CSV，保证手册与程序功能不脱节。"),
+          tr("用户手册.md / .html / .doc + 功能清单.csv"),
+          { QStringLiteral("src/app/ui/usermanual") }));
 
     // ------------------------------------------------------------------
     // 绘制工具栏（仿 merkaartor 的 Node / Road / Area；仅出现在工具栏）
@@ -517,8 +531,8 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              QStringLiteral("roadmap"), {}, 20),
           tr("按作业分组展示全部功能的实现进度与依赖模块")));
     add(D(F(QStringLiteral("help.shortcuts"), tr("快捷键一览"), kHelp, Impl, NoJob,
-             QStringLiteral("keyboard"), {}, 30),
-          tr("列出当前可用功能的全部快捷键")));
+             QStringLiteral("keyboard"), {}, 30, QKeySequence(Qt::CTRL | Qt::Key_F1)),
+          tr("按类别搜索当前功能的全部快捷键与画布手势")));
     add(D(F(QStringLiteral("help.about"), tr("关于 OSM Workbench"), kHelp, Impl, NoJob,
              QStringLiteral("about"), {}, 40),
           tr("版本、构建信息与工程说明")));

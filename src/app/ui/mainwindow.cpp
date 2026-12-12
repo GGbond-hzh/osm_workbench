@@ -33,6 +33,8 @@
 #include "ui/dialogs/layerpropertiesdialog.h"
 #include "ui/dialogs/pluginmanagerdialog.h"
 #include "ui/dialogs/reprojectdialog.h"
+#include "ui/dialogs/shortcutsdialog.h"
+#include "ui/dialogs/usermanualdialog.h"
 #include "ui/docks/coordinatedock.h"
 #include "ui/docks/eventlogdock.h"
 #include "ui/docks/featureinfodock.h"
@@ -56,7 +58,10 @@
 #include "ui/formatutils.h"
 #include "ui/icons.h"
 #include "ui/plannedfeaturedialog.h"
+#include "ui/shortcutregistry.h"
 #include "ui/thememanager.h"
+#include "ui/usermanual.h"
+#include "ui/widgets/guideoverlay.h"
 #include "ui/widgets/mapcanvaswidget.h"
 #include "ui/widgets/presetbar.h"
 #include "ui/widgets/searchbar.h"
@@ -86,6 +91,7 @@
 #include <QSaveFile>
 #include <QSet>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTabWidget>
@@ -194,11 +200,6 @@ private:
     bool m_busy = false;
 };
 
-QString htmlEscape(const QString &text)
-{
-    return text.toHtmlEscaped();
-}
-
 // 统一的消息框构造。Qt 的静态便捷函数（QMessageBox::question/information/…）
 // 用的是 Qt 自带翻译，而 qtbase_zh_CN.qm 并非每个 Qt 安装包都附带（本机就没有），
 // 按钮会显示成英文的 OK / Cancel / Yes / No。这些辅助函数自建按钮并给出中文
@@ -218,6 +219,47 @@ void showNotice(QWidget *parent, QMessageBox::Icon icon, const QString &title,
     box.setText(text);
     box.addButton(uiText("确定"), QMessageBox::AcceptRole);
     box.exec();
+}
+
+// 错误文案的“下一步”建议。按关键字覆盖最常见的失败：文件/权限/磁盘/数据库/
+// 格式。匹配不上时给一个通用建议，至少告诉用户日志在哪里。
+QString errorHint(const QString &message)
+{
+    const QString text = message.toLower();
+    if (text.contains(QStringLiteral("no such file")) || message.contains(QStringLiteral("不存在"))
+        || message.contains(QStringLiteral("找不到"))) {
+        return QCoreApplication::translate(
+            "MainWindow", "请确认文件仍然存在、未被移动，且路径中的中文/空格完整；"
+                          "若来自工程，请重新指定数据源。");
+    }
+    if (text.contains(QStringLiteral("permission")) || text.contains(QStringLiteral("access is denied"))
+        || message.contains(QStringLiteral("拒绝访问")) || message.contains(QStringLiteral("没有权限"))) {
+        return QCoreApplication::translate(
+            "MainWindow", "目标文件可能正被其他程序占用，或当前用户没有写权限。"
+                          "关闭占用程序，或换一个有写权限的目录后重试。");
+    }
+    if (text.contains(QStringLiteral("no space")) || message.contains(QStringLiteral("磁盘"))
+        || message.contains(QStringLiteral("空间不足"))) {
+        return QCoreApplication::translate(
+            "MainWindow", "磁盘剩余空间不足。清理目标磁盘或改写到其他磁盘后重试。");
+    }
+    if (text.contains(QStringLiteral("connection")) || text.contains(QStringLiteral("driver"))
+        || text.contains(QStringLiteral("password"))
+        || message.contains(QStringLiteral("连接")) || message.contains(QStringLiteral("密码"))
+        || message.contains(QStringLiteral("认证"))) {
+        return QCoreApplication::translate(
+            "MainWindow", "检查数据库服务是否启动、地址/端口/账号密码是否正确；"
+                          "PostgreSQL 还需可加载 libpq，SQLite 空间表需要 SpatiaLite。");
+    }
+    if (text.contains(QStringLiteral("unsupported")) || text.contains(QStringLiteral("format"))
+        || message.contains(QStringLiteral("格式")) || message.contains(QStringLiteral("不支持"))) {
+        return QCoreApplication::translate(
+            "MainWindow", "确认文件扩展名与实际内容一致；必要时先用 OSM 工具转换为 "
+                          ".osm / .pbf / .osmx 后再打开。");
+    }
+    return QCoreApplication::translate(
+        "MainWindow", "可打开底部「事件日志」查看完整上下文；若问题持续，请附上日志和"
+                      "复现步骤反馈。");
 }
 
 // 返回 true 表示用户选了肯定项
@@ -329,6 +371,12 @@ void MainWindow::buildActions()
         if (!keys.contains(alternate)) keys.append(alternate);
         redo->setShortcuts(keys);
     }
+
+    // 开发期防冲突：目录里两个功能用了同一个快捷键时，Qt 只会让其中一个
+    // 生效且不报错，必须在启动时留下明确告警，测试也会检查这份清单。
+    const QStringList duplicates = duplicateCatalogShortcuts();
+    for (const QString &duplicate : duplicates)
+        qWarning("功能目录存在重复快捷键：%s", qPrintable(duplicate));
 }
 
 void MainWindow::buildMenus()
@@ -385,11 +433,45 @@ void MainWindow::buildMenus()
     QMenu *viewMenu = bar->addMenu(tr("视图"));
 
     QMenu *themeMenu = viewMenu->addMenu(tr("主题"));
+    themeMenu->setObjectName(QStringLiteral("ThemeMenu"));
+    auto *themeGroup = new QActionGroup(themeMenu);
+    themeGroup->setExclusive(true);
+    const QList<QPair<QString, ThemeMode>> themeModes = {
+        { QStringLiteral("view.theme.system"), ThemeMode::System },
+        { QStringLiteral("view.theme.light"), ThemeMode::Light },
+        { QStringLiteral("view.theme.dark"), ThemeMode::Dark },
+    };
+    QList<QAction *> themeActions;
+    for (const auto &entry : themeModes) {
+        QAction *action = m_actions.value(entry.first);
+        if (!action)
+            continue;
+        action->setCheckable(true);
+        themeGroup->addAction(action);
+        themeMenu->addAction(action);
+        themeActions.append(action);
+    }
+    themeMenu->addSeparator();
     themeMenu->addAction(m_actions.value(QStringLiteral("view.theme.toggle")));
-    connect(themeMenu, &QMenu::aboutToShow, this, [this, themeMenu] {
-        const ThemeMode mode = ThemeManager::instance().mode();
-        themeMenu->menuAction()->setText(mode == ThemeMode::Dark ? tr("主题（当前：深色）")
-                                                                 : tr("主题（当前：浅色）"));
+    connect(themeMenu, &QMenu::aboutToShow, this, [this, themeMenu, themeActions] {
+        const ThemeManager &manager = ThemeManager::instance();
+        const ThemeMode mode = manager.mode();
+        for (QAction *action : themeActions) {
+            const QString id = action->data().toString();
+            action->setChecked((id == QLatin1String("view.theme.system") && mode == ThemeMode::System)
+                               || (id == QLatin1String("view.theme.light") && mode == ThemeMode::Light)
+                               || (id == QLatin1String("view.theme.dark") && mode == ThemeMode::Dark));
+        }
+        QString current;
+        if (mode == ThemeMode::System) {
+            current = manager.effectiveMode() == ThemeMode::Dark
+                          ? tr("主题（跟随系统：深色）")
+                          : tr("主题（跟随系统：浅色）");
+        } else {
+            current = manager.effectiveMode() == ThemeMode::Dark ? tr("主题（当前：深色）")
+                                                                 : tr("主题（当前：浅色）");
+        }
+        themeMenu->menuAction()->setText(current);
     });
 
     viewMenu->addSeparator();
@@ -756,8 +838,9 @@ void MainWindow::buildDocks()
     connect(m_attributeDock, &AttributeDock::issuePreviewCleared, m_canvas, &MapCanvasWidget::clearIssueHighlight);
 
     connect(m_ctrl, &AppController::editFailed, this, [this](const QString &message) {
-        addEvent(message, EventKind::Error); setStatusText(message, QStringLiteral("red"));
-        showNotice(this, QMessageBox::Warning, tr("编辑提示"), message);
+        // 编辑失败通常是校验/引用约束导致的可恢复问题：记日志并给状态提示，
+        // 不打断用户正在进行的表单操作
+        notifyWarning(message);
     });
     connect(m_ctrl, &AppController::editingChanged, this, [this] { updateActionStates(); updateWindowTitle(); });
     connect(m_ctrl, &AppController::editedFeatureReady, m_canvas, &MapCanvasWidget::selectFeature);
@@ -1004,10 +1087,13 @@ void MainWindow::connectController()
         setStatusText(message, QStringLiteral("green"));
     });
     connect(m_ctrl, &AppController::navigationOpenFailed, this, [this](const QString &error) {
-        addEvent(error, EventKind::Warning);
-        setStatusText(error, QStringLiteral("red"));
-        if (error != tr("已取消导航文件读取"))
-            showNotice(this, QMessageBox::Warning, tr("打开导航文件失败"), error);
+        // 用户主动取消不是错误：只记日志，不弹框
+        if (error == tr("已取消导航文件读取")) {
+            addEvent(error, EventKind::Warning);
+            setStatusText(error, QString());
+            return;
+        }
+        showErrorNotice(tr("打开导航文件失败"), error);
     });
     connect(m_ctrl, &AppController::reprojectFinished, this,
             &MainWindow::onReprojectFinished);
@@ -1033,9 +1119,8 @@ void MainWindow::connectController()
     });
     connect(m_ctrl, &AppController::attributesFailed, this, [this](const QString &message) {
         m_attributeDock->setReport(m_ctrl->attributeReport(), m_ctrl->filePath(), m_ctrl->attributesElapsedMs());
-        addEvent(tr("属性分析未完成：%1").arg(message), EventKind::Error);
-        setStatusText(tr("属性分析未完成"), QStringLiteral("red")); updateActionStates();
-        showNotice(this, QMessageBox::Information, tr("属性分析未完成"), message);
+        updateActionStates();
+        showErrorNotice(tr("属性分析未完成"), message);
     });
     connect(m_ctrl, &AppController::topologyFailed, this, &MainWindow::onTopologyFailed);
     connect(m_ctrl, &AppController::autoCleanFinished, this, &MainWindow::onAutoCleanFinished);
@@ -1049,9 +1134,8 @@ void MainWindow::connectController()
     });
     connect(m_ctrl, &AppController::allChecksFailed, this, [this](const QString &message) {
         m_allChecksDock->refresh();
-        addEvent(tr("一键检查未完成：%1").arg(message), EventKind::Error);
-        setStatusText(tr("一键检查未完成"), QStringLiteral("red")); updateActionStates();
-        showNotice(this, QMessageBox::Information, tr("一键检查未完成"), message);
+        updateActionStates();
+        showErrorNotice(tr("一键检查未完成"), message);
     });
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged,
             this, &MainWindow::onThemeChanged);
@@ -1127,6 +1211,9 @@ void MainWindow::registerHandlers()
         { QStringLiteral("job3.export.geojson"), [this] { actExport(QStringLiteral("geojson")); } },
         { QStringLiteral("job3.export.sqlite"), [this] { actExport(QStringLiteral("sqlite")); } },
         { QStringLiteral("file.quit"), [this] { close(); } },
+        { QStringLiteral("view.theme.system"), [this] { actSetTheme(ThemeMode::System); } },
+        { QStringLiteral("view.theme.light"), [this] { actSetTheme(ThemeMode::Light); } },
+        { QStringLiteral("view.theme.dark"), [this] { actSetTheme(ThemeMode::Dark); } },
         { QStringLiteral("view.theme.toggle"), [this] { actToggleTheme(); } },
         { QStringLiteral("view.zoomin"), [this] { actZoomIn(); } },
         { QStringLiteral("view.zoomout"), [this] { actZoomOut(); } },
@@ -1142,6 +1229,8 @@ void MainWindow::registerHandlers()
         { QStringLiteral("job3.coord.convert"), [this] { actCoordinateTool(0); } },
         { QStringLiteral("job3.coord.projection"), [this] { actCoordinateTool(1); } },
         { QStringLiteral("help.manual"), [this] { actShowManual(); } },
+        { QStringLiteral("job4.ux.guide"), [this] { actShowGuide(); } },
+        { QStringLiteral("job4.docs.manual"), [this] { actGenerateManual(); } },
         { QStringLiteral("help.roadmap"), [this] { actShowRoadmap(); } },
         { QStringLiteral("help.shortcuts"), [this] { actShowShortcuts(); } },
         { QStringLiteral("plugin.manager"), [this] { actShowPluginManager(); } },
@@ -1378,8 +1467,7 @@ void MainWindow::actBatchProcess()
         layers.append(std::move(input));
     }
     if (layers.isEmpty()) {
-        showNotice(this, QMessageBox::Information, tr("批量处理"),
-                   tr("当前工作区没有文件图层。请先通过「打开 OSM 文件…」添加图层。"));
+        notifyInfo(tr("批量处理：当前工作区没有文件图层。请先通过「打开 OSM 文件…」添加图层。"));
         return;
     }
     BatchProcessDialog dialog(layers, this);
@@ -1448,8 +1536,7 @@ bool MainWindow::openProject(const QString &path)
 
     const osm::project::LoadResult loaded = osm::project::read(absolute);
     if (!loaded.ok()) {
-        addEvent(tr("打开工程失败：%1").arg(loaded.error), EventKind::Warning);
-        showNotice(this, QMessageBox::Warning, tr("无法打开工程"), loaded.error);
+        showErrorNotice(tr("无法打开工程"), loaded.error);
         return false;
     }
 
@@ -1484,8 +1571,7 @@ bool MainWindow::openProject(const QString &path)
             text += QStringLiteral("\n%1").arg(missing.at(i));
         if (missing.size() > shown)
             text += tr("\n…另有 %1 个").arg(missing.size() - shown);
-        addEvent(tr("打开工程失败：所有数据源都不存在（%1）").arg(absolute), EventKind::Warning);
-        showNotice(this, QMessageBox::Warning, tr("无法打开工程"), text);
+        showErrorNotice(tr("无法打开工程"), text);
         return false;
     }
 
@@ -1605,9 +1691,7 @@ bool MainWindow::openProject(const QString &path)
 
     if (loaded.project.layers.isEmpty()) {
         // 空工程也是合法状态，但"界面什么都没变"容易被当成打不开，说明清楚
-        addEvent(tr("工程里没有任何图层：%1").arg(absolute), EventKind::Info);
-        showNotice(this, QMessageBox::Information, tr("工程为空"),
-                   tr("「%1」里没有记录任何数据源。\n\n"
+        notifyInfo(tr("工程为空：「%1」里没有记录任何数据源。"
                       "如果要保存当前工作区，请用「文件 → 保存工程」。")
                        .arg(QFileInfo(absolute).fileName()));
     }
@@ -2027,8 +2111,7 @@ bool MainWindow::saveProjectTo(const QString &projectPath)
 
     QString error;
     if (!osm::project::write(projectPath, project, &error)) {
-        addEvent(tr("保存工程失败：%1").arg(error), EventKind::Warning);
-        showNotice(this, QMessageBox::Critical, tr("保存工程失败"), error);
+        showErrorNotice(tr("保存工程失败"), error);
         return false;
     }
 
@@ -2103,8 +2186,7 @@ void MainWindow::actRegisterProjectAssociation()
             return;
         QString error;
         if (!app::unregisterProjectAssociation(&error)) {
-            addEvent(tr("取消文件关联失败：%1").arg(error), EventKind::Warning);
-            showNotice(this, QMessageBox::Warning, tr("取消关联失败"), error);
+            showErrorNotice(tr("取消关联失败"), error);
             return;
         }
         addEvent(tr("已取消 .osmwp 文件关联"), EventKind::Info);
@@ -2124,8 +2206,7 @@ void MainWindow::actRegisterProjectAssociation()
 
     QString error;
     if (!app::registerProjectAssociation(&error)) {
-        addEvent(tr("注册文件关联失败：%1").arg(error), EventKind::Warning);
-        showNotice(this, QMessageBox::Warning, tr("注册失败"), error);
+        showErrorNotice(tr("注册失败"), error);
         return;
     }
     addEvent(tr("已注册 .osmwp 文件关联 → %1").arg(app::projectOpenCommand()),
@@ -2204,8 +2285,7 @@ void MainWindow::exportFileLayers(const QStringList &layerIds, const QString &fo
 {
     if (m_editorDock->hasPendingChanges()) {
         m_editorDock->show(); m_editorDock->raise();
-        showNotice(this, QMessageBox::Information, tr("请先应用属性"),
-                   tr("右侧表单中还有尚未应用的内容。请先点击“应用到工作区”，再导出。"));
+        notifyWarning(tr("导出前请先在右侧编辑面板点击“应用到工作区”，表单里还有未应用的内容。"));
         return;
     }
 
@@ -2216,16 +2296,15 @@ void MainWindow::exportFileLayers(const QStringList &layerIds, const QString &fo
             if (layer.id != layerIds.first())
                 continue;
             if (!layer.data || !layer.error.isEmpty()) {
-                showNotice(this, QMessageBox::Information, tr("无法导出"),
-                           tr("该文件图层尚未成功解析：%1。").arg(layer.path));
+                notifyInfo(tr("无法导出：文件图层尚未成功解析（%1）。请先按 F5 重新解析。")
+                               .arg(layer.path));
                 return;
             }
             sources.append(layer.path);
             break;
         }
         if (sources.isEmpty()) {
-            showNotice(this, QMessageBox::Information, tr("无法导出"),
-                       tr("找不到该图层，请刷新图层列表后重试。"));
+            notifyInfo(tr("无法导出：找不到该图层，请刷新图层列表后重试。"));
             return;
         }
     } else {
@@ -2235,8 +2314,7 @@ void MainWindow::exportFileLayers(const QStringList &layerIds, const QString &fo
                              || format == QStringLiteral("postgis");
         sources = spatial ? m_ctrl->spatialExportSources() : m_ctrl->checkedExportFiles();
         if (sources.isEmpty()) {
-            showNotice(this, QMessageBox::Information, tr("尚无数据"),
-                       tr("请先在左侧勾选需要导出的文件图层。"));
+            notifyInfo(tr("尚无数据：请先在左侧勾选需要导出的文件图层。"));
             return;
         }
 
@@ -2400,8 +2478,31 @@ void MainWindow::exportFileLayers(const QStringList &layerIds, const QString &fo
 void MainWindow::actToggleTheme()
 {
     ThemeManager::instance().toggle();
-    const bool dark = ThemeManager::instance().mode() == ThemeMode::Dark;
-    addEvent(dark ? tr("已切换到深色主题") : tr("已切换到浅色主题"), EventKind::Info);
+    const bool dark = ThemeManager::instance().effectiveMode() == ThemeMode::Dark;
+    const QString message = dark ? tr("已切换到深色主题") : tr("已切换到浅色主题");
+    addEvent(message, EventKind::Info);
+    setStatusText(message, QString());
+}
+
+void MainWindow::actSetTheme(ThemeMode mode)
+{
+    ThemeManager::instance().setMode(mode);
+    QString message;
+    switch (mode) {
+    case ThemeMode::System:
+        message = ThemeManager::instance().effectiveMode() == ThemeMode::Dark
+                      ? tr("已切换为跟随系统主题（当前深色）")
+                      : tr("已切换为跟随系统主题（当前浅色）");
+        break;
+    case ThemeMode::Light:
+        message = tr("已切换到浅色主题");
+        break;
+    case ThemeMode::Dark:
+        message = tr("已切换到深色主题");
+        break;
+    }
+    addEvent(message, EventKind::Info);
+    setStatusText(message, QString());
 }
 
 void MainWindow::actZoomIn()
@@ -2434,9 +2535,7 @@ void MainWindow::actTopology(const QString &which)
         type = osm::qa::IssueType::DuplicateNode;
 
     if (!m_ctrl->hasStats()) {
-        showNotice(this, QMessageBox::Information, tr("尚无数据"),
-                   tr("请先解析一个文件，再运行拓扑检查。\n"
-                      "检查需要完整要素，界面上打开文件后按 F5 即可。"));
+        notifyInfo(tr("尚无数据：请先打开并解析一个文件（F5），再运行拓扑检查。"));
         return;
     }
 
@@ -2481,9 +2580,7 @@ void MainWindow::actAutoClean()
     if (m_ctrl->busy())
         return;
     if (!m_ctrl->hasStats()) {
-        showNotice(this, QMessageBox::Information, tr("尚无数据"),
-                   tr("请先解析一个文件，再执行自动清洗。\n"
-                      "清洗需要完整要素：打开文件后按 F5 完成解析即可。"));
+        notifyInfo(tr("尚无数据：请先打开并解析一个文件（F5），再执行自动清洗。"));
         return;
     }
     // 编辑器里有未提交的改动时先拦住：自动清洗会在工作区数据上再落一层修改，
@@ -2519,7 +2616,7 @@ void MainWindow::actAttributes(int type)
 {
     if (m_ctrl->busy()) return;
     if (!m_ctrl->hasStats()) {
-        showNotice(this, QMessageBox::Information, tr("尚无数据"), tr("请先选中并成功解析一个文件图层。")); return;
+        notifyInfo(tr("尚无数据：请先选中并成功解析一个文件图层。")); return;
     }
     m_attributeRequestedType = type;
     m_attributeDock->showType(static_cast<osm::qa::AttributeType>(type));
@@ -2537,8 +2634,7 @@ void MainWindow::actExportIssues()
 {
     const osm::qa::TopologyReport *report = m_ctrl->topologyReport();
     if (!report) {
-        showNotice(this, QMessageBox::Information, tr("尚无检查结果"),
-                   tr("请先运行一次拓扑检查，再导出问题清单。"));
+        notifyInfo(tr("尚无检查结果：请先运行一次拓扑检查，再导出问题清单。"));
         return;
     }
 
@@ -2556,9 +2652,8 @@ void MainWindow::actExportIssues()
     // 而这个清单正是作业要交的「数据质量报告」素材，半截的比没有更糟
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
-        addEvent(tr("导出问题清单失败：%1").arg(file.errorString()), EventKind::Error);
-        showNotice(this, QMessageBox::Critical, tr("导出失败"),
-                   tr("无法写入文件：\n%1\n\n%2").arg(path, file.errorString()));
+        showErrorNotice(tr("导出失败"),
+                        tr("无法写入文件：%1\n%2").arg(path, file.errorString()));
         return;
     }
 
@@ -2566,8 +2661,7 @@ void MainWindow::actExportIssues()
     if (!osm::qa::writeIssueCsv(*report, file, &error) || !file.commit()) {
         if (error.isEmpty())
             error = file.errorString();
-        addEvent(tr("导出问题清单失败：%1").arg(error), EventKind::Error);
-        showNotice(this, QMessageBox::Critical, tr("导出失败"), error);
+        showErrorNotice(tr("导出失败"), error);
         return;
     }
 
@@ -2604,42 +2698,12 @@ void MainWindow::actShowNavigationFormatInfo()
 
 void MainWindow::actShowManual()
 {
-    const QString text = tr(
-        "<p><b>OSM Workbench</b> —— OSM 数据解析、清洗质检与标准化导出工具。</p>"
-        "<p><b>基本流程</b></p>"
-        "<ol>"
-        "<li><b>打开文件</b>：菜单「文件 → 打开 OSM 文件…」（Ctrl+O），"
-        "或把 .osm / .pbf / .osmx 文件直接拖进窗口。</li>"
-        "<li><b>文件图层</b>：可多选文件添加，系统逐个后台解析；勾选文件控制显示，双击定位。"
-        "选中文件后按 F5 可重新解析，拓扑检查针对当前选中的文件；导出针对左侧勾选的文件图层。"
-        "可随时按 Shift+F5 取消。大文件会先弹确认框。</li>"
-        "<li><b>地图操作</b>：顶部箭头单击选择要素，小手拖动地图；放大镜单击或拖框放大，缩小镜单击缩小。滚轮缩放、中键平移。右侧「要素信息」显示节点、路径或面状关系的 ID、坐标和标签；重叠要素可在候选列表中切换，Esc 清除选择。</li>"
-        "<li><b>查看结果</b>：右侧「概览」显示要素计数与耗时，"
-        "「标签分布」显示出现次数最多的标签键，「解析信息」汇总文件与范围信息，"
-        "「事件日志」记录每一步操作。</li>"
-        "<li><b>导出结果</b>：点工具栏的「导出…」，在保存对话框里选择格式"
-        "（OSMX / JSON / 标准化导航数据 .osmnav）；菜单「文件 → 导出为 .osmnav（自定义导航格式）…」"
-        "可直接指定格式。导出左侧勾选的完整文件图层，多个文件合并为一个；节点、路径、关系子项仅控制显示。"
-        "中央画布按实际经纬度叠加多个文件的道路、建筑、水域等要素，"
-        "图层面板还可分别控制每个文件的节点、路径和关系。</li>"
-        "<li><b>拓扑检查（作业2）</b>：菜单「工具 → 数据清洗与质检（作业2）」下的"
-        "「悬挂边检测」「孤立节点检测」「重复节点检测」三项。第一次点击会完整读取"
-        "源文件并一次算完三项，结果缓存下来，因此再点另外两项只是切换标签页，不会"
-        "重新解析。右侧「拓扑检查」面板列出问题清单并在地图上标注问题点，"
-        "双击任意一行可把画布定位到该点；「导出清单…」可导出 CSV 作为数据质量报告。</li>"
-        "<li><b>自动清洗（作业2）</b>：菜单「工具 → 数据清洗与质检（作业2） → 一键自动清洗」。"
-        "先检查再修复：删除孤立节点、合并重复节点、吸附「确认断链」的悬挂端点"
-        "（把端点搬到最近道路的投影点上并接起来，投影落在既有节点上时直接共用该节点）。"
-        "「待确认」的合法尽头路、非道路路径、桥梁/隧道/分层道路按策略保持原样。"
-        "清洗结果写入工作区、源文件不变，导出左侧勾选的文件即可保存；"
-        "清洗后会自动复检，右侧面板显示的是清洗之后的剩余问题。</li>"
-        "</ol>"
-        "<p><b>尚未实现的功能</b>：菜单「工具」下按作业分组列出了后续计划实现的全部功能，"
-        "点击任意一项会弹出该功能的算法规划说明；「帮助 → 功能路线图」可按作业总览进度。</p>"
-        "<p><b>界面布局</b>：所有面板都可以拖动、浮动、堆叠为标签页，"
-        "布局会自动记忆；「视图 → 重置界面布局」可恢复默认。</p>");
-
-    showNotice(this, QMessageBox::Information, tr("使用说明"), text, true);
+    if (!m_manualDialog)
+        m_manualDialog = new UserManualDialog(this);
+    m_manualDialog->show();
+    m_manualDialog->raise();
+    m_manualDialog->activateWindow();
+    addEvent(tr("已打开使用说明（F1）"), EventKind::Info);
 }
 
 void MainWindow::actShowPluginManager()
@@ -2652,23 +2716,93 @@ void MainWindow::actShowPluginManager()
 
 void MainWindow::actShowShortcuts()
 {
-    QStringList rows;
-    for (const FeatureSpec &spec : FeatureCatalog::all()) {
-        if (spec.shortcut.isEmpty())
-            continue;
-        const QString state = spec.status == FeatureStatus::Implemented
-                                  ? tr("可用")
-                                  : tr("待实现");
-        rows << QStringLiteral("<tr><td style='padding:2px 18px 2px 0'>%1</td>"
-                               "<td style='padding:2px 18px 2px 0'><code>%2</code></td>"
-                               "<td style='padding:2px 0'>%3</td></tr>")
-                    .arg(htmlEscape(spec.title),
-                         htmlEscape(spec.shortcut.toString(QKeySequence::NativeText)), state);
+    if (!m_shortcutsDialog)
+        m_shortcutsDialog = new ShortcutsDialog(this);
+    m_shortcutsDialog->show();
+    m_shortcutsDialog->raise();
+    m_shortcutsDialog->activateWindow();
+    addEvent(tr("已打开快捷键一览（Ctrl+F1）"), EventKind::Info);
+}
+
+void MainWindow::actShowGuide()
+{
+    showGuideOverlay();
+}
+
+void MainWindow::showGuideOverlay()
+{
+    auto widgetForAction = [this](const QString &id) -> QWidget * {
+        QAction *action = m_actions.value(id);
+        if (!action)
+            return nullptr;
+        for (QToolBar *bar : m_toolbars) {
+            if (!bar->isVisible())
+                continue;
+            if (QWidget *widget = bar->widgetForAction(action))
+                return widget;
+        }
+        return nullptr;
+    };
+
+    const QVector<GuideStep> steps = {
+        { tr("1. 打开 OSM 数据"),
+          tr("点击工具栏的「打开…」或按 Ctrl+O，选择 .osm / .pbf / .osmx 文件；"
+             "也可以把文件直接拖进窗口。多个文件会形成多个图层。"),
+          widgetForAction(QStringLiteral("file.open")) },
+        { tr("2. 管理文件图层"),
+          tr("左侧「图层」面板列出已加载的文件；复选框控制显示，双击缩放到图层范围。"
+             "右键图层可打开属性、导出或移除。"),
+          m_layersDock },
+        { tr("3. 查看解析结果"),
+          tr("右侧「数据概览」显示节点/路径/关系计数与耗时；「标签分布」「解析信息」"
+             "和底部「事件日志」可以继续查看细节。"),
+          m_overviewDock },
+        { tr("4. 使用工具箱"),
+          tr("右侧工具箱按作业分组列出检查、清洗、坐标转换、批量处理等工具。"
+             "双击条目直接运行；也可以在上方搜索框里按名称过滤。"),
+          m_toolboxDock },
+        { tr("5. 导出结果"),
+          tr("点击「导出勾选图层…」把左侧勾选的文件导出为 OSMX / JSON / .osmnav；"
+             "单个图层的 GeoJSON / SQLite / PostGIS 导出在图层右键菜单里。"),
+          widgetForAction(QStringLiteral("file.export.choose")) },
+        { tr("6. 随时获取帮助"),
+          tr("按 F1 打开完整用户手册（可搜索），Ctrl+F1 查看快捷键，"
+             "帮助菜单里还可以重播本引导或生成手册文件。"),
+          menuBar() },
+    };
+
+    auto *overlay = new GuideOverlay(this, steps, this);
+    connect(overlay, &GuideOverlay::finished, this, [this](bool showAgain) {
+        QSettings().setValue(QStringLiteral("ux/guideAutoShow"), showAgain);
+        addEvent(showAgain ? tr("操作引导已完成；下次启动仍会自动显示")
+                           : tr("操作引导已完成；下次启动不再自动显示"),
+                 EventKind::Info);
+    });
+    addEvent(tr("已打开操作引导"), EventKind::Info);
+}
+
+void MainWindow::actGenerateManual()
+{
+    const QString startDir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    const QString directory = QFileDialog::getExistingDirectory(
+        this, tr("选择用户手册输出目录"), startDir);
+    if (directory.isEmpty())
+        return;
+
+    const ManualExportResult result = UserManual::exportTo(directory);
+    if (!result.ok()) {
+        showErrorNotice(tr("生成用户手册失败"), result.error);
+        return;
     }
-    showNotice(this, QMessageBox::Information, tr("快捷键一览"),
-               QStringLiteral("<p>%1</p><table>%2</table>")
-                   .arg(tr("功能目录中已定义的全部快捷键："), rows.join(QString())),
-               true);
+
+    QStringList names;
+    for (const QString &path : result.files)
+        names.append(QFileInfo(path).fileName());
+    const QString message = tr("用户手册已生成到 %1（%2）")
+                                .arg(QDir::toNativeSeparators(directory),
+                                     names.join(QStringLiteral("、")));
+    addEvent(message, EventKind::Success);
+    setStatusText(tr("用户手册已生成"), QStringLiteral("green"));
 }
 
 void MainWindow::actShowAbout()
@@ -2774,8 +2908,8 @@ void MainWindow::onLayersChanged()
 void MainWindow::actReprojectLayer(int kind, const QString &preferredCrs)
 {
     if (m_ctrl->busy()) {
-        showNotice(this, QMessageBox::Information, tr("请稍候"),
-                   tr("有任务正在运行（解析/检查/清洗/导出/重投影），请等它结束后再重投影。"));
+        notifyInfo(tr("请稍候：有任务正在运行（解析/检查/清洗/导出/重投影），"
+                      "结束后再重投影。"));
         return;
     }
 
@@ -2794,8 +2928,7 @@ void MainWindow::actReprojectLayer(int kind, const QString &preferredCrs)
         entries.append(entry);
     }
     if (entries.isEmpty()) {
-        showNotice(this, QMessageBox::Information, tr("没有可重投影的图层"),
-                   tr("请先在左侧加载 OSM 文件，再选择「重投影图层…」。"));
+        notifyInfo(tr("没有可重投影的图层：请先在左侧加载并解析 OSM 文件，再选择「重投影图层…」。"));
         return;
     }
 
@@ -2813,8 +2946,8 @@ void MainWindow::actReprojectLayer(int kind, const QString &preferredCrs)
 void MainWindow::startReprojection(const QString &layerId, const QString &crsAuthId)
 {
     if (m_ctrl->busy()) {
-        showNotice(this, QMessageBox::Information, tr("请稍候"),
-                   tr("有任务正在运行（解析/检查/清洗/导出/重投影），请等它结束后再重投影。"));
+        notifyInfo(tr("请稍候：有任务正在运行（解析/检查/清洗/导出/重投影），"
+                      "结束后再重投影。"));
         return;
     }
     if (layerId.isEmpty() || crsAuthId.isEmpty())
@@ -2851,10 +2984,8 @@ void MainWindow::onParseFinished()
 
 void MainWindow::onParseFailed(const QString &message)
 {
-    addEvent(tr("解析失败：%1").arg(message), EventKind::Error);
-    setStatusText(tr("解析失败"), QString());
     updateActionStates();
-    showNotice(this, QMessageBox::Critical, tr("解析失败"), message);
+    showErrorNotice(tr("解析失败"), message);
 }
 
 void MainWindow::onExportFinished(const QString &path, double elapsedMs, qint64 nodes,
@@ -2884,10 +3015,8 @@ void MainWindow::onExportFinished(const QString &path, double elapsedMs, qint64 
 
 void MainWindow::onExportFailed(const QString &message)
 {
-    addEvent(tr("导出失败：%1").arg(message), EventKind::Error);
-    setStatusText(tr("导出失败"), QString());
     updateActionStates();
-    showNotice(this, QMessageBox::Critical, tr("导出失败"), message);
+    showErrorNotice(tr("导出失败"), message);
 }
 
 void MainWindow::onReprojectProgress(int percent)
@@ -2918,10 +3047,8 @@ void MainWindow::onReprojectFinished(const QString &layerId, const QString &name
 void MainWindow::onReprojectFailed(const QString &message)
 {
     m_coordinateDock->setReprojectFailed(message);
-    addEvent(tr("重投影未完成：%1").arg(message), EventKind::Error);
-    setStatusText(tr("重投影未完成"), QString());
     updateActionStates();
-    showNotice(this, QMessageBox::Information, tr("重投影未完成"), message);
+    showErrorNotice(tr("重投影未完成"), message);
 }
 
 void MainWindow::onVectorLayerExportProgress(int percent)
@@ -2949,10 +3076,8 @@ void MainWindow::onVectorLayerExportFinished(const QString &path, qint64 nodes, 
 
 void MainWindow::onVectorLayerExportFailed(const QString &message)
 {
-    addEvent(tr("图层导出未完成：%1").arg(message), EventKind::Error);
-    setStatusText(tr("图层导出未完成"), QString());
     updateActionStates();
-    showNotice(this, QMessageBox::Information, tr("图层导出未完成"), message);
+    showErrorNotice(tr("图层导出未完成"), message);
 }
 
 void MainWindow::actExportVectorLayer(const QString &layerId)
@@ -2963,14 +3088,12 @@ void MainWindow::actExportVectorLayer(const QString &layerId)
 void MainWindow::actExportVectorLayerAs(const QString &layerId, const QString &format)
 {
     if (m_ctrl->busy()) {
-        showNotice(this, QMessageBox::Information, tr("请稍候"),
-                   tr("有任务正在运行，请等它结束后再导出。"));
+        notifyInfo(tr("请稍候：有任务正在运行，结束后再导出。"));
         return;
     }
     const bool hasData = m_ctrl->vectorLayerHasData(layerId);
     if (!hasData) {
-        showNotice(this, QMessageBox::Information, tr("无法导出"),
-                   tr("该图层没有可导出的内存数据。请重新执行一次「重投影图层…」。"));
+        notifyInfo(tr("无法导出：该图层没有可导出的内存数据。请重新执行一次「重投影图层…」。"));
         return;
     }
 
@@ -3106,10 +3229,8 @@ void MainWindow::onAutoCleanFinished()
 
 void MainWindow::onAutoCleanFailed(const QString &message)
 {
-    addEvent(tr("自动清洗未完成：%1").arg(message), EventKind::Error);
-    setStatusText(tr("自动清洗未完成"), QString("red"));
     updateActionStates();
-    showNotice(this, QMessageBox::Information, tr("自动清洗未完成"), message);
+    showErrorNotice(tr("自动清洗未完成"), message);
 }
 
 void MainWindow::refreshTopologyView()
@@ -3193,10 +3314,8 @@ void MainWindow::refreshTopologyView()
 
 void MainWindow::onTopologyFailed(const QString &message)
 {
-    addEvent(tr("拓扑检查失败：%1").arg(message), EventKind::Error);
-    setStatusText(tr("拓扑检查失败"), QString("red"));
     updateActionStates();
-    showNotice(this, QMessageBox::Critical, tr("拓扑检查失败"), message);
+    showErrorNotice(tr("拓扑检查失败"), message);
 }
 
 void MainWindow::onIssueActivated(double lon, double lat, const QString &label)
@@ -3261,17 +3380,15 @@ bool MainWindow::addFilesInternal(const QStringList &paths, bool confirmLargeFil
         }
         const QFileInfo info(path);
         if (!info.exists() || !info.isFile()) {
-            showNotice(this, QMessageBox::Warning, tr("无法打开文件"),
-                       tr("文件不存在或不是普通文件：\n%1").arg(path));
+            notifyWarning(tr("无法打开文件（已跳过）：文件不存在或不是普通文件：%1").arg(path));
             continue;
         }
         valid.append(info.absoluteFilePath());
         totalBytes += info.size();
     }
     if (!projectFiles.isEmpty()) {
-        showNotice(this, QMessageBox::Information, tr("这是工程文件"),
-                   tr("「%1」是工程文件，不是数据源。\n\n请用「文件 → 打开工程…」打开它"
-                      "（它会按工程里记录的路径加载各个数据源），或直接双击。")
+        notifyInfo(tr("「%1」是工程文件，不是数据源。请用「文件 → 打开工程…」打开它"
+                      "（会按工程记录加载各数据源），或直接双击。")
                        .arg(QFileInfo(projectFiles.first()).fileName()));
     }
     if (valid.isEmpty())
@@ -3300,16 +3417,14 @@ void MainWindow::confirmBrowserFileDrop(const QString &path)
         return;
     }
     if (m_ctrl->editing()) {
-        showNotice(this, QMessageBox::Information, tr("编辑提示"),
-                   tr("请先停止编辑，再添加其他文件。"));
+        notifyWarning(tr("请先停止编辑，再添加其他文件。"));
         return;
     }
 
     const QFileInfo info(path);
     if (path.isEmpty() || !info.exists() || !info.isFile()
         || !isOsmMapFile(path)) {
-        showNotice(this, QMessageBox::Warning, tr("无法添加文件"),
-                   tr("文件不存在、不是普通文件或格式不受支持：\n%1").arg(path));
+        notifyInfo(tr("无法添加文件：文件不存在、不是普通文件或格式不受支持：%1").arg(path));
         return;
     }
 
@@ -3336,18 +3451,16 @@ void MainWindow::importDatabaseTable(const DatabaseTable &table, bool askFirst)
         return;
     }
     if (m_ctrl->editing()) {
-        showNotice(this, QMessageBox::Information, tr("编辑提示"),
-                   tr("请先停止编辑，再导入数据库图层。"));
+        notifyInfo(tr("请先停止编辑，再导入数据库图层。"));
         return;
     }
 
-    // 不支持的数据一律在这里拦下并弹窗告警：把原因讲清楚，而不是静默失败。
+    // 不支持的数据一律在这里拦下：原因、支持的坐标系和下一步都写清楚
     const QString reason = unsupportedTableReason(table);
     if (!reason.isEmpty()) {
-        addEvent(tr("无法导入 %1：%2").arg(table.displayName(), reason), EventKind::Warning);
-        showNotice(this, QMessageBox::Warning, tr("不支持的数据"),
-                   tr("「%1」无法作为图层显示。\n\n%2\n\n当前支持的坐标系：%3")
-                       .arg(table.displayName(), reason, supportedCrsList()));
+        showErrorNotice(tr("不支持的数据"),
+                        tr("「%1」无法作为图层显示。\n%2\n当前支持的坐标系：%3")
+                            .arg(table.displayName(), reason, supportedCrsList()));
         return;
     }
 
@@ -3419,9 +3532,7 @@ void MainWindow::onVectorLayerReady(const VectorLayerResult &result)
     }
 
     if (!result.ok()) {
-        addEvent(tr("导入数据库图层失败：%1").arg(result.error), EventKind::Error);
-        showNotice(this, QMessageBox::Warning, tr("导入失败"), result.error);
-        setStatusText(tr("导入数据库图层失败"), QStringLiteral("red"));
+        showErrorNotice(tr("导入失败"), result.error);
         return;
     }
 
@@ -3437,8 +3548,8 @@ void MainWindow::onVectorLayerReady(const VectorLayerResult &result)
     layer.sourceTable = result.table;
     layer.sessionPassword = result.sessionPassword;
     if (!m_ctrl->addVectorLayer(layer)) {
-        showNotice(this, QMessageBox::Warning, tr("导入失败"),
-                   tr("无法把「%1」登记到图层列表。").arg(result.displayName));
+        showErrorNotice(tr("导入失败"),
+                        tr("无法把「%1」登记到图层列表。").arg(result.displayName));
         return;
     }
 
@@ -3459,6 +3570,39 @@ void MainWindow::addEvent(const QString &message, EventKind kind)
 {
     if (m_eventDock)
         m_eventDock->addEvent(message, kind);
+}
+
+void MainWindow::notifyInfo(const QString &message)
+{
+    addEvent(message, EventKind::Info);
+    setStatusText(message, QString());
+}
+
+void MainWindow::notifyWarning(const QString &message)
+{
+    addEvent(message, EventKind::Warning);
+    setStatusText(message, QStringLiteral("red"));
+}
+
+void MainWindow::showErrorNotice(const QString &title, const QString &message)
+{
+    addEvent(tr("%1：%2").arg(title, message), EventKind::Error);
+    setStatusText(title, QStringLiteral("red"));
+
+    QMessageBox box(this);
+    box.setIcon(QMessageBox::Critical);
+    box.setWindowTitle(title);
+    box.setTextFormat(Qt::PlainText);
+    box.setText(tr("%1\n\n建议：%2").arg(message, errorHint(message)));
+    box.setInformativeText(tr("完整上下文可在事件日志中查看。"));
+    QPushButton *logButton = box.addButton(tr("查看事件日志"), QMessageBox::ActionRole);
+    box.addButton(tr("确定"), QMessageBox::AcceptRole);
+    box.exec();
+    if (box.clickedButton() == logButton && m_eventDock) {
+        m_eventDock->show();
+        m_eventDock->raise();
+        m_eventDock->activateWindow();
+    }
 }
 
 void MainWindow::setStatusText(const QString &text, const QString &colorName)
@@ -4030,12 +4174,25 @@ void MainWindow::writeSettings()
 void MainWindow::showEvent(QShowEvent *event)
 {
     QMainWindow::showEvent(event);
-    if (!m_defaultDockSizesPending)
+    if (m_defaultDockSizesPending) {
+        m_defaultDockSizesPending = false;
+        // 延到事件循环下一轮：showEvent 里窗口还没完成第一次布局，
+        // 此时 resizeDocks() 的结果会被随后的尺寸分配冲掉。
+        QTimer::singleShot(0, this, &MainWindow::applyDefaultDockSizes);
+    }
+
+    // 首次显示自动播放操作引导。设置项 ux/guideAutoShow 默认为 true；
+    // 测试/自动化可用 OSM_WB_NO_GUIDE=1 关闭。只在本窗口生命周期内调度一次。
+    if (m_guideShown)
         return;
-    m_defaultDockSizesPending = false;
-    // 延到事件循环下一轮：showEvent 里窗口还没完成第一次布局，
-    // 此时 resizeDocks() 的结果会被随后的尺寸分配冲掉。
-    QTimer::singleShot(0, this, &MainWindow::applyDefaultDockSizes);
+    m_guideShown = true;
+    QTimer::singleShot(700, this, [this] {
+        if (qEnvironmentVariableIsSet("OSM_WB_NO_GUIDE"))
+            return;
+        if (!QSettings().value(QStringLiteral("ux/guideAutoShow"), true).toBool())
+            return;
+        showGuideOverlay();
+    });
 }
 
 // 面板首选宽度。这只是「希望值」：实际宽度还会被各面板的 minimumWidth

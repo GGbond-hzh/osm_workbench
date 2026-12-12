@@ -13,6 +13,7 @@
 
 #include <QApplication>
 #include <QEvent>
+#include <QStyleHints>
 #include <QWidget>
 
 #ifdef Q_OS_WIN
@@ -85,8 +86,31 @@ ThemeManager &ThemeManager::instance()
 }
 
 ThemeManager::ThemeManager()
-    : m_theme(Theme::forMode(m_mode))
+    : m_theme(Theme::forMode(ThemeMode::Light))
 {
+    installSystemHook();
+}
+
+ThemeMode ThemeManager::systemMode()
+{
+    if (qApp && qApp->styleHints()
+        && qApp->styleHints()->colorScheme() == Qt::ColorScheme::Dark)
+        return ThemeMode::Dark;
+    return ThemeMode::Light;
+}
+
+void ThemeManager::installSystemHook()
+{
+    if (m_systemHookInstalled || !qApp || !qApp->styleHints())
+        return;
+    m_systemHookInstalled = true;
+    connect(qApp->styleHints(), &QStyleHints::colorSchemeChanged, this,
+            [this](Qt::ColorScheme) {
+                if (m_mode != ThemeMode::System)
+                    return;
+                apply();
+                emit themeChanged();
+            });
 }
 
 void ThemeManager::setMode(ThemeMode mode)
@@ -94,18 +118,19 @@ void ThemeManager::setMode(ThemeMode mode)
     if (m_mode == mode)
         return;
     m_mode = mode;
-    m_theme = Theme::forMode(mode);
     apply();
     emit themeChanged();
 }
 
 void ThemeManager::toggle()
 {
-    setMode(m_mode == ThemeMode::Dark ? ThemeMode::Light : ThemeMode::Dark);
+    const ThemeMode current = m_effectiveMode;
+    setMode(current == ThemeMode::Dark ? ThemeMode::Light : ThemeMode::Dark);
 }
 
 void ThemeManager::applyCurrent()
 {
+    installSystemHook();
     apply();
 }
 
@@ -113,6 +138,8 @@ void ThemeManager::apply()
 {
     if (!qApp)
         return;
+    m_effectiveMode = (m_mode == ThemeMode::System) ? systemMode() : m_mode;
+    m_theme = Theme::forMode(m_effectiveMode);
     qApp->setPalette(buildPalette(m_theme));
     qApp->setStyleSheet(buildStyleSheet(m_theme));
 
@@ -122,7 +149,7 @@ void ThemeManager::apply()
         filter = new TitleBarThemeFilter;
         qApp->installEventFilter(filter);
     }
-    filter->dark = (m_mode == ThemeMode::Dark);
+    filter->dark = (m_effectiveMode == ThemeMode::Dark);
     filter->caption = m_theme.bg2;
     filter->captionText = m_theme.text0;
     const QList<QWidget *> topLevels = qApp->topLevelWidgets();

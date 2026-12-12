@@ -18,10 +18,12 @@
 
 namespace app {
 
-// 主题模式：与「视图 → 主题」菜单的两项一一对应
+// 主题模式：与「视图 → 主题」菜单的三项一一对应。
+// System 表示跟随操作系统深色/浅色设置，由 ThemeManager 解析成实际色板。
 enum class ThemeMode {
     Dark,
     Light,
+    System,
 };
 
 // 语义色板。命名沿用原 QML：bg* 为背景层级（0 最深/最外，4 最亮），

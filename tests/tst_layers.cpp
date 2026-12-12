@@ -1294,6 +1294,10 @@ void TstLayers::pluginLayerEntersWorkspaceAndCanvas()
 
     core::Feature pointFeature;
     pointFeature.setGeometry(core::Geometry::fromWkt(QStringLiteral("POINT (114.30 30.50)")));
+    // 未安装 GEOS 时 Geometry 是空桩，插件图层没有几何可导入；这是构建环境
+    // 的可选依赖缺失，不是导入逻辑失败。
+    if (pointFeature.geometry().isNull())
+        QSKIP("本次构建未启用 GEOS，跳过插件图层几何验收");
     pointFeature.setAttributes({QVariant(QStringLiteral("武汉"))});
     QVector<core::Feature> features{pointFeature};
     QVERIFY(provider->addFeatures(features));
