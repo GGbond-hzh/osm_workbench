@@ -13,6 +13,7 @@
 #include "databasetable.h"
 #include "vectorlayers.h"
 #include "io/format/spatialexport.h"
+#include "io/format/spatialstore.h"
 #include "io/parser/osmparser.h"
 #include "io/provider/DataProviderRegistry.h"
 
@@ -117,6 +118,7 @@ class TestVectorLayers : public QObject
 private slots:
     void initTestCase();
     void spatialRoundTrip();
+    void sqliteDuplicateIdentityPreservesExistingFile();
     void spatialTail();
     void projectedExportAndRollback();
     void crsWhitelist();
@@ -414,10 +416,30 @@ void TestVectorLayers::spatialRoundTrip()
         writer.addLayer("first", data);
         writer.addLayer("second", data);
         writer.finish();
-        QCOMPARE(writer.counts().points, 26);
+        QCOMPARE(writer.counts().points, postgres ? 26 : 2);
         QCOMPARE(writer.counts().lines, 6);
         QCOMPARE(writer.counts().areas, 2);
     } catch (const std::exception &e) { QFAIL(e.what()); }
+    if (!postgres) {
+        sqlite3 *raw = nullptr;
+        const int opened = sqlite3_open_v2(table.path.toUtf8().constData(), &raw, SQLITE_OPEN_READONLY, nullptr);
+        std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        QCOMPARE(opened, SQLITE_OK);
+        const auto count = [&](const char *sql) -> qint64 {
+            sqlite3_stmt *rawStmt = nullptr;
+            const int prepared = sqlite3_prepare_v2(db.get(), sql, -1, &rawStmt, nullptr);
+            std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> stmt(rawStmt, sqlite3_finalize);
+            return prepared == SQLITE_OK && sqlite3_step(stmt.get()) == SQLITE_ROW
+                       ? sqlite3_column_int64(stmt.get(), 0) : -1;
+        };
+        QCOMPARE(count("SELECT COUNT(*) FROM node_coordinates"), 26);
+        QCOMPARE(count("SELECT COUNT(*) FROM points WHERE osm_id=1"), 0);
+        QCOMPARE(count("SELECT COUNT(*) FROM idx_points_geom"), 2);
+        QCOMPARE(count("SELECT COUNT(DISTINCT n.source_id) FROM resolved_way_nodes w "
+                       "JOIN node_coordinates n ON n.object_key=w.node_key AND n.source_id=w.source_id "
+                       "WHERE n.osm_id=1 AND n.longitude_wgs84=114.0 AND n.latitude_wgs84=30.0"), 2);
+        QCOMPARE(count("SELECT COUNT(*) FROM resolved_way_nodes WHERE node_id=999 AND node_key IS NULL"), 2);
+    }
     const QStringList names{"points", "lines", "areas"};
     const QStringList types{"Point","LineString","MultiPolygon"};
     const QStringList labels{"新站名","测试路","双院馆"};
@@ -443,6 +465,30 @@ void TestVectorLayers::spatialRoundTrip()
             QVERIFY(path.contains(QPointF(114.07,30.01)));
         }
     }
+}
+
+void TestVectorLayers::sqliteDuplicateIdentityPreservesExistingFile()
+{
+    if (!mSpatialite) QSKIP(qPrintable(mProbeError));
+    osm::io::SpatialTarget target;
+    target.kind = osm::io::SpatialTarget::Spatialite;
+    target.path = mTempDir.filePath("duplicate-identity.sqlite");
+    const QByteArray previousOutput = "existing output";
+    QFile output(target.path);
+    QVERIFY(output.open(QIODevice::WriteOnly));
+    QCOMPARE(output.write(previousOutput), previousOutput.size());
+    output.close();
+
+    {
+        auto store = osm::io::openSpatialStore(target, nullptr);
+        store->row("sources", {1, QStringLiteral("test"), QStringLiteral("EPSG:4326")});
+        store->row("objects", {1, 1, QStringLiteral("node"), 7, QVariant(), 114.0, 30.0});
+        store->row("objects", {2, 1, QStringLiteral("node"), 7, QVariant(), 114.0, 30.0});
+        QVERIFY_EXCEPTION_THROWN(store->finish({}), std::runtime_error);
+    }
+
+    QVERIFY(output.open(QIODevice::ReadOnly));
+    QCOMPARE(output.readAll(), previousOutput);
 }
 
 void TestVectorLayers::projectedExportAndRollback()

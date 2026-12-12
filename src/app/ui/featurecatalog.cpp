@@ -408,7 +408,7 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     add(D(F(QStringLiteral("job3.export.sqlite"), tr("导出为 SQLite…"), g3b, Impl, J3,
              {}, {}, 30),
           tr("导出为带索引的 SQLite 数据库"),
-          tr("生成 EPSG:4326 的点、线和多面图层，保留完整标签、路径节点顺序、关系成员及角色。"),
+          tr("点图层只显示带标签节点。底层保留全部有效节点的经纬度、完整标签、路径节点顺序、关系成员及角色。"),
           tr("带空间索引的 SpatiaLite 数据库"),
           { QStringLiteral("src/core/io/format/spatialstore.cpp") }));
     add(D(F(QStringLiteral("job3.export.custom"), tr("可配置文本导出…"), g3b, Plan, J3,

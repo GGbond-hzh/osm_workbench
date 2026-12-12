@@ -779,9 +779,10 @@ int main(int argc, char *argv[])
     parser.addOption(jsonOpt);
     parser.addOption(navOpt);
     const QCommandLineOption geoOpt("geojson", "导出空间要素与标签到 GeoJSON", "file");
-    const QCommandLineOption sqliteOpt("sqlite", "导出完整空间 SQLite 数据库", "file");
+    const QCommandLineOption sqliteOpt("sqlite", "导出 SQLite 空间库，点层仅包含带标签节点", "file");
     const QCommandLineOption pgOpt("pg-schema", "导出到 PostGIS 新 schema（连接使用 PG 环境变量）", "schema");
-    parser.addOptions({geoOpt, sqliteOpt, pgOpt});
+    const QCommandLineOption exportTimingOpt("export-timing", "记录 SQLite 导出的分阶段耗时");
+    parser.addOptions({geoOpt, sqliteOpt, pgOpt, exportTimingOpt});
     parser.addOption(statsOpt);
     parser.addOption(topologyOpt);
     parser.addOption(topologyCsvOpt);
@@ -1034,9 +1035,39 @@ int main(int argc, char *argv[])
         }
         try {
             std::atomic_bool cancel{false};
-            osm::io::SpatialExport writer(target, &cancel);
+            const bool profile = parser.isSet(exportTimingOpt) && target.kind == osm::io::SpatialTarget::Spatialite;
+            QElapsedTimer stageTimer;
+            QTextStream timings(stderr);
+            const auto recordStage = [&](const QString &name, double milliseconds) {
+                timings << "SQLite timing\t" << name << '\t'
+                        << QString::number(milliseconds, 'f', 1) << " ms\n";
+                timings.flush();
+            };
+            if (profile) {
+                recordStage(QStringLiteral("读取并解析源数据"), elapsed);
+                if (parser.isSet(cleanOpt)) recordStage(QStringLiteral("读取、解析及后续处理累计"), timer.elapsed());
+                stageTimer.start();
+            }
+            osm::io::SpatialExport writer(target, &cancel, profile);
+            if (profile) recordStage(QStringLiteral("初始化临时库"), stageTimer.restart());
             writer.addLayer(inputPath, data);
-            writer.finish();
+            if (profile) {
+                const double total = double(stageTimer.nsecsElapsed()) / 1000000.0;
+                const double sqlite = double(writer.rowWriteNanoseconds()) / 1000000.0;
+                recordStage(QStringLiteral("生成几何与整理数据"), total - sqlite);
+                recordStage(QStringLiteral("SQLite 绑定及写入数据行"), sqlite);
+                stageTimer.restart();
+            }
+            QString previousPhase;
+            writer.finish([&](int percent, const QString &phase) {
+                if (!profile) return;
+                const qint64 previousMs = stageTimer.restart();
+                if (!previousPhase.isEmpty()) recordStage(previousPhase, previousMs);
+                previousPhase = phase;
+                timings << "SQLite stage\t" << percent << "%\t" << phase << '\n';
+                timings.flush();
+            });
+            if (profile && !previousPhase.isEmpty()) recordStage(previousPhase, stageTimer.elapsed());
             QTextStream(stdout) << writer.counts().summary() << '\n';
         } catch (const std::exception &e) {
             QTextStream(stderr) << QString::fromUtf8(e.what()) << '\n';

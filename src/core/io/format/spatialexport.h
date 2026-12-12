@@ -20,14 +20,17 @@ struct SpatialCounts {
     QString summary() const;
 };
 
+using SpatialProgress = std::function<void(int percent, const QString &phase)>;
+
 // A session publishes all selected layers together. Destruction before finish rolls back.
 class SpatialExport {
 public:
-    SpatialExport(SpatialTarget target, std::atomic_bool *cancel);
+    SpatialExport(SpatialTarget target, std::atomic_bool *cancel, bool profileRows = false);
     ~SpatialExport();
     void addLayer(const QString &source, const OsmData &data, const QString &crs = QStringLiteral("EPSG:4326"),
                   std::function<void(double)> progress = {});
-    void finish();
+    void finish(const SpatialProgress &progress = {});
+    qint64 rowWriteNanoseconds() const;
     SpatialCounts counts() const;
 private:
     struct State;

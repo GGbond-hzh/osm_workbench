@@ -166,10 +166,13 @@ void ExportWorker::run()
         qint64 nodes = 0, ways = 0, relations = 0;
         const bool navigationExport = suffix == QLatin1String("osmnav");
         const int readBudget = navigationExport ? 55 : 70;
+        const bool sqlite = target && target->kind == osm::io::SpatialTarget::Spatialite;
+        constexpr double sqliteReadShare = 0.2;
         for (qsizetype i = 0; i < m_sourcePaths.size(); ++i) {
             if (m_cancel.load()) { fail({}); return; }
             const auto &path = m_sourcePaths[i];
             osm::OsmData incoming;
+            if (sqlite) emit phaseChanged(tr("准备 SQLite 导出数据"));
             if (const auto snapshot = m_snapshots.value(path)) {
                 // 工作区快照优先：里面有用户在编辑器里改过的内容，也有自动清洗
                 // 的结果。这一支走到文件读取就等于把清洗结果丢了
@@ -183,8 +186,10 @@ void ExportWorker::run()
                 QFile file(path);
                 if (!file.open(QIODevice::ReadOnly)) { fail(tr("无法打开源文件 %1：%2").arg(path, file.errorString())); return; }
                 auto &destination = i == 0 ? data : incoming;
-                const auto progress = [this, i, readBudget](double p) {
-                    emit progressChanged(int(readBudget * (i + std::clamp(p, 0.0, 1.0) * 0.9) / m_sourcePaths.size()));
+                const auto progress = [this, i, readBudget, sqlite](double p) {
+                    const int budget = sqlite ? 90 : readBudget;
+                    const double readShare = sqlite ? sqliteReadShare : 0.9;
+                    emit progressChanged(int(budget * (i + std::clamp(p, 0.0, 1.0) * readShare) / m_sourcePaths.size()));
                 };
                 bool read = false;
                 if (QFileInfo(path).suffix().compare(QLatin1String("osmx"), Qt::CaseInsensitive) == 0) {
@@ -202,8 +207,13 @@ void ExportWorker::run()
                 nodes += layer.nodes.size();
                 ways += layer.ways.size();
                 relations += layer.relations.size();
-                writer->addLayer(path, layer, m_crs.value(path, QStringLiteral("EPSG:4326")), [this, i](double p) {
-                    emit progressChanged(int(90 * (i + p) / m_sourcePaths.size()));
+                const double writeStart = sqlite ? sqliteReadShare : 0.0;
+                if (sqlite) {
+                    emit phaseChanged(tr("生成几何并写入 SQLite 数据"));
+                    emit progressChanged(int(90 * (i + writeStart) / m_sourcePaths.size()));
+                }
+                writer->addLayer(path, layer, m_crs.value(path, QStringLiteral("EPSG:4326")), [this, i, writeStart](double p) {
+                    emit progressChanged(int(90 * (i + writeStart + (1 - writeStart) * p) / m_sourcePaths.size()));
                 });
                 layer = {};
                 continue;
@@ -229,7 +239,10 @@ void ExportWorker::run()
             emit progressChanged(int(readBudget * (i + 1) / m_sourcePaths.size()));
         }
         if (writer) {
-            writer->finish();
+            writer->finish([this](int percent, const QString &phase) {
+                emit phaseChanged(phase);
+                emit progressChanged(percent);
+            });
             emit reportReady(writer->counts().summary());
             emit progressChanged(100);
             emit exportFinished(m_outputPath, timer.elapsed(), nodes, ways, relations, fromWorkspace);

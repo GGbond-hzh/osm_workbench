@@ -2,6 +2,7 @@
 #include "spatialstore.h"
 #include "data/geometry/CrsCatalog.h"
 #include "data/geometry/Geometry.h"
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QJsonArray>
@@ -53,15 +54,21 @@ bool isArea(const Way &way) {
         if (!tag(t,key).isEmpty() && tag(t,key)!="no") return true;
     return QStringList{"water","wood","wetland","scrub","grassland","beach"}.contains(tag(t,"natural"));
 }
+core::CrsPoint targetPoint(QPointF point, int srid)
+{
+    core::CrsPoint projected{point.x(), point.y()};
+    if (srid == 3857) {
+        static const auto *mercator = core::findCrs("EPSG:3857");
+        bool clamped = false;
+        if (!core::toCrs(*mercator, {point.x(), point.y()}, &projected, &clamped) || clamped)
+            fail("坐标超出 Web Mercator 可表示的范围");
+    }
+    return projected;
+}
+
 QString wktCoordinates(const QJsonArray &a, int srid) {
     if (a.first().isDouble()) {
-        core::CrsPoint point{a[0].toDouble(), a[1].toDouble()};
-        if (srid == 3857) {
-            static const auto *mercator = core::findCrs("EPSG:3857");
-            bool clamped = false;
-            if (!core::toCrs(*mercator, {point.x, point.y}, &point, &clamped) || clamped)
-                fail("坐标超出 Web Mercator 可表示的范围");
-        }
+        const auto point = targetPoint(QPointF(a[0].toDouble(), a[1].toDouble()), srid);
         return QString::number(point.x,'g',17)+" "+QString::number(point.y,'g',17);
     }
     QStringList parts;
@@ -111,22 +118,60 @@ struct SpatialExport::State {
     QJsonArray issueExamples;
     qint64 key=0, sourceId=0;
     bool first=true;
+    bool profileRows = false;
+    QElapsedTimer rowTimer;
+    qint64 rowWriteNs = 0;
+
+    void row(const QString &table, const QVariantList &values) {
+        if (profileRows) rowTimer.start();
+        db->row(table, values);
+        if (profileRows) rowWriteNs += rowTimer.nsecsElapsed();
+    }
+    QVariantList featureAttributes(const QString &type, qint64 id, const QJsonObject &tags) const {
+        const auto attr = [&](const QString &k) -> QVariant {
+            return tags.contains(k) ? QVariant(tags[k].toString()) : QVariant();
+        };
+        return {key, sourceId, type, id, attr("name"), attr("highway"), attr("building"),
+                tags.isEmpty() ? QStringLiteral("{}")
+                               : QString::fromUtf8(QJsonDocument(tags).toJson(QJsonDocument::Compact))};
+    }
+    void point(qint64 id, const QJsonObject &tags, QPointF p) {
+        if (target.kind != SpatialTarget::Spatialite) {
+            feature("node", id, tags, "Point", xy(p));
+            return;
+        }
+        ++count.points;
+        const auto xy = targetPoint(p, target.srid);
+        auto values = featureAttributes("node", id, tags);
+        values.append(xy.x);
+        values.append(xy.y);
+        row("points", values);
+    }
     void check() const { if(cancel && cancel->load()) fail("导出已取消"); }
     void write(const QByteArray &bytes) {
         if (json->write(bytes)!=bytes.size()) fail(json->errorString());
     }
     void issue(QString type,qint64 id,const QString &reason) {
         ++count.issues;
-        if(db) db->row("export_issues",{sourceId,type,id,reason});
+        if(db) row("export_issues",{sourceId,type,id,reason});
         if(issueExamples.size()<100) issueExamples.append(QJsonObject{{"source",sourceId},{"type",type},{"id",QString::number(id)},{"reason",reason}});
     }
-    QJsonObject object(QString type,qint64 id,const QVector<Tag> &tags,qint64 timestamp) {
+    QJsonObject object(QString type, qint64 id, const QVector<Tag> &tags, qint64 timestamp,
+                       const QPointF *nodeCoordinates = nullptr) {
         ++key;
         QJsonObject props;
-        if(db) db->row("objects",{key,sourceId,type,id,timestamp==kUnknownTimestamp?QVariant():QVariant(timestamp)});
+        if (db) {
+            QVariantList values{key, sourceId, type, id,
+                                timestamp == kUnknownTimestamp ? QVariant() : QVariant(timestamp)};
+            if (target.kind == SpatialTarget::Spatialite) {
+                values.append(nodeCoordinates ? QVariant(nodeCoordinates->x()) : QVariant());
+                values.append(nodeCoordinates ? QVariant(nodeCoordinates->y()) : QVariant());
+            }
+            row("objects", values);
+        }
         for (const auto &t:tags) {
             props.insert(t.key,t.value);
-            if(db) db->row("object_tags",{key,t.key,t.value});
+            if(db) row("object_tags",{key,t.key,t.value});
         }
         return props;
     }
@@ -142,17 +187,17 @@ struct SpatialExport::State {
             fail("导出面要素需要启用 GEOS 几何校验");
 #endif
         }
-        QJsonObject geometry{{"type",geomType},{"coordinates",coords}};
         QString table;
         if(geomType=="Point") {++count.points;table="points";}
         else if(geomType=="LineString") {++count.lines;table="lines";}
         else {++count.areas;table="areas";}
         if(db) {
-            auto attr=[&](const QString &k)->QVariant{return tags.contains(k)?QVariant(tags[k].toString()):QVariant();};
-            db->row(table,{key,sourceId,type,id,attr("name"),attr("highway"),attr("building"),
-                QString::fromUtf8(QJsonDocument(tags).toJson(QJsonDocument::Compact)),
-                geomType.toUpper()+(geomType=="Point"?"("+wktCoordinates(coords,target.srid)+")":wktCoordinates(coords,target.srid))});
+            auto values = featureAttributes(type, id, tags);
+            values.append(geomType.toUpper() + (geomType == "Point"
+                ? "(" + wktCoordinates(coords,target.srid) + ")" : wktCoordinates(coords,target.srid)));
+            row(table, values);
         } else {
+            const QJsonObject geometry{{"type",geomType},{"coordinates",coords}};
             QJsonObject f{{"type","Feature"},{"id",QString("%1/%2/%3").arg(sourceId).arg(type).arg(id)},
                 {"source_id",sourceId},{"osm_type",type},{"osm_id",QString::number(id)},{"properties",tags},{"geometry",geometry}};
             if(!first) write(","); first=false;
@@ -163,10 +208,10 @@ struct SpatialExport::State {
     QJsonArray sources;
 };
 
-SpatialExport::SpatialExport(SpatialTarget target,std::atomic_bool *cancel):state(std::make_unique<State>()) {
+SpatialExport::SpatialExport(SpatialTarget target,std::atomic_bool *cancel,bool profileRows):state(std::make_unique<State>()) {
     if (target.srid != 4326 && (target.kind == SpatialTarget::GeoJson || target.srid != 3857))
         fail("不支持此目标坐标系");
-    state->target=target; state->cancel=cancel;
+    state->target=target; state->cancel=cancel; state->profileRows=profileRows;
     if(target.kind==SpatialTarget::GeoJson) {
         state->json=std::make_unique<QSaveFile>(target.path);
         if(!state->json->open(QIODevice::WriteOnly)) fail(state->json->errorString());
@@ -178,7 +223,7 @@ void SpatialExport::addLayer(const QString &source,const OsmData &data,const QSt
     auto &s=*state; s.check(); ++s.sourceId;
     const auto *spec=core::findCrs(crs);
     if (!spec) fail("无法识别输入坐标系："+crs);
-    if(s.db) s.db->row("sources",{s.sourceId,source,crs});
+    if(s.db) s.row("sources",{s.sourceId,source,crs});
     s.sources.append(QJsonObject{{"id",s.sourceId},{"source",source},{"crs",crs}});
     auto point=[&](const Node &node,QPointF &p) {
         core::LonLat ll{node.lon,node.lat};
@@ -197,9 +242,14 @@ void SpatialExport::addLayer(const QString &source,const OsmData &data,const QSt
     qint64 visited=0,total=data.nodes.size()+data.ways.size()+data.relations.size();
     auto tick=[&] {s.check(); if(progress && (++visited%8192==0)) progress(double(visited)/std::max<qint64>(1,total));};
     for(const Node &n:data.nodes) {
-        tick(); auto tags=s.object("node",n.id,n.tags,n.timestampMs); QPointF p;
-        if(point(n,p)) s.feature("node",n.id,tags,"Point",xy(p));
-        else s.issue("node",n.id,"无效坐标");
+        tick();
+        QPointF location;
+        const bool valid = point(n, location);
+        const auto tags = s.object("node", n.id, n.tags, n.timestampMs, valid ? &location : nullptr);
+        if (!valid)
+            s.issue("node", n.id, "无效坐标");
+        else if (s.target.kind != SpatialTarget::Spatialite || !tags.isEmpty())
+            s.point(n.id, tags, location);
     }
     QSet<qint64> boundaryWays;
     for(const Relation &r:data.relations) {
@@ -210,7 +260,7 @@ void SpatialExport::addLayer(const QString &source,const OsmData &data,const QSt
         bool valid=true;
         for(qsizetype i=0;i<r.members.size();++i) {
             const auto &m=r.members[i]; const auto mt=memberType(m.type);
-            if(s.db) s.db->row("relation_members",{s.key,i,mt,m.ref,m.role});
+            if(s.db) s.row("relation_members",{s.key,i,mt,m.ref,m.role});
             bool found=mt=="node"?data.nodes.contains(m.ref):mt=="way"?data.ways.contains(m.ref):data.relations.contains(m.ref);
             if(!found) s.issue("relation",r.id,QString("缺失成员 %1/%2").arg(mt).arg(m.ref));
             if(!area || !(m.role.isEmpty() || m.role=="outer" || m.role=="inner")) continue;
@@ -251,7 +301,7 @@ void SpatialExport::addLayer(const QString &source,const OsmData &data,const QSt
     for(const Way &w:data.ways) {
         tick(); auto tags=s.object("way",w.id,w.tags,w.timestampMs);
         for(qsizetype i=0;i<w.nodeIds.size();++i) {
-            if(s.db) s.db->row("way_nodes",{s.key,i,w.nodeIds[i]});
+            if(s.db) s.row("way_nodes",{s.key,i,w.nodeIds[i]});
             if(!data.nodes.contains(w.nodeIds[i])) s.issue("way",w.id,"缺失节点 "+QString::number(w.nodeIds[i]));
         }
         if(boundaryWays.contains(w.id) && tags.isEmpty()) continue;
@@ -269,14 +319,15 @@ void SpatialExport::addLayer(const QString &source,const OsmData &data,const QSt
     }
     if(progress) progress(1);
 }
-void SpatialExport::finish() {
+void SpatialExport::finish(const SpatialProgress &progress) {
     auto &s=*state;s.check();
-    if(s.db) s.db->finish();
+    if(s.db) s.db->finish(progress);
     else {
         s.write("],\"sources\":"+QJsonDocument(s.sources).toJson(QJsonDocument::Compact)+",\"issueCount\":"+QByteArray::number(s.count.issues)+",\"issueExamples\":"+QJsonDocument(s.issueExamples).toJson(QJsonDocument::Compact)+"}");
         if(!s.json->commit()) fail(s.json->errorString());
     }
 }
+qint64 SpatialExport::rowWriteNanoseconds() const {return state->rowWriteNs;}
 SpatialCounts SpatialExport::counts() const {return state->count;}
 QString SpatialCounts::summary() const {
     return QStringLiteral("点 %1，线 %2，面 %3，来源关系 %4，诊断 %5").arg(points).arg(lines).arg(areas).arg(relations).arg(issues);
