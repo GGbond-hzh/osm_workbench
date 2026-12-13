@@ -8,6 +8,7 @@
 #include <QMutexLocker>
 #include <QRunnable>
 #include <QThreadPool>
+#include <utility>
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -85,6 +86,14 @@ std::shared_ptr<const OsmData> loadAnalysisData(const QString &path, QString *er
     std::function<void(double)> progress, std::atomic_bool *cancel,
     std::function<void(const QString &)> phase, bool *reused)
 {
+    return loadAnalysisData(path, error, std::move(progress), cancel, std::move(phase), reused,
+                            ParsedCachePolicy::Refresh);
+}
+
+std::shared_ptr<const OsmData> loadAnalysisData(const QString &path, QString *error,
+    std::function<void(double)> progress, std::atomic_bool *cancel,
+    std::function<void(const QString &)> phase, bool *reused, ParsedCachePolicy cachePolicy)
+{
     if (reused) *reused = false;
     const auto stopped = [&] {
         if (!cancel || !cancel->load(std::memory_order_relaxed)) return false;
@@ -97,7 +106,8 @@ std::shared_ptr<const OsmData> loadAnalysisData(const QString &path, QString *er
         if (progress) progress(1);
         return stopped() ? nullptr : hit;
     }
-    discardParsedData();
+    if (cachePolicy == ParsedCachePolicy::Refresh)
+        discardParsedData();
     if (phase) phase(QStringLiteral("读取检查所需数据"));
     const auto before = signature(path);
     QFile file(path);
@@ -109,7 +119,8 @@ std::shared_ptr<const OsmData> loadAnalysisData(const QString &path, QString *er
     else if (error) *error = QStringLiteral("不支持的文件格式（支持 .osm、.pbf、.osmx）");
     if (!ok || stopped()) return {};
     if (!(before == signature(path))) { if (error) *error = QStringLiteral("读取期间源文件发生变化，请重新解析"); return {}; }
-    retainParsedData(path, data);
+    if (cachePolicy == ParsedCachePolicy::Refresh)
+        retainParsedData(path, data);
     return data;
 }
 }

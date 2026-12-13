@@ -1,5 +1,6 @@
 #include "appcontroller.h"
 #include "io/format/navwriter.h"
+#include "io/format/osmbinarywriter.h"
 #include "io/parser/osmparser.h"
 #include "ui/docks/featureinfodock.h"
 #include "io/format/projectfile.h"
@@ -7,6 +8,7 @@
 #include "ui/docks/coordinatedock.h"
 #include "ui/docks/layersdock.h"
 #include "ui/dialogs/reprojectdialog.h"
+#include "ui/dialogs/datacomparisondialog.h"
 #include "data/geometry/CrsCatalog.h"
 #include "data/geometry/CoordinateTransform.h"
 #include "ui/thememanager.h"
@@ -21,12 +23,15 @@
 #include "ui/featurecatalog.h"
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDoubleSpinBox>
+#include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QFileDialog>
 #include <QFontDatabase>
 #include <QJsonDocument>
@@ -35,7 +40,9 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QPlainTextEdit>
 #include <QSettings>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QStyleFactory>
 #include <QToolButton>
@@ -54,6 +61,8 @@
 #include <QTabWidget>
 #include <QtTest>
 #include <QUrl>
+#include <QWheelEvent>
+#include <algorithm>
 #include <cmath>
 #include <functional>
 
@@ -103,6 +112,453 @@ private slots:
         QVERIFY(navFormat);
         QCOMPARE(static_cast<int>(navFormat->status), static_cast<int>(app::FeatureStatus::Implemented));
     }
+    void dataComparisonWorkflow()
+    {
+        using app::ComparisonLayer;
+        using osm::diff::ChangeKind;
+        const auto before = QFINDTESTDATA("data/diff-before.osm");
+        const auto after = QFINDTESTDATA("data/diff-after.osm");
+        QVERIFY(!before.isEmpty());
+        QVERIFY(!after.isEmpty());
+        std::atomic_bool cancel{false};
+        const auto comparison = app::compareFiles(before, after, false, cancel);
+        QVERIFY2(comparison->report.ok(), qPrintable(comparison->report.error));
+        QCOMPARE(comparison->report.changes.size(), 8);
+        QCOMPARE(comparison->incompleteGeometry, 2);
+        const auto oldScene = comparison->scenes[size_t(ComparisonLayer::Previous)];
+        const auto newScene = comparison->scenes[size_t(ComparisonLayer::Modified)];
+        QVERIFY(oldScene);
+        QVERIFY(newScene);
+        const auto isPolygon = [](const app::MapFeature &feature) {
+            return feature.layer == int(osm::RelationMember::Type::Relation) && feature.id == 10;
+        };
+        const auto oldPolygon = std::find_if(oldScene->features.cbegin(), oldScene->features.cend(), isPolygon);
+        const auto newPolygon = std::find_if(newScene->features.cbegin(), newScene->features.cend(), isPolygon);
+        QVERIFY(oldPolygon != oldScene->features.cend());
+        QVERIFY(newPolygon != newScene->features.cend());
+        QVERIFY(oldPolygon->area);
+        QVERIFY(newPolygon->area);
+        QVERIFY(!newPolygon->path.contains(QPointF(114.008, 30.007)));
+        QVERIFY(newPolygon->path.contains(QPointF(114.012, 30.012)));
+        QVERIFY(oldPolygon->path != newPolygon->path);
+        const app::MapSceneLayer movedOnly{QString(), newScene, 7, {},
+            quint8(osm::diff::Reason::Coordinates)};
+        QVERIFY(movedOnly.includesPoint(newScene->pointIds.indexOf(2)));
+        QVERIFY(!movedOnly.includesFeature(*newPolygon));
+
+        const auto evidence = qEnvironmentVariable("OSM_DIFF_EVIDENCE_DIR");
+        if (!evidence.isEmpty()) {
+            const auto writePolygon = [&](const QString &name, const QPainterPath &path) {
+                QStringList rings;
+                for (const auto &ring : path.toSubpathPolygons()) {
+                    QStringList coords;
+                    for (const auto &point : ring)
+                        coords.append(QStringLiteral("%1 %2")
+                            .arg(QString::number(point.x(), 'f', 9), QString::number(point.y(), 'f', 9)));
+                    rings.append(QStringLiteral("(") + coords.join(u',') + QStringLiteral(")"));
+                }
+                QFile file(QDir(evidence).filePath(name));
+                QVERIFY(file.open(QIODevice::WriteOnly));
+                const auto wkt = (QStringLiteral("POLYGON (") + rings.join(u',') + QStringLiteral(")")).toUtf8();
+                QCOMPARE(file.write(wkt), wkt.size());
+            };
+            writePolygon("before-relation-10.wkt", oldPolygon->path);
+            writePolygon("after-relation-10.wkt", newPolygon->path);
+        }
+
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto csvPath = temp.filePath("comparison.csv");
+        QString error;
+        QVERIFY(!app::writeComparisonCsv(before, *comparison, error));
+        QVERIFY(!error.isEmpty());
+        error.clear();
+        QVERIFY(app::writeComparisonCsv(csvPath, *comparison, error));
+        QFile csv(csvPath);
+        QVERIFY(csv.open(QIODevice::ReadOnly));
+        const auto bytes = csv.readAll();
+        QCOMPARE(bytes.count('\n'), 9);
+        QVERIFY(QString::fromUtf8(bytes).contains(QStringLiteral("旧路")));
+        QVERIFY(QString::fromUtf8(bytes).contains(QStringLiteral("新路")));
+
+        app::DataComparisonDialog dialog({before, after});
+        dialog.show();
+        auto *start = dialog.findChild<QPushButton *>("DiffStart"); QVERIFY(start);
+        auto *table = dialog.findChild<QTableView *>("DiffTable"); QVERIFY(table);
+        auto *filter = dialog.findChild<QComboBox *>("DiffKindFilter"); QVERIFY(filter);
+        auto *map = dialog.findChild<app::MapCanvasWidget *>("DiffMap"); QVERIFY(map);
+        auto *newDetails = dialog.findChild<QPlainTextEdit *>("DiffNewDetail"); QVERIFY(newDetails);
+        start->click();
+        QTRY_COMPARE_WITH_TIMEOUT(table->model()->rowCount(), 8, 10000);
+        if (!evidence.isEmpty()) {
+            table->setCurrentIndex(table->model()->index(3, 0));
+            QTest::qWait(250);
+            QTRY_VERIFY_WITH_TIMEOUT(!map->isMapRendering(), 5000);
+            QVERIFY(dialog.grab().save(QDir(evidence).filePath("data-comparison.png")));
+        }
+        auto *isolate = dialog.findChild<QCheckBox *>("DiffOnlySelected"); QVERIFY(isolate);
+        auto *versions = dialog.findChild<QComboBox *>("DiffVersionView"); QVERIFY(versions);
+        auto *locateMove = dialog.findChild<QPushButton *>("DiffFocusMovement"); QVERIFY(locateMove);
+        auto *selection = dialog.findChild<QLabel *>("DiffSelectionDetail"); QVERIFY(selection);
+        QCOMPARE(table->model()->index(3, 2).data().toString(), QStringLiteral("1"));
+        table->setCurrentIndex(table->model()->index(3, 0));
+        QVERIFY(locateMove->isEnabled());
+        QVERIFY(selection->text().contains(QStringLiteral("节点 2 位移")));
+        QVERIFY(selection->text().contains(QStringLiteral("30.00000000")));
+        QVERIFY(selection->text().contains(QStringLiteral("30.00100000")));
+        locateMove->click();
+        QVERIFY(isolate->isChecked());
+        QVERIFY(versions->isEnabled());
+        QVERIFY(map->hasBounds());
+        QCOMPARE(map->zoom(), 1.0);
+        versions->setCurrentIndex(1);
+        QVERIFY(map->hasBounds());
+        versions->setCurrentIndex(2);
+        QVERIFY(map->hasBounds());
+        isolate->setChecked(false);
+        QVERIFY(versions->isEnabled());
+
+        auto *reason = dialog.findChild<QComboBox *>("DiffReasonFilter"); QVERIFY(reason);
+        reason->setCurrentIndex(reason->findData(1));
+        QCOMPARE(table->model()->rowCount(), 1);
+        QCOMPARE(table->model()->index(0, 2).data().toString(), QStringLiteral("2"));
+        reason->setCurrentIndex(reason->findData(-1));
+        filter->setCurrentIndex(filter->findData(int(ChangeKind::Removed)));
+        QCOMPARE(table->model()->rowCount(), 1);
+        const auto row = table->model()->index(0, 2);
+        QCOMPARE(row.data().toString(), QStringLiteral("20"));
+        table->activated(row);
+        QVERIFY(newDetails->toPlainText().contains(QStringLiteral("无该要素")));
+        QVERIFY(map->hasBounds());
+        QVERIFY(isolate->isChecked());
+        QCOMPARE(versions->currentIndex(), 0);
+
+        auto *newPath = dialog.findChild<QLineEdit *>("DiffAfter"); QVERIFY(newPath);
+        newPath->setText(temp.filePath("unavailable.osm"));
+        start->click();
+        QTRY_VERIFY_WITH_TIMEOUT(start->isEnabled(), 10000);
+        QCOMPARE(table->model()->rowCount(), 1);
+
+        const auto fromDialog = temp.filePath("all-changes.csv");
+        auto *exportButton = dialog.findChild<QPushButton *>("DiffExport"); QVERIFY(exportButton);
+        QTimer::singleShot(0, &dialog, [&] {
+            auto *fileDialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            QVERIFY(fileDialog);
+            fileDialog->selectFile(fromDialog);
+            QMetaObject::invokeMethod(fileDialog, "accept");
+        });
+        exportButton->click();
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(fromDialog), 10000);
+        QFile written(fromDialog);
+        QVERIFY(written.open(QIODevice::ReadOnly));
+        QCOMPARE(written.readAll().count('\n'), 9);
+    }
+
+    void invalidComparisonInnerRingsStayUnfilled()
+    {
+        const auto file = QFINDTESTDATA("data/diff-before.osm");
+        QFile input(file);
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        const auto parser = osm::OsmParser::createForPath(file);
+        QVERIFY(parser);
+        osm::OsmData original;
+        QString error;
+        QVERIFY2(parser->parse(input, original, &error), qPrintable(error));
+        const auto type = osm::RelationMember::Type::Relation;
+        const auto valid = app::mapObjectGeometry(original, type, 10);
+        QVERIFY(valid.complete);
+        QVERIFY(valid.area);
+        for (const double offset : {0.012, 0.05}) {
+            auto changed = original;
+            for (qint64 id = 5; id <= 8; ++id)
+                changed.nodes[id].lon += offset;
+            const auto geometry = app::mapObjectGeometry(changed, type, 10);
+            QVERIFY(geometry.bounds.valid);
+            QVERIFY(!geometry.path.isEmpty());
+            QVERIFY(!geometry.complete);
+            QVERIFY(!geometry.area);
+        }
+
+        const auto addRing = [](osm::OsmData &data, double longitude, bool inner) {
+            data.addNode({41, 30.007, longitude});
+            data.addNode({42, 30.007, longitude + .004});
+            data.addNode({43, 30.011, longitude + .004});
+            data.addNode({44, 30.011, longitude});
+            data.addWay({31, {41, 42, 43, 44, 41}});
+            data.relations[10].members.append(osm::RelationMember{osm::RelationMember::Type::Way, 31,
+                inner ? QStringLiteral("inner") : QStringLiteral("outer")});
+        };
+
+        auto overlappingHoles = original;
+        addRing(overlappingHoles, 114.008, true);
+        const auto holes = app::mapObjectGeometry(overlappingHoles, type, 10);
+        QVERIFY(!holes.complete);
+        QVERIFY(!holes.area);
+        QVERIFY(!holes.path.isEmpty());
+
+        auto separateHoles = original;
+        addRing(separateHoles, 114.012, true);
+        const auto separate = app::mapObjectGeometry(separateHoles, type, 10);
+        QVERIFY(separate.complete);
+        QVERIFY(separate.area);
+        QVERIFY(!separate.path.contains(QPointF(114.014, 30.009)));
+
+        auto overlappingShells = original;
+        addRing(overlappingShells, 114.018, false);
+        const auto shells = app::mapObjectGeometry(overlappingShells, type, 10);
+        QVERIFY(!shells.complete);
+        QVERIFY(!shells.area);
+
+        auto selfCrossing = original;
+        selfCrossing.ways[11].nodeIds = {5, 7, 6, 8, 5};
+        QVERIFY(!app::mapObjectGeometry(selfCrossing, type, 10).area);
+    }
+
+    void dataComparisonLocatesLongReferences()
+    {
+        app::ComparisonDetail inserted;
+        inserted.before.nodeIds = {1, 2, 3};
+        inserted.after.nodeIds = {1, 4, 2, 3};
+        const auto insertion = app::comparisonReferenceChanges(inserted, false);
+        QCOMPARE(insertion.size(), 1);
+        QCOMPARE(insertion.first().before, -1);
+        QCOMPARE(insertion.first().after, 1);
+
+        app::ComparisonDetail interleaved;
+        interleaved.before.nodeIds = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+        interleaved.after.nodeIds = {1, 100, 2, 3, 5, 6, 200, 7, 9, 10};
+        bool positionOnly = true;
+        const auto edits = app::comparisonReferenceChanges(interleaved, false, &positionOnly);
+        QVERIFY(!positionOnly);
+        QCOMPARE(edits.size(), 4);
+        QCOMPARE(edits.at(0).before, -1);
+        QCOMPARE(edits.at(0).after, 1);
+        QCOMPARE(edits.at(1).before, 3);
+        QCOMPARE(edits.at(1).after, -1);
+        QCOMPARE(edits.at(2).before, -1);
+        QCOMPARE(edits.at(2).after, 6);
+        QCOMPARE(edits.at(3).before, 7);
+        QCOMPARE(edits.at(3).after, -1);
+
+        app::ComparisonDetail dense;
+        for (int i = 1; i <= 400; ++i) {
+            dense.before.nodeIds.append(i);
+            dense.after.nodeIds.append(i + 1000);
+        }
+        QCOMPARE(app::comparisonReferenceChanges(dense, false, &positionOnly).size(), 400);
+        QVERIFY(positionOnly);
+
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto before = temp.filePath("before.osm");
+        const auto after = temp.filePath("after.osm");
+        const auto write = [](const QString &path, const QByteArray &role) {
+            QFile file(path);
+            if (!file.open(QIODevice::WriteOnly))
+                return false;
+            QByteArray xml = "<osm version=\"0.6\"><node id=\"1\" lat=\"30\" lon=\"114\"/><relation id=\"9\">";
+            for (int i = 0; i < 190; ++i) {
+                xml += "<member type=\"node\" ref=\"1\" role=\"";
+                xml += i == 180 ? role : QByteArray("unchanged");
+                xml += "\"/>";
+            }
+            xml += "</relation></osm>";
+            return file.write(xml) == xml.size();
+        };
+        QVERIFY(write(before, "role-before"));
+        QVERIFY(write(after, "role-after"));
+        std::atomic_bool cancel{false};
+        const auto result = app::compareFiles(before, after, false, cancel);
+        QVERIFY2(result->report.ok(), qPrintable(result->report.error));
+        QCOMPARE(result->report.modified, 1);
+        QString error;
+        const auto csv = temp.filePath("changes.csv");
+        QVERIFY2(app::writeComparisonCsv(csv, *result, error), qPrintable(error));
+        QFile report(csv);
+        QVERIFY(report.open(QIODevice::ReadOnly));
+        const auto fields = report.readAll();
+        QVERIFY(fields.contains("[181,"));
+        QVERIFY(fields.contains("role-before"));
+        QVERIFY(fields.contains("role-after"));
+
+        app::DataComparisonDialog dialog({before, after});
+        dialog.show();
+        auto *start = dialog.findChild<QPushButton *>("DiffStart"); QVERIFY(start);
+        auto *results = dialog.findChild<QTableView *>("DiffTable"); QVERIFY(results);
+        auto *references = dialog.findChild<QTableView *>("DiffReferenceTable"); QVERIFY(references);
+        start->click();
+        QTRY_COMPARE_WITH_TIMEOUT(results->model()->rowCount(), 1, 10000);
+        results->setCurrentIndex(results->model()->index(0, 0));
+        QCOMPARE(references->model()->rowCount(), 1);
+        QVERIFY(references->isVisible());
+        const auto oldReference = references->model()->index(0, 0).data().toString();
+        const auto newReference = references->model()->index(0, 1).data().toString();
+        QVERIFY(oldReference.startsWith("#181"));
+        QVERIFY(oldReference.contains("role-before"));
+        QVERIFY(newReference.startsWith("#181"));
+        QVERIFY(newReference.contains("role-after"));
+    }
+
+    void dataComparisonBinaryInputs()
+    {
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        const auto writeSnapshot = [&](const QString &name, double latitude) {
+            osm::OsmData data;
+            data.addNode({1, latitude, 114.0});
+            QFile file(folder.filePath(name));
+            return file.open(QIODevice::WriteOnly) && osm::io::OsmBinaryWriter{}.write(file, data);
+        };
+        QVERIFY(writeSnapshot(QStringLiteral("before.osmx"), 30.0));
+        QVERIFY(writeSnapshot(QStringLiteral("after.osmx"), 30.001));
+        const auto before = folder.filePath(QStringLiteral("before.osmx"));
+        const auto after = folder.filePath(QStringLiteral("after.osmx"));
+        const auto damaged = folder.filePath(QStringLiteral("damaged.osmx"));
+        {
+            QFile file(damaged);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write("damaged"), 7);
+        }
+
+        std::atomic_bool cancelled{false};
+        QVector<int> percentages;
+        const auto result = app::compareFiles(before, after, false, cancelled,
+            [&](int value, const QString &) { percentages.append(value); });
+        QVERIFY2(result->report.ok(), qPrintable(result->report.error));
+        QCOMPARE(result->report.changes.size(), 1);
+        QCOMPARE(result->report.changes.front().id, 1);
+        QVERIFY(result->details.front().movement.has_value());
+        QVERIFY(!percentages.isEmpty());
+        QVERIFY(std::is_sorted(percentages.cbegin(), percentages.cend()));
+        QCOMPARE(percentages.first(), 0);
+        QCOMPARE(percentages.last(), 100);
+
+        for (const bool olderIsDamaged : {true, false}) {
+            const auto failure = app::compareFiles(olderIsDamaged ? damaged : before,
+                olderIsDamaged ? after : damaged, false, cancelled);
+            QVERIFY(!failure->report.ok());
+            QVERIFY(!failure->report.cancelled);
+            QVERIFY2(failure->report.error.contains(QStringLiteral("magic")), qPrintable(failure->report.error));
+            QVERIFY(failure->details.isEmpty());
+        }
+
+        const auto stopped = app::compareFiles(before, after, false, cancelled,
+            [&](int, const QString &) { cancelled.store(true); });
+        QVERIFY(stopped->report.cancelled);
+        QVERIFY(stopped->details.isEmpty());
+    }
+
+    void dataComparisonLargeGui()
+    {
+        const QString before = qEnvironmentVariable("OSM_DIFF_GUI_BEFORE");
+        const QString after = qEnvironmentVariable("OSM_DIFF_GUI_AFTER");
+        if (before.isEmpty() || after.isEmpty())
+            QSKIP("Set OSM_DIFF_GUI_BEFORE and OSM_DIFF_GUI_AFTER to exercise large GUI input.");
+        QVERIFY(QFileInfo(before).size() > 100'000'000);
+        QVERIFY(QFileInfo(after).size() > 100'000'000);
+        const auto evidence = qEnvironmentVariable("OSM_DIFF_EVIDENCE_DIR");
+        auto &theme = app::ThemeManager::instance();
+        const auto originalTheme = theme.mode();
+        const auto restoreTheme = qScopeGuard([&] { theme.setMode(originalTheme); });
+        if (!evidence.isEmpty())
+            theme.setMode(app::ThemeMode::Dark);
+        app::DataComparisonDialog dialog({before, after});
+        dialog.show();
+        auto *start = dialog.findChild<QPushButton *>("DiffStart"); QVERIFY(start);
+        auto *stop = dialog.findChild<QPushButton *>("DiffCancel"); QVERIFY(stop);
+        auto *progress = dialog.findChild<QProgressBar *>("DiffProgress"); QVERIFY(progress);
+        auto *percent = dialog.findChild<QLabel *>("DiffProgressPercent"); QVERIFY(percent);
+        auto *table = dialog.findChild<QTableView *>("DiffTable"); QVERIFY(table);
+        auto *status = dialog.findChild<QLabel *>("DiffStatus"); QVERIFY(status);
+        auto *map = dialog.findChild<app::MapCanvasWidget *>("DiffMap"); QVERIFY(map);
+        QElapsedTimer elapsed;
+        elapsed.start();
+        QVector<qint64> heartbeats;
+        QTimer timer;
+        timer.setInterval(20);
+        connect(&timer, &QTimer::timeout, &dialog, [&] { heartbeats.append(elapsed.elapsed()); });
+        QSignalSpy mapFrames(map, &app::MapCanvasWidget::mapFrameReady);
+        timer.start();
+        start->click();
+        QTRY_VERIFY_WITH_TIMEOUT(progress->value() > 0 && progress->value() < 100, 10000);
+        const bool parallelRead = status->text().contains(QStringLiteral("并行读取"));
+        if (qEnvironmentVariableIsSet("OSM_DIFF_EXPECT_PARALLEL"))
+            QVERIFY2(parallelRead, qPrintable(status->text()));
+        QVERIFY(percent->isVisible());
+        QVERIFY(!progress->isTextVisible());
+        QCOMPARE(percent->text(), QStringLiteral("%1%").arg(progress->value()));
+        QVERIFY(percent->height() >= percent->fontMetrics().height());
+        if (!evidence.isEmpty()) {
+            QTRY_VERIFY_WITH_TIMEOUT(progress->value() >= 14 && progress->value() < 100, 15000);
+            QVERIFY(dialog.grab().save(QDir(evidence).filePath("hubei-diff-progress.png")));
+        }
+
+        QTRY_VERIFY_WITH_TIMEOUT(start->isEnabled(), 60000);
+        QVERIFY2(table->model()->rowCount() > 0, qPrintable(status->text()));
+        QVERIFY(map->hasBounds());
+        QVERIFY(!percent->isVisible());
+        const auto resultsMs = elapsed.elapsed();
+        QTRY_VERIFY_WITH_TIMEOUT(!mapFrames.isEmpty(), 45000);
+        QVERIFY(!map->isMapRendering());
+        timer.stop();
+        QVERIFY(heartbeats.size() > 4);
+        QVector<qint64> gaps;
+        for (qsizetype i = 1; i < heartbeats.size(); ++i)
+            gaps.append(heartbeats.at(i) - heartbeats.at(i - 1));
+        std::sort(gaps.begin(), gaps.end());
+        const auto expected = table->model()->rowCount();
+        qInfo() << "results_ms" << resultsMs << "full_gui_ms" << elapsed.elapsed() << "changes" << expected
+                << "parallel_read" << parallelRead << "generalized" << map->isMapOverview()
+                << "ui_heartbeat_p95_ms" << gaps.at((gaps.size() - 1) * 95 / 100);
+
+        if (!evidence.isEmpty()) {
+            const auto save = [&](const QString &name) {
+                QTest::qWait(160);
+                QTRY_VERIFY_WITH_TIMEOUT(!map->isMapRendering(), 10000);
+                QVERIFY(dialog.grab().save(QDir(evidence).filePath(name)));
+            };
+            save(QStringLiteral("hubei-diff-overview.png"));
+            const QPoint anchor(map->width() * 65 / 100, map->height() / 2);
+            QWheelEvent zoom(anchor, map->mapToGlobal(anchor), QPoint(), QPoint(0, 960), Qt::NoButton,
+                             Qt::NoModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(map, &zoom);
+            save(QStringLiteral("hubei-diff-overview-zoomed.png"));
+            map->fitToBounds();
+
+            auto *kind = dialog.findChild<QComboBox *>("DiffKindFilter"); QVERIFY(kind);
+            auto *type = dialog.findChild<QComboBox *>("DiffTypeFilter"); QVERIFY(type);
+            auto *isolate = dialog.findChild<QCheckBox *>("DiffOnlySelected"); QVERIFY(isolate);
+            auto *locateMove = dialog.findChild<QPushButton *>("DiffFocusMovement"); QVERIFY(locateMove);
+            auto *selection = dialog.findChild<QLabel *>("DiffSelectionDetail"); QVERIFY(selection);
+            kind->setCurrentIndex(kind->findData(int(osm::diff::ChangeKind::Modified)));
+            type->setCurrentIndex(type->findData(int(osm::diff::ElementType::Way)));
+            for (int i = 0; i < std::min(100, table->model()->rowCount()) && !locateMove->isEnabled(); ++i)
+                table->setCurrentIndex(table->model()->index(i, 0));
+            QVERIFY(locateMove->isEnabled());
+            table->activated(table->currentIndex());
+            QVERIFY(isolate->isChecked());
+            save(QStringLiteral("hubei-diff-selected-road.png"));
+            QVERIFY(!map->isMapOverview());
+            locateMove->click();
+            save(QStringLiteral("hubei-old-new-positions.png"));
+            qInfo() << "position_inspection" << selection->text();
+
+            isolate->setChecked(false);
+            kind->setCurrentIndex(kind->findData(-1));
+            type->setCurrentIndex(type->findData(-1));
+            QCOMPARE(table->model()->rowCount(), expected);
+        }
+        start->click();
+        QTRY_VERIFY(stop->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(progress->value() > 0 && progress->value() < 100, 10000);
+        elapsed.restart();
+        stop->click();
+        QTRY_VERIFY_WITH_TIMEOUT(start->isEnabled(), 10000);
+        QVERIFY(status->text().contains(QStringLiteral("已取消")));
+        QCOMPARE(table->model()->rowCount(), expected);
+        qInfo() << "cancel_ms" << elapsed.elapsed();
+    }
+
     void toolboxAndIndependentComponents()
     {
         QSettings().clear();
@@ -205,17 +661,18 @@ private slots:
         auto *workspaceBar = window.findChild<QToolBar *>("ToolBar_workspace"); QVERIFY(workspaceBar);
         QVERIFY(workspaceBar->actions().contains(pan));
         pan->trigger(); QVERIFY(pan->isChecked());
-        // 批量处理已实现，点它会开批量对话框；规划对话框/收藏仍用未实现的「数据对比」
+        // 数据对比可从工具箱打开，也能像其他工具一样收藏。
         search->setText(QStringLiteral("数据对比"));
         QCOMPARE(visibleTools(), QStringList{QStringLiteral("job4.compare.diff")});
-        bool plannedDialogOpened = false;
+        bool comparisonOpened = false;
         QTimer::singleShot(0, &window, [&] {
             if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
-                plannedDialogOpened = true; dialog->reject();
+                comparisonOpened = dialog->objectName() == QLatin1String("DataComparisonDialog");
+                dialog->reject();
             }
         });
         QTest::keyClick(search, Qt::Key_Return);
-        QVERIFY(plannedDialogOpened);
+        QVERIFY(comparisonOpened);
         auto *favorite = toolbox->findChild<QToolButton *>("ToggleToolFavorite"); QVERIFY(favorite);
         favorite->click();
         auto *favorites = toolbox->findChild<QToolButton *>("FavoriteTools"); QVERIFY(favorites);

@@ -69,6 +69,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     topologyworker.h
     cleanworker.cpp
     cleanworker.h
+    datacomparison.cpp
+    datacomparison.h
     batchprocessworker.cpp
     batchprocessworker.h
 
@@ -126,6 +128,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/dialogs/layerpropertiesdialog.h
     ui/dialogs/reprojectdialog.cpp
     ui/dialogs/reprojectdialog.h
+    ui/dialogs/datacomparisondialog.cpp
+    ui/dialogs/datacomparisondialog.h
     ui/dialogs/batchprocessdialog.cpp
     ui/dialogs/batchprocessdialog.h
     ui/dialogs/usermanualdialog.cpp

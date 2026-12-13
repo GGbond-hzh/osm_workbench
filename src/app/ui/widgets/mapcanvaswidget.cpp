@@ -198,6 +198,7 @@ MapCanvasWidget::MapCanvasWidget(QWidget *parent)
         m_mapCache = QPixmap::fromImage(std::move(frame.image));
         m_cachedTransform = frame.transform;
         m_renderPending = !frame.complete;
+        m_generalizedFrame = frame.generalized;
         if (frame.complete)
             emit mapFrameReady();
         update();
@@ -229,6 +230,7 @@ void MapCanvasWidget::invalidateMap()
     m_latestRevision->fetch_add(1, std::memory_order_relaxed);
     m_requestValid = false;
     m_renderPending = false;
+    m_generalizedFrame = false;
     m_requestedFrame = {};
     m_mapCache = QPixmap();
 }
@@ -256,6 +258,22 @@ void MapCanvasWidget::setMapLayers(const QVector<MapSceneLayer> &layers)
     m_scene.reset();
     clearSelection();
     m_fileLayers = layers;
+    update();
+}
+
+void MapCanvasWidget::setAdaptiveDetail(bool enabled)
+{
+    if (m_adaptiveDetail == enabled)
+        return;
+    m_adaptiveDetail = enabled;
+    invalidateMap();
+    update();
+}
+
+void MapCanvasWidget::setEmptyMessage(QString title, QString description)
+{
+    m_emptyTitle = std::move(title);
+    m_emptyDescription = std::move(description);
     update();
 }
 
@@ -647,6 +665,8 @@ void MapCanvasWidget::paintEvent(QPaintEvent *event)
                 .arg(QLocale().toString(m_nodeCount), QLocale().toString(m_wayCount),
                      QLocale().toString(m_relationCount)),
             tr("请检查文件是否包含有效的节点坐标。"));
+    } else if (!m_emptyTitle.isEmpty()) {
+        paintCenteredMessage(p, area, m_emptyTitle, m_emptyDescription, {});
     } else {
         paintCenteredMessage(
             p, area, tr("尚未加载数据"),
@@ -731,16 +751,21 @@ void MapCanvasWidget::paintGrid(QPainter &p, const QRectF &plot)
     p.setFont(grid);
     const QFontMetrics fm(grid);
 
-    // 经线：从 minLon 向上取整到步长的整数倍开始
-    p.setPen(QPen(t.lineSoft, 1.0, Qt::DotLine));
+    // Keep the grid but skip overlapping labels in narrow feature views.
+    double nextLongitudeLabel = -std::numeric_limits<double>::infinity();
     for (double lon = std::ceil(m_bounds.minLon / stepLon) * stepLon;
          lon <= m_bounds.maxLon + 1e-12; lon += stepLon) {
         const double x = toPixel(lon, m_bounds.minLat).x();
         p.setPen(QPen(t.lineSoft, 1.0, Qt::DotLine));
         p.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
-        p.setPen(t.text3);
         const QString label = formatDeg(lon, stepLon);
-        p.drawText(QRectF(x - 60, plot.bottom() + 4, 120, 16), Qt::AlignHCenter | Qt::AlignTop, label);
+        const double labelWidth = fm.horizontalAdvance(label) + 2;
+        const double left = x - labelWidth / 2;
+        if (left >= nextLongitudeLabel) {
+            p.setPen(t.text3);
+            p.drawText(QRectF(left, plot.bottom() + 4, labelWidth, 16), Qt::AlignHCenter | Qt::AlignTop, label);
+            nextLongitudeLabel = left + labelWidth + 8;
+        }
     }
 
     // 纬线
@@ -790,7 +815,7 @@ void MapCanvasWidget::paintMap(QPainter &p)
     for (int i = 0; i < LayerCount; ++i)
         if (m_layers[i])
             layers |= 1 << i;
-    const bool dark = ThemeManager::instance().mode() == ThemeMode::Dark;
+    const bool dark = ThemeManager::instance().effectiveMode() == ThemeMode::Dark;
     if (!m_requestValid || m_requestedFrame.transform != transform
         || m_requestedFrame.size != size() || m_requestedFrame.layers != layers
         || m_requestedFrame.dark != dark
@@ -806,6 +831,7 @@ void MapCanvasWidget::paintMap(QPainter &p)
         m_requestedFrame.zoom = m_zoom;
         m_requestedFrame.devicePixelRatio = devicePixelRatioF();
         m_requestedFrame.needsOverview = m_mapCache.isNull();
+        m_requestedFrame.adaptiveDetail = m_adaptiveDetail;
         m_requestValid = true;
         m_renderPending = true;
         // Coalesce rapid wheel/drag events. The UI paints a cheap transformed
@@ -933,8 +959,10 @@ void MapCanvasWidget::paintOverlay(QPainter &p)
         p.drawText(box, Qt::AlignCenter, fm.elidedText(text, Qt::ElideRight, int(box.width()) - 12));
     }
 
-    if (m_renderPending) {
-        const QString message = m_mapCache.isNull() ? tr("正在生成地图概览…") : tr("正在绘制地图细节…");
+    if (m_renderPending || m_generalizedFrame) {
+        const QString message = m_renderPending
+            ? (m_mapCache.isNull() ? tr("正在生成地图概览…") : tr("正在绘制地图细节…"))
+            : tr("差异概览 · 放大查看细节");
         const QFontMetrics metrics(meta);
         const QRectF box(12, m_tool == Tool::Select ? 12 : metrics.height() + 28,
                          metrics.horizontalAdvance(message) + 20, metrics.height() + 12);
@@ -1237,7 +1265,7 @@ void MapCanvasWidget::pickElement(const QPointF &pixel, bool preview)
         const auto &scene = *layer.scene;
         if ((layer.elements & 1) && m_layers[0] && (scene.densePoints || scene.points.size() < 2000 || m_zoom >= 8)) {
             for (int index : scene.queryPoints(query)) {
-                if (index >= scene.pointIds.size()) continue;
+                if (index >= scene.pointIds.size() || !layer.includesPoint(index)) continue;
                 const auto delta = transform.map(scene.points[index]) - pixel;
                 const double distance = std::hypot(delta.x(), delta.y());
                 if (distance <= tolerance) add({layer.id, layer.scene, 0, index}, distance, order);
@@ -1245,7 +1273,8 @@ void MapCanvasWidget::pickElement(const QPointF &pixel, bool preview)
         }
         for (int index : scene.queryFeatures(query)) {
             const auto &feature = scene.features[index];
-            if (!(layer.elements & (1 << feature.layer)) || !m_layers[feature.layer]) continue;
+            if (!(layer.elements & (1 << feature.layer)) || !m_layers[feature.layer]
+                || !layer.includesFeature(feature)) continue;
             const auto &b = feature.bounds;
             if (b.left() > query.right() || b.right() < query.left() ||
                 b.top() > query.bottom() || b.bottom() < query.top()) continue;

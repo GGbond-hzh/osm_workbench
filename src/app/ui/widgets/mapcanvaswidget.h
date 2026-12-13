@@ -71,6 +71,9 @@ public:
     explicit MapCanvasWidget(QWidget *parent = nullptr);
     ~MapCanvasWidget() override;
     bool isMapRendering() const { return m_renderPending; }
+    bool isMapOverview() const { return m_generalizedFrame; }
+    void setAdaptiveDetail(bool enabled);
+    void setEmptyMessage(QString title, QString description);
 
     void setMapScene(std::shared_ptr<const MapScene> scene);
     void setMapLayers(const QVector<MapSceneLayer> &layers);
@@ -192,6 +195,10 @@ private:
     MapRenderRequest m_requestedFrame;
     bool m_requestValid = false;
     bool m_renderPending = false;
+    bool m_adaptiveDetail = false;
+    bool m_generalizedFrame = false;
+    QString m_emptyTitle;
+    QString m_emptyDescription;
     QTimer m_renderDelay;
     QThread m_renderThread;
     std::shared_ptr<std::atomic<quint64>> m_latestRevision =

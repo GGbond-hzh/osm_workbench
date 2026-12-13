@@ -26,6 +26,7 @@ struct MapFeature {
     Style style = Generic;
     int layer = 1; // Node=0, Way=1, Relation=2
     bool area = false;
+    quint8 changeReasons = 0;
 };
 
 struct MapScene {
@@ -33,6 +34,7 @@ struct MapScene {
     QHash<QString, qint64> tagKeyCounts;
     QVector<QPointF> points;
     QVector<qint64> pointIds;
+    QVector<quint8> pointChangeReasons;
     QHash<int, QVector<osm::Tag>> pointTags; // Only tagged nodes allocate a tag entry.
     osm::Bounds bounds;
     // 数据库图层（点表）没有「未标注节点」的概念，也不该受 OSM 的点密度保护
@@ -69,6 +71,17 @@ struct MapSceneLayer {
      * 因此主题切换不需要重建图层列表。指向不可变对象，可跨线程共享。
      */
     LayerStylePtr style;
+    quint8 changeReasonMask = 0;
+    enum class Version { None, Before, After };
+    Version version = Version::None;
+
+    bool includesPoint(int index) const {
+        return !changeReasonMask || (scene->pointChangeReasons.value(index) & changeReasonMask);
+    }
+    bool includesFeature(const MapFeature &feature) const {
+        return !changeReasonMask || (feature.changeReasons & changeReasonMask);
+    }
+
     bool sameStyle(const MapSceneLayer &other) const
     {
         if (!style || !other.style)
@@ -77,7 +90,7 @@ struct MapSceneLayer {
     }
     bool operator==(const MapSceneLayer &other) const
     { return id == other.id && scene == other.scene && elements == other.elements
-          && sameStyle(other); }
+          && changeReasonMask == other.changeReasonMask && version == other.version && sameStyle(other); }
 };
 
 // A selection shares immutable geometry, without retaining a second full OSM model.
@@ -94,6 +107,17 @@ struct MapSelection {
     QVector<osm::Tag> tags() const { return !valid() ? QVector<osm::Tag>{} : layer == 0
         ? scene->pointTags.value(index) : scene->features[index].tags; }
 };
+
+// Bounds can locate a partially resolved object. Fill is used only for complete areas.
+struct MapObjectGeometry {
+    osm::Bounds bounds;
+    QPainterPath path;
+    bool area = false;
+    bool complete = true;
+};
+
+MapObjectGeometry mapObjectGeometry(const osm::OsmData &data, osm::RelationMember::Type type,
+                                    qint64 id, std::atomic_bool *cancel = nullptr);
 
 // Prepared once on the loading thread; never rebuilt while dragging the map.
 bool prepareMapScene(MapScene &scene, std::atomic_bool *cancel = nullptr,
