@@ -14,6 +14,9 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include "io/datacache.h"
+#ifdef OSM_WB_HAVE_SQLITE
+#include "support/spatialitefixture.h"
+#endif
 
 #include "io/format/osmbinaryreader.h"
 #include "io/format/navdata.h"
@@ -85,6 +88,7 @@ class TstExportWorker : public QObject
     Q_OBJECT
 private slots:
     void geoJsonSnapshotsAndCancel();
+    void sqliteFinalizationProgressAndCancel();
     void cachedSourceAndInvalidation();
     void mergeReferencesAndDeduplicate();
     void mergedMetadataUsesLatestKnownSource();
@@ -432,6 +436,58 @@ void TstExportWorker::geoJsonSnapshotsAndCancel()
     QSignalSpy failed(&interrupted,&ExportWorker::exportFailed);
     interrupted.run(); QCOMPARE(failed.count(),1);
     QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(),original);
+}
+
+void TstExportWorker::sqliteFinalizationProgressAndCancel()
+{
+#ifndef OSM_WB_HAVE_SQLITE
+    QSKIP("SQLite support disabled");
+#else
+    QString reason;
+    if (!test_support::probeSpatialite(&reason)) QSKIP(qPrintable(reason));
+    QTemporaryDir dir;
+    const QString output = dir.filePath("test.sqlite");
+    ExportWorker worker;
+    worker.setSourceFile(QString::fromUtf8(SAMPLE_OSM_PATH));
+    worker.setOutputFile(output);
+    QSignalSpy finished(&worker, &ExportWorker::exportFinished);
+    QSignalSpy progress(&worker, &ExportWorker::progressChanged);
+    QSignalSpy phases(&worker, &ExportWorker::phaseChanged);
+    worker.run();
+    QCOMPARE(finished.size(), 1);
+    QVERIFY(!progress.isEmpty());
+    QCOMPARE(progress.last().first().toInt(), 100);
+    int previous = 0;
+    for (const auto &update : progress) {
+        QVERIFY(update.first().toInt() >= previous);
+        previous = update.first().toInt();
+    }
+    QVERIFY(phases.contains({QStringLiteral("建立 SQLite 点层空间索引")}));
+    QVERIFY(phases.contains({QStringLiteral("核验 SQLite 数据库完整性")}));
+    QVERIFY(phases.contains({QStringLiteral("关闭并发布 SQLite 数据库")}));
+    QVERIFY(!phases.contains({QStringLiteral("原子替换已有 SQLite 文件")}));
+
+    QFile saved(output);
+    QVERIFY(saved.open(QIODevice::ReadOnly));
+    const auto original = saved.readAll();
+    saved.close();
+
+    ExportWorker cancelled;
+    cancelled.setSourceFile(QString::fromUtf8(SAMPLE_OSM_PATH));
+    cancelled.setOutputFile(output);
+    QSignalSpy failure(&cancelled, &ExportWorker::exportFailed);
+    connect(&cancelled, &ExportWorker::phaseChanged, &cancelled, [&](const QString &phase) {
+        if (phase == "核验 SQLite 外键") cancelled.cancel();
+    });
+    cancelled.run();
+    QCOMPARE(failure.size(), 1);
+    QVERIFY(saved.open(QIODevice::ReadOnly));
+    QCOMPARE(saved.readAll(), original);
+    saved.close();
+
+    QCOMPARE(runExport(QString::fromUtf8(SAMPLE_OSM_PATH), output).ok, true);
+    QCOMPARE(QDir(dir.path()).entryList({".osm-export-*"}, QDir::Files | QDir::Hidden).size(), 0);
+#endif
 }
 
 QTEST_APPLESS_MAIN(TstExportWorker)

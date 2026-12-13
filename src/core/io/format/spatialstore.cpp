@@ -20,9 +20,10 @@ namespace {
 const QStringList geometryTables{"points","lines","areas"};
 const QStringList geometryTypes{"POINT","LINESTRING","MULTIPOLYGON"};
 const QStringList tables{"sources","objects","object_tags","way_nodes","relation_members","export_issues","points","lines","areas"};
+const QString objectIdentityColumns = "source_id,osm_type,osm_id";
 const QStringList definitions{
     "source_id INTEGER PRIMARY KEY, source_name TEXT NOT NULL, source_crs TEXT NOT NULL",
-    "object_key BIGINT PRIMARY KEY, source_id INTEGER NOT NULL REFERENCES sources, osm_type TEXT NOT NULL, osm_id BIGINT NOT NULL, timestamp_ms BIGINT, UNIQUE(source_id,osm_type,osm_id)",
+    "object_key BIGINT PRIMARY KEY, source_id INTEGER NOT NULL REFERENCES sources, osm_type TEXT NOT NULL, osm_id BIGINT NOT NULL, timestamp_ms BIGINT",
     "object_key BIGINT NOT NULL REFERENCES objects, tag_key TEXT NOT NULL, tag_value TEXT NOT NULL, PRIMARY KEY(object_key,tag_key)",
     "way_key BIGINT NOT NULL REFERENCES objects, seq INTEGER NOT NULL, node_id BIGINT NOT NULL, PRIMARY KEY(way_key,seq)",
     "relation_key BIGINT NOT NULL REFERENCES objects, seq INTEGER NOT NULL, member_type TEXT NOT NULL, member_id BIGINT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(relation_key,seq)",
@@ -70,10 +71,25 @@ public:
         int rc=sqlite3_load_extension(db,mod.toUtf8().constData(),"sqlite3_modspatialite_init",&msg);
         sqlite3_enable_load_extension(db,0);
         if(rc!=SQLITE_OK) {QString why=QString::fromUtf8(msg);sqlite3_free(msg);failure("无法加载 SpatiaLite："+why);}
+        // The importer owns this private connection. A larger bounded page cache
+        // reduces rereads during bulk inserts and RTree creation.
+        exec("PRAGMA cache_size=-65536");
         exec("PRAGMA foreign_keys=ON");
         exec("SELECT InitSpatialMetadata(1)");
         exec("BEGIN");
-        for(int i=0;i<definitions.size();++i) exec("CREATE TABLE "+tables[i]+"("+definitions[i]+")");
+        for (int i = 0; i < definitions.size(); ++i) {
+            QString definition = definitions[i];
+            if (tables[i] == "objects") {
+                // SQLite aliases its rowid only for INTEGER PRIMARY KEY.
+                definition.replace("object_key BIGINT PRIMARY KEY", "object_key INTEGER PRIMARY KEY");
+                definition.replace("timestamp_ms BIGINT", "timestamp_ms BIGINT, longitude_wgs84 REAL, latitude_wgs84 REAL");
+            }
+            // The relation and tag rows are stored directly in primary-key order.
+            const bool usesCompositeKey = tables[i] == "object_tags" || tables[i] == "way_nodes"
+                || tables[i] == "relation_members";
+            exec("CREATE TABLE " + tables[i] + "(" + definition + ")"
+                 + (usesCompositeKey ? " WITHOUT ROWID" : ""));
+        }
         for(int i=0;i<3;++i) {
             const auto t=geometryTables[i];
             exec("CREATE TABLE "+t+"(fid INTEGER PRIMARY KEY REFERENCES objects(object_key),"+featureFields+")");
@@ -87,7 +103,10 @@ public:
         if(!stmt) {
             QStringList args;
             for(int i=0;i<values.size();++i) args.append("?");
-            if(geometryTables.contains(table)) args.last()="GeomFromText(?,"+srid+")";
+            if (table == "points") {
+                args.removeLast();
+                args.last() = "MakePoint(?,?," + srid + ")";
+            } else if(geometryTables.contains(table)) args.last()="GeomFromText(?,"+srid+")";
             auto sql=("INSERT INTO "+table+" VALUES("+args.join(',')+")").toUtf8();
             if(sqlite3_prepare_v2(db,sql.constData(),-1,&stmt,nullptr)!=SQLITE_OK) failure(QString::fromUtf8(sqlite3_errmsg(db)));
             inserts.insert(table,stmt);
@@ -98,14 +117,27 @@ public:
             else if(v.typeId()==QMetaType::QString) {
                 auto utf=v.toString().toUtf8();
                 rc=sqlite3_bind_text(stmt,i+1,utf.constData(),utf.size(),SQLITE_TRANSIENT);
+            } else if (v.typeId() == QMetaType::Double) {
+                rc = sqlite3_bind_double(stmt, i+1, v.toDouble());
             } else rc=sqlite3_bind_int64(stmt,i+1,v.toLongLong());
             if(rc!=SQLITE_OK) failure(QString::fromUtf8(sqlite3_errmsg(db)));
         }
         if(sqlite3_step(stmt)!=SQLITE_DONE) failure(table+": "+QString::fromUtf8(sqlite3_errmsg(db)));
         sqlite3_reset(stmt);
     }
-    void finish() override {
-        for (const auto &table : geometryTables) {
+    void finish(const SpatialProgress &progress) override {
+        const auto stage = [&](int percent, const QString &name) {
+            if (progress) progress(percent, name);
+            checkCancel(cancel);
+        };
+        // Build and validate the identity index in bulk before committing the export.
+        stage(90, "建立 SQLite 对象唯一索引");
+        exec("CREATE UNIQUE INDEX objects_identity ON objects(" + objectIdentityColumns + ")");
+
+        const QStringList stages{"建立 SQLite 点层空间索引", "建立 SQLite 线层空间索引", "建立 SQLite 面层空间索引"};
+        for (int i = 0; i < geometryTables.size(); ++i) {
+            stage(91 + i * 2, stages[i]);
+            const auto &table = geometryTables[i];
             const auto sql = ("SELECT CreateSpatialIndex('" + table + "','geom')").toUtf8();
             sqlite3_stmt *statement = nullptr;
             const bool prepared = sqlite3_prepare_v2(db, sql.constData(), -1, &statement, nullptr) == SQLITE_OK;
@@ -113,17 +145,32 @@ public:
             sqlite3_finalize(statement);
             if (!indexed) failure("空间索引创建失败：" + table);
         }
+        stage(96, "建立 SQLite 引用索引并提交");
         for(const auto &sql:indexSql) exec(sql);
+        exec("CREATE VIEW node_coordinates AS "
+             "SELECT object_key, source_id, osm_id, longitude_wgs84, latitude_wgs84 FROM objects "
+             "WHERE osm_type='node' AND longitude_wgs84 IS NOT NULL");
         exec("COMMIT");
+        stage(97, "核验 SQLite 数据库完整性");
         char *msg=nullptr;
         auto check=[](void*,int,char **cols,char**) -> int {return !cols[0] || QByteArray(cols[0])!="ok";};
         if(sqlite3_exec(db,"PRAGMA integrity_check",check,nullptr,&msg)!=SQLITE_OK) {
             sqlite3_free(msg);failure("SQLite 完整性检查失败");
         }
+        stage(98, "核验 SQLite 外键");
         auto foreignKeyViolation = [](void*,int,char**,char**) -> int { return 1; };
         if (sqlite3_exec(db,"PRAGMA foreign_key_check",foreignKeyViolation,nullptr,nullptr) != SQLITE_OK)
             failure("SQLite 外键检查失败");
-        close();checkCancel(cancel);
+        stage(99, "关闭并发布 SQLite 数据库");
+        close();
+        checkCancel(cancel);
+        // For a new target the validated temporary database is already in the
+        // right directory. QTemporaryFile renames atomically without overwriting.
+        if (tmp.rename(path)) {
+            tmp.setAutoRemove(false);
+            return;
+        }
+        stage(99, "原子替换已有 SQLite 文件");
         QFile in(tmp.fileName());QSaveFile out(path);
         if(!in.open(QIODevice::ReadOnly)||!out.open(QIODevice::WriteOnly)) failure("不能发布 SQLite 文件");
         QByteArray buf(1024*1024,Qt::Uninitialized);
@@ -170,7 +217,12 @@ public:
         command("CREATE SCHEMA "+schema);
         command("SET LOCAL search_path TO "+schema+",public");
         command("SELECT postgis_version()",PGRES_TUPLES_OK);
-        for(int i=0;i<definitions.size();++i) command(("CREATE TABLE "+tables[i]+"("+definitions[i]+")").toUtf8());
+        for (int i = 0; i < definitions.size(); ++i) {
+            QString definition = definitions[i];
+            if (tables[i] == "objects")
+                definition += ", UNIQUE(" + objectIdentityColumns + ")";
+            command(("CREATE TABLE " + tables[i] + "(" + definition + ")").toUtf8());
+        }
         for(int i=0;i<3;++i) command(("CREATE TABLE "+geometryTables[i]+"(fid BIGINT PRIMARY KEY REFERENCES objects(object_key),"+featureFields+",geom geometry("+geometryTypes[i]+","+srid+") NOT NULL)").toUtf8());
         for(const auto &name:tables) {
             auto file=std::make_unique<QFile>(dir.filePath(name));
@@ -193,7 +245,7 @@ public:
         auto &file=*buffers.at(table);
         if(file.write(line)!=line.size()) failure(file.errorString());
     }
-    void finish() override {
+    void finish(const SpatialProgress &) override {
         for(const auto &name:tables) {
             checkCancel(cancel);
             auto &f=*buffers.at(name);

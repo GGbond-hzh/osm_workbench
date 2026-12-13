@@ -43,6 +43,7 @@ public slots:
 
 signals:
     void reportReady(const QString &report);
+    void phaseChanged(const QString &phase);
     void progressChanged(int percent);
     // nodes/ways/relations 是真正写进文件的要素数量，workspaceLayers 是其中来自
     // 工作区快照（编辑/自动清洗结果）的图层数。用户「清洗完导出，怎么确认拿到

@@ -618,6 +618,7 @@ void AppController::startExport(const QString &outputPath, const osm::io::Spatia
     m_exportThread = new QThread(this);
     m_exportWorker->moveToThread(m_exportThread);
     connect(m_exportThread, &QThread::started, m_exportWorker, &ExportWorker::run);
+    connect(m_exportWorker, &ExportWorker::phaseChanged, this, &AppController::setTaskPhase);
     connect(m_exportWorker, &ExportWorker::progressChanged, this, &AppController::onExportProgress);
     connect(m_exportWorker, &ExportWorker::exportFinished, this, &AppController::onExportFinished);
     connect(m_exportWorker, &ExportWorker::exportFailed, this, &AppController::onExportFailed);
