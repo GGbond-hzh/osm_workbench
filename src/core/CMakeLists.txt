@@ -14,6 +14,7 @@
 # （最要命的是 DataProviderRegistry 的单例），因此这里必须是 SHARED。
 add_library(osm_core SHARED
     data/osm/osmdata.cpp
+    algo/diff/osmdiff.cpp
     io/parser/osmparser.cpp
     io/parser/xmlparser.cpp
     io/parser/pbf/osmpbfparser.cpp

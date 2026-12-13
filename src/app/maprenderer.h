@@ -22,6 +22,7 @@ struct MapRenderRequest {
     bool dark = false;
     // A transformed cached frame already gives context during navigation.
     bool needsOverview = true;
+    bool adaptiveDetail = false;
     LabelPlacementOptions labelOptions;
 };
 
@@ -38,6 +39,7 @@ struct MapRenderFrame {
     QVector<PlacedLabel> placed;
     qint64 elapsedNanoseconds = 0;
     bool complete = true;
+    bool generalized = false;
 };
 
 // QImage-only rasterization: safe on a worker thread, no QWidget/QPixmap access.

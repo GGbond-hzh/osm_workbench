@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6">
+  <node id="1" lat="30.00" lon="114.00"/>
+  <node id="2" lat="30.001" lon="114.02"/>
+  <node id="3" lat="30.02" lon="114.02"/>
+  <node id="4" lat="30.02" lon="114.00"/>
+  <node id="5" lat="30.005" lon="114.006"/>
+  <node id="6" lat="30.005" lon="114.010"/>
+  <node id="7" lat="30.010" lon="114.010"/>
+  <node id="8" lat="30.010" lon="114.006"/>
+  <node id="9" lat="30.025" lon="114.01"/>
+  <node id="12" lat="30.015" lon="114.010"><tag k="amenity" v="bench"/></node>
+  <way id="1"><nd ref="1"/><nd ref="2"/><tag k="name" v="新路"/><tag k="highway" v="residential"/></way>
+  <way id="10"><nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="1"/></way>
+  <way id="11"><nd ref="5"/><nd ref="6"/><nd ref="7"/><nd ref="8"/><nd ref="5"/></way>
+  <way id="21"><nd ref="9"/><nd ref="999"/><tag k="highway" v="footway"/></way>
+  <relation id="10"><member type="way" ref="10" role="outer"/><member type="way" ref="11" role="inner"/><tag k="type" v="multipolygon"/><tag k="building" v="yes"/></relation>
+  <relation id="30"><member type="relation" ref="30" role="new"/><tag k="type" v="collection"/></relation>
+</osm>

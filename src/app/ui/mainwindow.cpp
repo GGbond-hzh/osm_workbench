@@ -30,6 +30,7 @@
 #include "data/geometry/CrsCatalog.h"
 #include "ui/dialogs/databaseconnectdialog.h"
 #include "ui/dialogs/batchprocessdialog.h"
+#include "ui/dialogs/datacomparisondialog.h"
 #include "ui/dialogs/layerpropertiesdialog.h"
 #include "ui/dialogs/pluginmanagerdialog.h"
 #include "ui/dialogs/reprojectdialog.h"
@@ -1192,6 +1193,13 @@ void MainWindow::registerHandlers()
         { QStringLiteral("file.new"), [this] { actNewWorkspace(); } },
         { QStringLiteral("file.open"), [this] { actOpenFile(); } },
         { QStringLiteral("job4.batch.process"), [this] { actBatchProcess(); } },
+        { QStringLiteral("job4.compare.diff"), [this] {
+            QStringList files;
+            for (const auto &layer : m_ctrl->fileLayers())
+                files.append(layer.path);
+            DataComparisonDialog dialog(files, this);
+            dialog.exec();
+        } },
         { QStringLiteral("file.open.navigation"), [this] { actOpenNavigation(); } },
         { QStringLiteral("file.project.open"), [this] { actOpenProject(); } },
         { QStringLiteral("file.project.save"), [this] { actSaveProject(); } },
@@ -3909,6 +3917,7 @@ void MainWindow::updateActionStates()
         setProcessingState(id, hasStats, tr("请先打开并解析一个 OSM 文件图层。"));
     }
     setProcessingState("job4.batch.process", !m_ctrl->fileLayers().isEmpty(), tr("请先添加至少一个文件图层。"));
+    setProcessingState("job4.compare.diff", true, {});
     // 规划中的功能始终可点（需求：按钮先摆出来，点击查看规划说明），
     // 因此这里不把 busy 状态传播给它们。
 }
