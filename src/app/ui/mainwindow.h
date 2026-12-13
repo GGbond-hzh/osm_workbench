@@ -18,12 +18,14 @@
 
 #include <QHash>
 #include <QMainWindow>
+#include <QPointer>
 #include <QSet>
 #include <QStringList>
 #include "data/osm/osmdata.h"
 #include "databasetable.h"
 #include "featuresearch.h"
 #include "io/format/projectfile.h"
+#include "ui/theme.h"
 
 #include <functional>
 
@@ -46,6 +48,8 @@ struct VectorLayerResult;
 
 class EventLogDock;
 class EditorDock;
+class UserManualDialog;
+class ShortcutsDialog;
 class FeatureInfoDock;
 class AttributeDock;
 class AllChecksDock;
@@ -230,12 +234,20 @@ private:
     // 画布右键菜单：编辑动作 + 缩放动作，QAction 直接取自菜单栏那一批
     void showMapContextMenu(const QPoint &globalPos);
     void actToggleTheme();
+    // 视图 → 主题：跟随系统 / 浅色 / 深色
+    void actSetTheme(ThemeMode mode);
     void actZoomIn();
     void actZoomOut();
     void actZoomFit();
     void actShowRoadmap();
     void actShowNavigationFormatInfo();
     void actShowManual();
+    // 帮助 → 操作引导：随时重播首次启动的六步浮层
+    void actShowGuide();
+    // 帮助 → 生成用户手册：选择目录后导出 Markdown/HTML/Word 与功能清单
+    void actGenerateManual();
+    // 真正创建引导浮层（首次显示与帮助菜单共用）
+    void showGuideOverlay();
     // 拓扑检查：which = "dangling" | "isolated" | "duplicate"。有缓存则直接切
     // 标签页，无缓存才起后台任务（三项一次算完并缓存，见 AppController::runTopology）
     void actTopology(const QString &which);
@@ -274,6 +286,11 @@ private:
     void actExportVectorLayer(const QString &layerId);
     void actExportVectorLayerAs(const QString &layerId, const QString &format);
     void setStatusText(const QString &text, const QString &colorName);
+    // 非阻塞信息/警告：写事件日志 + 状态栏，不弹模态框
+    void notifyInfo(const QString &message);
+    void notifyWarning(const QString &message);
+    // 阻塞性错误：统一弹框，附“下一步”提示与「查看事件日志」按钮
+    void showErrorNotice(const QString &title, const QString &message);
     void addRecentFile(const QString &path);
     void rebuildRecentMenu();
     void readSettings();
@@ -317,6 +334,11 @@ private:
     QWidget *m_statusDot = nullptr; // StatusDot，具体类型定义在 .cpp 内
     QLabel *m_statusLabel = nullptr;
     QLabel *m_fileLabel = nullptr;
+
+    // 手册/快捷键对话框同时只开一个；用户关掉后 QPointer 自动变空
+    QPointer<UserManualDialog> m_manualDialog;
+    QPointer<ShortcutsDialog> m_shortcutsDialog;
+    bool m_guideShown = false;
 
     QMenu *m_recentMenu = nullptr;
     QStringList m_recentFiles;

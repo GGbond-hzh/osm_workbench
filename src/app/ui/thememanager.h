@@ -30,10 +30,13 @@ public:
     static ThemeManager &instance();
 
     ThemeMode mode() const { return m_mode; }
+    // System 模式下实际生效的深/浅模式（菜单与状态提示用）
+    ThemeMode effectiveMode() const { return m_effectiveMode; }
     const Theme &theme() const { return m_theme; }
 
     // 切换主题并立即应用到 QApplication；mode 未变化时不做任何事
     void setMode(ThemeMode mode);
+    // 在深色/浅色之间切换；当前是 System 时按实际生效模式切换
     void toggle();
 
     // 强制把当前主题应用一次。startup 时调用：此时 mode 还是默认值，
@@ -52,9 +55,13 @@ signals:
 private:
     ThemeManager();
     void apply();
+    void installSystemHook();
+    static ThemeMode systemMode();
 
     ThemeMode m_mode = ThemeMode::Light;
+    ThemeMode m_effectiveMode = ThemeMode::Light;
     Theme m_theme;
+    bool m_systemHookInstalled = false;
 };
 
 } // namespace app

@@ -348,6 +348,34 @@ endif()
 add_test(NAME tst_projectworkflow COMMAND tst_projectworkflow -platform offscreen)
 set_tests_properties(tst_projectworkflow PROPERTIES TIMEOUT 90)
 
+# 作业4 用户体验：快捷键清单/冲突、用户手册内容与导出、主题三模式、对话框离屏构建。
+# 手册正文以 qrc 编入测试目标，与 GUI 使用同一份资源。
+qt_add_executable(tst_userexperience
+    tst_userexperience.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/usermanual.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/shortcutregistry.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/featurecatalog.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/theme.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/thememanager.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/dialogs/usermanualdialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/ui/dialogs/shortcutsdialog.cpp
+)
+qt_add_resources(tst_userexperience "user_manual_test"
+    PREFIX "/docs"
+    BASE "${CMAKE_SOURCE_DIR}/docs"
+    FILES "${CMAKE_SOURCE_DIR}/docs/user-manual.md"
+          "${CMAKE_SOURCE_DIR}/docs/images/guide.png"
+          "${CMAKE_SOURCE_DIR}/docs/images/main-window.png"
+          "${CMAKE_SOURCE_DIR}/docs/images/manual-viewer.png"
+          "${CMAKE_SOURCE_DIR}/docs/images/theme-dark.png"
+)
+target_include_directories(tst_userexperience PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_userexperience PRIVATE osm_core Qt6::Test Qt6::Widgets)
+if(WIN32)
+    target_link_libraries(tst_userexperience PRIVATE dwmapi)
+endif()
+add_test(NAME tst_userexperience COMMAND tst_userexperience -platform offscreen)
+
 qt_add_executable(tst_attributes
     tst_attributes.cpp
     ${CMAKE_SOURCE_DIR}/src/app/attributeworker.cpp

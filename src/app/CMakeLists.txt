@@ -105,6 +105,10 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/icons.h
     ui/featurecatalog.cpp
     ui/featurecatalog.h
+    ui/usermanual.cpp
+    ui/usermanual.h
+    ui/shortcutregistry.cpp
+    ui/shortcutregistry.h
     ui/plannedfeaturedialog.cpp
     ui/plannedfeaturedialog.h
     ui/formatutils.h
@@ -124,6 +128,10 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/dialogs/reprojectdialog.h
     ui/dialogs/batchprocessdialog.cpp
     ui/dialogs/batchprocessdialog.h
+    ui/dialogs/usermanualdialog.cpp
+    ui/dialogs/usermanualdialog.h
+    ui/dialogs/shortcutsdialog.cpp
+    ui/dialogs/shortcutsdialog.h
 
     # ---- 自绘控件 ----
     ui/widgets/mapcanvaswidget.cpp
@@ -139,6 +147,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/widgets/presetbar.h
     ui/widgets/searchbar.cpp
     ui/widgets/searchbar.h
+    ui/widgets/guideoverlay.cpp
+    ui/widgets/guideoverlay.h
     ui/widgets/tagbardelegate.cpp
     ui/widgets/tagbardelegate.h
 
@@ -220,6 +230,19 @@ if(APPLE)
         MACOSX_BUNDLE_BUNDLE_NAME "OSM Workbench"
         MACOSX_BUNDLE_GUI_IDENTIFIER "org.osmworkbench.app")
 endif()
+
+# 用户手册正文编译进程序资源：:/docs/user-manual.md。文档源文件仍在 docs/，
+# 应用内查看与“生成用户手册”共用这一份内容，避免两处各写一遍。
+# 用 FILES + BASE 形式（直接传 .qrc 的旧写法在 Qt 6.10 不会生成资源源文件）。
+qt_add_resources(osm_workbench "user_manual"
+    PREFIX "/docs"
+    BASE "${CMAKE_SOURCE_DIR}/docs"
+    FILES "${CMAKE_SOURCE_DIR}/docs/user-manual.md"
+          "${CMAKE_SOURCE_DIR}/docs/images/guide.png"
+          "${CMAKE_SOURCE_DIR}/docs/images/main-window.png"
+          "${CMAKE_SOURCE_DIR}/docs/images/manual-viewer.png"
+          "${CMAKE_SOURCE_DIR}/docs/images/theme-dark.png"
+)
 
 # 让 ui/ 内部可以写 "appcontroller.h" / "ui/theme.h" 这类短路径
 target_include_directories(osm_workbench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

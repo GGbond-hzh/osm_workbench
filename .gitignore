@@ -32,7 +32,8 @@ qrc_*.cpp
 Thumbs.db
 *.res
 *.rc
-!/resources/platform/win/osm_workbench.rc
+# Windows 资源脚本是源代码（exe 图标），不是构建产物：
+!resources/platform/win/osm_workbench.rc
 /.qmake.cache
 /.qmake.stash
 
