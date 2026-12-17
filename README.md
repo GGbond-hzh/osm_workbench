@@ -100,6 +100,27 @@ osm_workbench/
 
 ## 构建与运行
 
+### 编译环境
+
+目标平台为 Windows x64 桌面，工具链为 MSVC + Qt 6。下表是当前实际验证过的环境，括号内为工程要求的最低版本：
+
+| 项目 | 版本 / 说明 |
+|------|-------------|
+| 操作系统 | Windows 11 x64（10.0.26300）；Windows 10 x64 亦可（最低 Windows 10 1809，受 Qt 6 限制） |
+| 架构 | x64（脚本固定调用 `vcvars64.bat`，未提供 32 位 / ARM 构建） |
+| 编译器 | Visual Studio 2022 Community 17.14，MSVC 14.44.35207（`_MSC_VER` 1944），C++17（最低 C++17） |
+| Qt | 6.10.1 `msvc2022_64`（最低 6.5；需要 Core / Widgets / LinguistTools / Test / ZlibPrivate / Sql 组件） |
+| CMake | 4.3.2（最低 3.25，见 `CMakeLists.txt` 与 `CMakePresets.json`） |
+| Ninja | 1.13.2（仅 `ninja-*` 预设需要；`vs2022` 预设走 Visual Studio 生成器，不需要 Ninja） |
+| Windows SDK | 随 Visual Studio 安装的 Windows 10/11 SDK（`vcvars64.bat` 自动注入） |
+| 可选依赖 | GEOS（实测 `D:\geos\build`）、SQLite（实测 `D:\anaconda3\Library`）、SpatiaLite（实测 `D:\QGIS\bin`）、PostgreSQL + PostGIS（未设时对应能力降级，见下文环境变量表） |
+
+约束与注意事项：
+
+- **仅验证 MSVC 工具链**：未在 MinGW / Clang / Linux / macOS 上构建或测试；`scripts\*.bat` 依赖 `vswhere.exe` 自动探测 Visual Studio 并调用 `vcvars64.bat`（可用 `VCVARS_DIR` 手动覆盖）。
+- **Qt 与编译器必须配套**：Qt 要用 `msvc2022_64` 套件，并与编译器 ABI 一致；插件与主程序还须同一 Qt 版本、同一 MSVC 工具集（`_MSC_VER` 一致），否则加载时会被拒绝或崩溃，见[插件开发指南](docs/plugin-development.md)。
+- **所有依赖都是本地安装**：仓库不保存任何机器绝对路径，路径全部经环境变量（`OSM_QT_ROOT` 等）注入，见下文。
+
 仓库根目录提供了一组脚本，不写死任何机器路径：克隆后至少设置 `OSM_QT_ROOT`（指向 Qt 安装目录），Visual Studio 位置由脚本自动探测，不用手动进 MSVC 环境、不用手填 Qt 路径：
 
 ```bat
