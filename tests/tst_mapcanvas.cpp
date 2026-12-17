@@ -60,6 +60,7 @@ private slots:
     void transparentLineBatchMatchesOriginalComposition();
     void rapidInteractionKeepsLatestView();
     void overviewAcrossGreenwichAndLayerMasks();
+    void comparisonOverviewKeepsBothVersionColors();
     void largeScenePublishesOverviewBeforeDetail();
     void browserFileDropSignalsPath();
     void contextMenuPicksUnderCursor();
@@ -420,6 +421,72 @@ void TstMapCanvas::overviewAcrossGreenwichAndLayerMasks()
     request.latestRevision = std::make_shared<std::atomic<quint64>>(2);
     request.revision = 1;
     QVERIFY(app::renderMapOverview(request).image.isNull());
+}
+
+void TstMapCanvas::comparisonOverviewKeepsBothVersionColors()
+{
+    using Version = app::MapSceneLayer::Version;
+    const QColor blue("#3366cc"), orange("#cc6600");
+    const auto layer = [&](Version version, const QColor &ink, double exclusiveY) {
+        auto scene = std::make_shared<app::MapScene>();
+        scene->bounds = {true, 0, 0, 100, 180};
+        app::MapFeature road;
+        road.path.moveTo(10, 16);
+        road.path.lineTo(170, 16);
+        road.path.moveTo(26, 30);
+        road.path.lineTo(26, 88);
+        road.path.moveTo(55, exclusiveY);
+        road.path.lineTo(145, exclusiveY);
+        road.bounds = road.path.boundingRect();
+        scene->features.fill(road, 16001);
+
+        auto style = std::make_shared<app::LayerStyle>();
+        style->customized = true;
+        style->mode = app::SymbolMode::Single;
+        style->single.stroke = ink;
+        return app::MapSceneLayer{QString(), scene, 2, style, 0, version};
+    };
+    const auto before = layer(Version::Before, blue, 46);
+    const auto after = layer(Version::After, orange, 66);
+    app::MapRenderRequest request;
+    request.size = QSize(180, 100);
+    request.adaptiveDetail = true;
+
+    for (const double ratio : {1.0, 2.0}) {
+        request.devicePixelRatio = ratio;
+        request.fileLayers = {before};
+        const auto oldImage = app::renderMapOverview(request).image;
+        request.fileLayers = {after};
+        const auto newImage = app::renderMapOverview(request).image;
+        request.fileLayers = {after, before};
+        const auto overlay = app::renderMapOverview(request).image;
+        QVERIFY(!overlay.isNull());
+        QCOMPARE(oldImage.size(), overlay.size());
+        QCOMPARE(newImage.size(), overlay.size());
+
+        std::array<int, 2> bluePixels{}, orangePixels{};
+        for (int y = 0; y < overlay.height(); ++y) {
+            for (int x = 0; x < overlay.width(); ++x) {
+                const auto previous = oldImage.pixel(x, y);
+                const auto revised = newImage.pixel(x, y);
+                const auto combined = overlay.pixel(x, y);
+                if (qAlpha(previous) && qAlpha(revised)) {
+                    QVERIFY(combined == blue.rgb() || combined == orange.rgb());
+                    const int orientation = y < 24 * ratio ? 0 : 1;
+                    if (combined == blue.rgb())
+                        ++bluePixels[orientation];
+                    else
+                        ++orangePixels[orientation];
+                } else {
+                    QCOMPARE(combined, qAlpha(previous) ? previous : revised);
+                }
+            }
+        }
+        for (const int orientation : {0, 1}) {
+            QVERIFY(bluePixels[orientation] > 0);
+            QVERIFY(orangePixels[orientation] > 0);
+        }
+    }
 }
 
 void TstMapCanvas::largeScenePublishesOverviewBeforeDetail()

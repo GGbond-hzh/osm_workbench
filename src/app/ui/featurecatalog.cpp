@@ -445,14 +445,13 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              "读取源文件；处理后的坐标数据可按 OSMX 或 JSON 另存，源文件不改动。"),
           tr("批次 CSV 报告（每图层质量、检查数、清洗量、耗时与输出路径）+ 可选处理后图层"),
           { QStringLiteral("src/app/ui"), QStringLiteral("src/core") }));
-    add(D(F(QStringLiteral("job4.compare.diff"), tr("数据对比…"), g4, Plan, J4,
+    add(D(F(QStringLiteral("job4.compare.diff"), tr("数据对比…"), g4, Impl, J4,
              {}, {}, 20),
           tr("对比两个版本数据，列出新增 / 删除 / 修改的要素"),
-          tr("以要素 ID 为主键做集合运算得到新增与删除；ID 相同但标签不同的进入"
-             "逐键比较得到修改项；几何变化用长度、面积、坐标位移量量化。结果以"
-             "三色（增 / 删 / 改）表格呈现，并叠加到地图画布，支持导出差异补丁。"),
-          tr("差异清单表 + 三色地图叠加 + 变更统计摘要"),
-          { QStringLiteral("src/core/diff"), QStringLiteral("src/app/ui") }));
+          tr("按类型与 OSM ID 匹配节点、路径和关系，比较标签、坐标与有序引用。"
+             "地图可叠加或切换蓝色旧版与橙色新版，支持查看属性、定位移动点和导出 CSV。"),
+          tr("差异清单、蓝橙叠加地图、修改前后详情、CSV 报告"),
+          { QStringLiteral("src/core/algo/diff"), QStringLiteral("src/app/datacomparison.cpp") }));
     add(D(F(QStringLiteral("job4.perf.config"), tr("性能优化配置…"), g4, Plan, J4,
              {}, {}, 30),
           tr("集中配置影响解析与导出性能的参数"),

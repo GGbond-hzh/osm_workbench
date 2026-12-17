@@ -114,7 +114,7 @@ MapRenderFrame renderMapFrame(const MapRenderRequest &request, MapProgress progr
             if (obsolete(request))
                 return {};
             const auto &feature = scene.features[index];
-            if (!(layers & (1 << feature.layer)))
+            if (!(layers & (1 << feature.layer)) || !file.includesFeature(feature))
                 continue;
             const auto &b = feature.bounds;
             if (b.right() < visible.left() || b.left() > visible.right()
@@ -170,12 +170,12 @@ MapRenderFrame renderMapFrame(const MapRenderRequest &request, MapProgress progr
             painter.setPen(Qt::NoPen);
             painter.setBrush(pointColor);
             for (int index : candidates) {
-            if ((++visited & 255) == 0)
-                publish();
+                if ((++visited & 255) == 0)
+                    publish();
                 if (obsolete(request))
                     return {};
                 const auto point = scene.points[index];
-                if (!visible.contains(point))
+                if (!file.includesPoint(index) || !visible.contains(point))
                     continue;
                 const auto pixel = request.transform.map(point);
                 // Keep dense vertex clouds legible without changing picking or
@@ -215,6 +215,17 @@ MapRenderFrame renderMapFrame(const MapRenderRequest &request, MapProgress progr
 
 void MapRenderWorker::render(MapRenderRequest request)
 {
+    if (request.adaptiveDetail) {
+        auto frame = renderMapOverview(request);
+        if (obsolete(request))
+            return;
+        if (frame.image.isNull())
+            frame = renderMapFrame(request);
+        if (!frame.image.isNull() && !obsolete(request))
+            emit rendered(std::move(frame));
+        return;
+    }
+
     qsizetype count = request.scene ? request.scene->features.size() : 0;
     for (const auto &file : request.fileLayers)
         if (file.scene)
