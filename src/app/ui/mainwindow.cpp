@@ -422,13 +422,11 @@ void MainWindow::buildMenus()
     editMenu->addAction(m_actions.value(QStringLiteral("edit.copy")));
     editMenu->addAction(m_actions.value(QStringLiteral("edit.paste")));
     editMenu->addAction(m_actions.value(QStringLiteral("edit.delete")));
-    editMenu->addAction(m_actions.value(QStringLiteral("edit.selectall")));
     editMenu->addSeparator();
     editMenu->addAction(m_actions.value(QStringLiteral("edit.find")));
     auto *drawMenu = editMenu->addMenu(tr("绘制要素"));
     for (const auto &id : {"tool.node", "tool.road", "tool.area"})
         drawMenu->addAction(m_actions.value(QString::fromLatin1(id)));
-    editMenu->addAction(m_actions.value(QStringLiteral("edit.preferences")));
 
     // ---------------- 视图 ----------------
     QMenu *viewMenu = bar->addMenu(tr("视图"));

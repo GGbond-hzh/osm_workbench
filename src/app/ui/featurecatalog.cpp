@@ -2,7 +2,7 @@
 // featurecatalog.cpp —— 功能目录的全部条目
 // 所属：src/app/ui（osm_workbench 可执行目标）
 //
-// 作用：实现 FeatureCatalog::all()（一张 48 条目的静态表）、find()、byJob()
+// 作用：实现 FeatureCatalog::all()（一张 46 条目的静态表）、find()、byJob()
 //       与若干显示名转换。
 // 思路：用两个小助手——F() 填「界面相关字段」，D() 填「说明文档字段」——
 //       让每条记录保持 2~4 行的可读性。已实现条目集中在文件/视图/帮助，
@@ -200,12 +200,6 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
           tr("确认后执行：节点会从引用路径中摘掉（闭合路径保持闭合、拒绝使路径失效）；"
              "路径会连带清掉只属于它且无标签的节点；仍被关系引用的要素拒绝删除。"),
           tr("工作区要素删除，导出左侧勾选文件保存"), { QStringLiteral("src/app/editmodel.cpp") }));
-    add(D(F(QStringLiteral("edit.selectall"), tr("全选"), kEdit, Plan, Editor, {}, {}, 70,
-             QKeySequence::SelectAll),
-          tr("选中当前图层内的全部要素"),
-          tr("按当前图层过滤与查询条件生成选择集，选择集以要素 ID 集合表示，"
-             "与画布高亮联动。"),
-          tr("当前选择集"), { QStringLiteral("src/core/edit") }));
     add(D(F(QStringLiteral("edit.find"), tr("查找要素…"), kEdit, Impl, Editor, {}, {}, 80,
              QKeySequence::Find),
           tr("按名称 / ID / 标签键值查找要素，并缩放到命中的地物"),
@@ -213,12 +207,6 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              "name:en/ref），纯数字按 ID 精确查，`key=value` 按标签键值查。命中多条时"
              "用 ▲/▼ 循环跳转，每次跳转都把视野缩放到该要素并选中它。只搜当前活动图层。"),
           tr("查找栏 + 画布定位与高亮"), { QStringLiteral("src/app/featuresearch.cpp") }));
-    add(D(F(QStringLiteral("edit.preferences"), tr("首选项…"), kEdit, Plan, J4, {}, {}, 90,
-             QKeySequence(Qt::CTRL | Qt::Key_Comma)),
-          tr("配置默认坐标系、主题、语言、自动化等全局偏好"),
-          tr("用 QSettings 分组持久化；界面用 QTabWidget 分页（通用 / 解析 / 导出 / "
-             "性能 / 编辑）。修改后立即生效并广播给各面板。"),
-          tr("保存在注册表/配置文件中的偏好设置"), { QStringLiteral("src/app/ui") }));
 
     // ------------------------------------------------------------------
     // 视图
