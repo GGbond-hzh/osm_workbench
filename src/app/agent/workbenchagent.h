@@ -12,8 +12,7 @@ class AppController;
 namespace app {
 class MapCanvasWidget;
 
-// Only these capabilities can be expressed. File writes, deletion, data edits,
-// shell execution and remote calls have no execution path in this registry.
+// Native tools and commands contributed by successfully initialized plugins.
 class WorkbenchAgent {
 public:
     using Dispatch = std::function<void(const QString &)>;
@@ -23,7 +22,7 @@ public:
     QJsonObject call(const QString &id, const QJsonObject &arguments = {}) const;
 
 private:
-    enum class Effect { Read, View, Edit, File, Dialog };
+    enum class Effect { Read, View, Edit, File, Plugin };
     struct Tool {
         QString id;
         QString title;
@@ -33,6 +32,9 @@ private:
         QJsonObject inputs{};
         // Short description for planners / MCP clients: what the tool reads or does.
         QString summary;
+        QString command{};
+        QString providerFile{};
+        QString method{};
     };
     bool available(const Tool &tool) const;
     const Tool *lookup(const QString &id) const;

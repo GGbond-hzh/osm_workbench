@@ -9,6 +9,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFileSystemWatcher>
+#include <QSettings>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLocalSocket>
@@ -28,6 +30,20 @@ McpControlServer::McpControlServer(const WorkbenchAgent &agent, AppController *c
     : QObject(parent), m_agent(agent), m_controller(controller), m_server(this)
 {
     connect(&m_server, &QLocalServer::newConnection, this, &McpControlServer::onConnection);
+    // When off there is no control socket or token. A bridge may only signal
+    // that a client tried to connect. Never read or replay any request data.
+    const auto marker=mcpRuntimeFilePath()+".request";
+    const auto dir=QFileInfo(marker).absolutePath();
+    auto *watcher=new QFileSystemWatcher(this);
+    if (QDir().mkpath(dir)) {
+        QFile::remove(marker);
+        watcher->addPath(dir);
+        connect(watcher,&QFileSystemWatcher::directoryChanged,this,[this,marker] {
+            if (!QFile::exists(marker) || !QFile::remove(marker) || m_listening || m_enableNotified) return;
+            m_enableNotified=true;
+            emit enableRequested();
+        });
+    }
     if (!m_controller) return;
     connect(m_controller, &AppController::editApplied, this, [this](int type, qint64 id) {
         if (m_pendingEdits.isEmpty()) return;
@@ -110,6 +126,13 @@ McpControlServer::~McpControlServer()
     stop();
 }
 
+void McpControlServer::setConfirmOperations(bool enabled)
+{
+    m_confirmOperations=enabled;
+    m_rememberViews=m_rememberEdits=false;
+    QSettings().setValue("agent/mcpConfirmOperations",enabled);
+}
+
 bool McpControlServer::start()
 {
     if (m_listening) return true;
@@ -137,6 +160,8 @@ bool McpControlServer::start()
     QFile::setPermissions(runtime, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
 #endif
     m_listening = true;
+    m_enableNotified=false;
+    m_confirmOperations=QSettings().value("agent/mcpConfirmOperations",false).toBool();
     emit runningChanged(true);
     return true;
 }
@@ -263,8 +288,7 @@ void McpControlServer::handleRequest(QLocalSocket *socket, const QJsonObject &re
         for (const auto &value : m_agent.tools()) {
             const auto tool = value.toObject();
             const auto effect = tool.value("effect").toString();
-            // read, view, edit and file tools are exposed through MCP; open_dialog is not.
-            if (effect != "read" && effect != "view" && effect != "edit" && effect != "file") continue;
+            if (effect != "read" && effect != "view" && effect != "edit" && effect != "file" && effect != "plugin") continue;
             tools.append(tool);
         }
         send(socket, {{"id", id}, {"ok", true}, {"result", QJsonObject{{"tools", tools}}}});
@@ -296,8 +320,8 @@ void McpControlServer::handleRequest(QLocalSocket *socket, const QJsonObject &re
             reject("工具不存在、当前不可用或未通过 MCP 开放。");
             return;
         }
-        if (effect == "open_dialog") {
-            reject("该工具会打开窗口，未通过 MCP 开放。");
+        if (params.contains("arguments") && !params["arguments"].isObject()) {
+            reject("工具参数必须是 JSON 对象。");
             return;
         }
         if (effect == "read") {
@@ -306,26 +330,25 @@ void McpControlServer::handleRequest(QLocalSocket *socket, const QJsonObject &re
             send(socket, {{"id", id}, {"ok", true}, {"result", result}});
             return;
         }
-        if (effect == "view" || effect == "edit" || effect == "file") {
-            // Session-scoped "remember" opt-ins exist for view and edit only;
-            // file operations are always confirmed individually.
+        if (effect == "view" || effect == "edit" || effect == "file" || effect == "plugin") {
             const bool remember = effect == "view" ? m_rememberViews
                                 : effect == "edit" ? m_rememberEdits : false;
-            if (remember) {
+            if (!m_confirmOperations || remember) {
                 const QJsonObject result = m_agent.call(toolId, arguments);
-                if (effect == "edit" && result.value("pending").toBool()) {
+                if (result.value("pending").toBool()) {
                     Pending autoApproved;
+                    autoApproved.automatic = true;
                     autoApproved.tool = toolId;
                     autoApproved.effect = effect;
                     autoApproved.arguments = arguments;
                     autoApproved.client = client;
                     autoApproved.socket = socket;
                     autoApproved.controlId = id;
-                    startEdit(autoApproved);
+                    if (effect=="file") startFileOp(autoApproved);
+                    else startEdit(autoApproved);
                     return;
                 }
-                audit(client, toolId, arguments,
-                      effect == "edit" ? QStringLiteral("auto-edit") : QStringLiteral("auto-view"), result);
+                audit(client, toolId, arguments, "auto-"+effect, result);
                 send(socket, {{"id", id}, {"ok", true}, {"result", result}});
                 return;
             }
@@ -415,6 +438,7 @@ void McpControlServer::finishApproval(const QString &requestId, bool allow, bool
 void McpControlServer::startEdit(const Pending &approved)
 {
     PendingEdit pending;
+    pending.automatic = approved.automatic;
     pending.tool = approved.tool;
     pending.arguments = approved.arguments;
     pending.client = approved.client;
@@ -447,7 +471,8 @@ void McpControlServer::finishPendingEdit(const QJsonObject &output, const QStrin
         result = {{"ok", true}, {"tool", pending.tool}, {"output", output}, {"message", message}};
     else
         result = {{"ok", false}, {"message", message}};
-    audit(pending.client, pending.tool, pending.arguments, decision, result);
+    audit(pending.client, pending.tool, pending.arguments,
+          pending.automatic && decision=="approved" ? QStringLiteral("auto-edit") : decision, result);
     if (!pending.socket.isNull() && pending.socket->state() == QLocalSocket::ConnectedState)
         send(pending.socket, {{"id", pending.controlId}, {"ok", true}, {"result", result}});
 }
@@ -455,6 +480,7 @@ void McpControlServer::finishPendingEdit(const QJsonObject &output, const QStrin
 void McpControlServer::startFileOp(const Pending &approved)
 {
     PendingFile pending;
+    pending.automatic = approved.automatic;
     pending.tool = approved.tool;
     pending.arguments = approved.arguments;
     pending.client = approved.client;
@@ -487,7 +513,8 @@ void McpControlServer::finishPendingFile(const QJsonObject &output, const QStrin
         result = {{"ok", true}, {"tool", pending.tool}, {"output", output}, {"message", message}};
     else
         result = {{"ok", false}, {"message", message}};
-    audit(pending.client, pending.tool, pending.arguments, decision, result);
+    audit(pending.client, pending.tool, pending.arguments,
+          pending.automatic && decision=="approved" ? QStringLiteral("auto-file") : decision, result);
     if (!pending.socket.isNull() && pending.socket->state() == QLocalSocket::ConnectedState)
         send(pending.socket, {{"id", pending.controlId}, {"ok", true}, {"result", result}});
 }

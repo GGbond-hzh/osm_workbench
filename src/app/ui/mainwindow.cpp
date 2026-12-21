@@ -816,6 +816,27 @@ void MainWindow::buildDocks()
         [this](const QString &id) { triggerFeature(id); });
     m_mcpServer = new McpControlServer(*m_workbenchAgent, m_ctrl, this);
     m_mcpServer->setObjectName(QStringLiteral("McpControlServer"));
+    connect(m_mcpServer,&McpControlServer::enableRequested,this,[this] {
+        if (m_mcpServer->isRunning() || findChild<QDialog *>("McpSettingsDialog")) return;
+        auto *box=new QMessageBox(QMessageBox::Question,tr("MCP 服务已关闭"),
+            tr("有本机客户端尝试连接。是否开启 MCP？\n开启后，已认证的本机客户端可读取地图、编辑或删除地物、操作文件和调用插件。%1\n此次请求未执行，请在开启后重试。")
+                .arg(QSettings().value("agent/mcpConfirmOperations",false).toBool()
+                     ? tr("已启用逐次确认。") : tr("默认不再逐次确认。")),
+            QMessageBox::NoButton,this);
+        box->setObjectName("McpEnablePrompt");
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        auto *enable=box->addButton(tr("开启 MCP"),QMessageBox::AcceptRole);
+        box->setDefaultButton(box->addButton(tr("暂不开启"),QMessageBox::RejectRole));
+        connect(m_mcpServer,&McpControlServer::runningChanged,box,[box](bool running){
+            if (running) box->close();
+        });
+        connect(box,&QMessageBox::buttonClicked,this,[this,enable](QAbstractButton *button){
+            if (button!=enable) return;
+            if (m_mcpServer->start()) QSettings().setValue("agent/mcpEnabled",true);
+            else showMcpSettings();
+        });
+        box->show();
+    });
     connect(m_mcpServer, &McpControlServer::approvalRequested, this,
             [this](const QJsonObject &request) {
         m_mcpApprovals.append(request);

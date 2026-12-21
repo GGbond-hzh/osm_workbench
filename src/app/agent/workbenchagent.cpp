@@ -4,6 +4,11 @@
 #include "osmfileutil.h"
 #include "plugin/pluginmanager.h"
 #include "plugin/referencegallery.h"
+#include "plugin/mcptools.h"
+#include "agent/mcpcommon.h"
+#include <QCryptographicHash>
+#include <QRegularExpression>
+#include <QSet>
 #include "ui/actionregistry.h"
 #include "ui/widgets/mapcanvaswidget.h"
 
@@ -155,8 +160,7 @@ WorkbenchAgent::WorkbenchAgent(AppController *ctrl, MapCanvasWidget *map,
         {"properties",QJsonObject{{"lon",numberField()},{"lat",numberField()}}},
         {"required",QJsonArray{"lon","lat"}}};
     const QJsonObject coordinatesSchema = arrayOf(coordinateItem);
-    // The explicit adapter list is deliberately smaller than the feature menu.
-    // A plugin cannot opt itself in by choosing an inviting action title.
+    // Native tools and the legacy reference-gallery adapter keep stable ids.
     catalog = {
         {"selection.read", "查看选区",
          Effect::Read, {{"id","string"},{"type","string"},{"layerId","string"},{"name","string"}}, {}, {},
@@ -251,16 +255,48 @@ WorkbenchAgent::WorkbenchAgent(AppController *ctrl, MapCanvasWidget *map,
         {"loomscape.attach", "关联本地图片", Effect::File,
          {{"hash","string"},{"added","boolean"}}, "org.osmworkbench.loomscape",
          {{"layerId","string"},{"type","string"},{"id","string"},{"path","string"}},
-         "将用户指定的本地图片绝对路径关联到当前地物。先调用 selection.read，需确认，不覆盖已有标注。"},
+         "将用户指定的本地图片绝对路径关联到当前地物。先调用 selection.read，不覆盖已有标注。"},
         {"loomscape.link", "复用已关联图片", Effect::Edit,
          {{"hash","string"},{"added","boolean"}}, "org.osmworkbench.loomscape",
          {{"layerId","string"},{"type","string"},{"id","string"},{"hash","string"}},
          "将 loomscape.gallery 返回的图片 hash 关联到同图层当前选中的地物，不修改原关联。"},
-        {"org.example.demo.hello", "示例插件打招呼",
-         Effect::Dialog, dialog, "org.example.demo", {}, "打开示例插件的问候对话框。"},
-        {"org.osmworkbench.spatial.tools", "打开空间分析",
-         Effect::Dialog, dialog, "org.osmworkbench.spatial", {}, "打开空间分析工具箱窗口。"}
     };
+    QSet<QString> names;
+    for (const auto &tool : catalog) names.insert(mcpToolName(tool.id));
+    auto add = [&](Tool tool) {
+        static const QRegularExpression valid("^[A-Za-z0-9_-]{1,64}$");
+        QString name=mcpToolName(tool.id);
+        if (!valid.match(name).hasMatch() || names.contains(name)) {
+            const auto key=(tool.plugin+"/"+tool.command+"/"+tool.method).toUtf8();
+            name="plugin_"+QString::fromLatin1(QCryptographicHash::hash(key,QCryptographicHash::Sha256).toHex().left(24));
+            if (names.contains(name)) return;
+            tool.id=name;
+        }
+        names.insert(name);
+        catalog.append(tool);
+    };
+    auto ids=commands.keys();
+    ids.sort();
+    const auto &registry=ActionRegistry::instance();
+    for (const auto &entry : PluginManager::instance().entries()) {
+        if (entry.status!=PluginManager::Status::Loaded || !entry.instance || entry.id.isEmpty()) continue;
+        for (const auto &id : ids) {
+            if (registry.ownerFile(id)!=entry.file || !registry.hasHandler(id)) continue;
+            auto *action=commands.value(id);
+            if (!action) continue;
+            add({id,action->text(),Effect::Plugin,dialog,entry.id,{},
+                 action->statusTip()+" 调用插件已注册的命令，可能打开交互窗口。",id,entry.file});
+        }
+        auto *provider=dynamic_cast<core::plugin::McpToolsV1 *>(entry.instance.data());
+        if (!provider) continue;
+        QSet<QString> methods;
+        for (const auto &spec : provider->mcpTools()) {
+            if (spec.name.isEmpty() || methods.contains(spec.name)) continue;
+            methods.insert(spec.name);
+            add({entry.id+"."+spec.name,spec.title,Effect::Plugin,spec.outputs,entry.id,
+                 spec.inputs,spec.description,{},entry.file,spec.name});
+        }
+    }
 }
 
 static core::plugin::ReferenceGalleryV1 *galleryProvider()
@@ -281,15 +317,18 @@ bool WorkbenchAgent::available(const Tool &tool) const
     if (tool.id=="selection.select") return true;
     if (tool.id=="view.center") return true;
     if (tool.id=="selection.focus") return canvas->selectedElement().valid();
-    const bool gallery = tool.plugin=="org.osmworkbench.loomscape";
-    const auto command = gallery ? QStringLiteral("org.osmworkbench.loomscape.bind") : tool.id;
+    const bool gallery = tool.plugin=="org.osmworkbench.loomscape" && tool.effect!=Effect::Plugin;
+    const auto command = gallery ? QStringLiteral("org.osmworkbench.loomscape.bind")
+                                 : tool.command.isEmpty() ? tool.id : tool.command;
     auto *action = actions.value(command);
-    if (!action || !action->isEnabled()) return false;
+    if (tool.method.isEmpty() && (!action || !action->isEnabled())) return false;
     if (tool.plugin.isEmpty()) return tool.effect==Effect::View;
 
     const auto &registry = ActionRegistry::instance();
-    const auto owner = registry.ownerFile(command);
-    if (!registry.hasHandler(command) || owner.isEmpty() || !QFileInfo(owner).isFile()) return false;
+    const auto owner = tool.method.isEmpty() ? registry.ownerFile(command) : tool.providerFile;
+    if (tool.method.isEmpty() && !registry.hasHandler(command)) return false;
+    if (owner.isEmpty() || !QFileInfo(owner).isFile() ||
+        (!tool.providerFile.isEmpty() && owner!=tool.providerFile)) return false;
     // The manager retains DLLs until exit. Revoke the Agent's capability as soon
     // as the normal settings dialog marks a file for removal or disables it.
     const QSettings settings;
@@ -302,7 +341,7 @@ bool WorkbenchAgent::available(const Tool &tool) const
         return provider && provider->galleryReady();
     }
     for (const auto &entry : manager.entries()) {
-        if (entry.file==owner && entry.id==tool.plugin && entry.status==PluginManager::Status::Loaded)
+        if (entry.file==owner && entry.id==tool.plugin && entry.instance && entry.status==PluginManager::Status::Loaded)
             return true;
     }
     return false;
@@ -323,7 +362,7 @@ QJsonArray WorkbenchAgent::tools() const
         const char *effect = tool.effect==Effect::Read ? "read" :
                              tool.effect==Effect::View ? "view" :
                              tool.effect==Effect::Edit ? "edit" :
-                             tool.effect==Effect::File ? "file" : "open_dialog";
+                             tool.effect==Effect::File ? "file" : "plugin";
         items.append(QJsonObject{{"id",tool.id}, {"title",tool.title},
             {"summary",tool.summary},
             {"source",tool.plugin.isEmpty() ? QString("native") : tool.plugin},
@@ -347,7 +386,22 @@ QJsonObject WorkbenchAgent::call(const QString &id, const QJsonObject &arguments
     if (controller->busy() && id!="edit.state") return error("工作区正忙，请稍后重试。");
     QJsonObject output;
     QString message;
-    if (tool->plugin=="org.osmworkbench.loomscape") {
+    if (tool->effect==Effect::Plugin) {
+        if (tool->method.isEmpty()) {
+            dispatch(tool->command);
+            output={{"command",tool->command},{"dispatched",true}};
+        } else {
+            core::plugin::McpToolsV1 *provider=nullptr;
+            for (const auto &entry : PluginManager::instance().entries())
+                if (entry.file==tool->providerFile && entry.id==tool->plugin)
+                    provider=dynamic_cast<core::plugin::McpToolsV1 *>(entry.instance.data());
+            if (!provider) return error("插件工具已不可用。");
+            const auto failure=provider->callMcp(tool->method,arguments,output);
+            if (!failure.isEmpty()) return error(failure);
+            if (!matchesSchema(output,schema(tool->outputs))) return error("插件返回值不符合工具声明。");
+        }
+        message="已调用插件 · "+tool->title;
+    } else if (tool->plugin=="org.osmworkbench.loomscape") {
         auto *provider = galleryProvider();
         if (!provider) return error("图库不可用。");
         const auto failure = provider->galleryCall(id,arguments,output);
@@ -781,10 +835,6 @@ QJsonObject WorkbenchAgent::call(const QString &id, const QJsonObject &arguments
         dispatch(id);
         output = {{"zoom",canvas->zoom()}};
         message = QString("%1 · 当前缩放 %2").arg(tool->title).arg(canvas->zoom(),0,'g',4);
-    } else if (tool->effect==Effect::Dialog) {
-        dispatch(id);
-        output = {{"command",id},{"dispatched",true}};
-        message = "已调用插件入口 · "+tool->title;
     } else return error("工具尚未实现。");
     return {{"ok",true},{"tool",id},{"output",output},{"message",message}};
 }

@@ -351,6 +351,15 @@ if(WIN32)
 endif()
 add_dependencies(tst_projectworkflow osm_workbench)
 add_test(NAME tst_projectworkflow COMMAND tst_projectworkflow -platform offscreen)
+add_library(mcp_fixture MODULE mcp_fixture.cpp)
+set_target_properties(mcp_fixture PROPERTIES AUTOMOC ON
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-mcp-plugins"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-mcp-plugins")
+target_link_libraries(mcp_fixture PRIVATE osm_core Qt6::Core)
+add_dependencies(tst_projectworkflow mcp_fixture)
+add_test(NAME tst_mcp_plugin COMMAND tst_projectworkflow -platform offscreen genericMcpPlugin)
+set_tests_properties(tst_mcp_plugin PROPERTIES
+    ENVIRONMENT "OSM_TEST_MCP_MODULES=$<TARGET_FILE_DIR:mcp_fixture>" TIMEOUT 35)
 set(OSM_AGENT_TEST_PLUGIN_DIR "" CACHE PATH "Trusted directory containing the demo and spatial test DLLs")
 if(WIN32 AND OSM_AGENT_TEST_PLUGIN_DIR)
     add_test(NAME tst_agent_external COMMAND tst_projectworkflow -platform offscreen agentExternalPlugins)

@@ -28,15 +28,9 @@ McpSettingsDialog::McpSettingsDialog(McpControlServer *server, QWidget *parent)
     title->setFont(bold);
     layout->addWidget(title);
     auto *description = new QLabel(tr(
-        "开启后，WorkBuddy 等支持 MCP 的本机客户端可以通过 osm_workbench.exe --mcp 读取工作区、图层、选区与质检摘要，"
-        "检索并定位地物，调整地图视图或获取画布截图，也可以在确认后编辑工作区数据（新建/移动/改标签/删除/撤销重做），"
-        "并新建空白 OSM 文件图层或把图层导出为 .osm 等文件。\n\n"
-        "· 仅在本机命名管道 / 域套接字监听，每次连接需携带随机令牌；\n"
-        "· 只读工具自动执行；缩放、定位等视图类操作会弹窗请求确认；\n"
-        "· 编辑类操作每次单独弹窗确认（可选本次运行内记住编辑许可），只修改工作区（可撤销），不会覆盖源文件；\n"
-        "· 新建/导出文件每次单独弹窗确认，不会覆盖已有文件；\n"
-        "· 不开放执行外部程序与打开插件窗口；\n"
-        "· 所有外部调用都会写入审计日志。"), this);
+        "开启后，已认证的本机客户端默认可以直接读取地图、调整视图、编辑或删除地物、新建或导出文件，并调用已加载插件的注册命令。\n\n"
+        "请只加载可信插件。插件命令可能打开自己的操作窗口或修改数据。所有调用保留审计记录。"
+        "服务关闭时，首次连接只提示一次，不执行请求。"), this);
     description->setObjectName("McpSettingsDescription");
     description->setWordWrap(true);
     description->setTextFormat(Qt::PlainText);
@@ -45,6 +39,11 @@ McpSettingsDialog::McpSettingsDialog(McpControlServer *server, QWidget *parent)
     m_enabled = new QCheckBox(tr("启用 MCP 服务（仅本机）"), this);
     m_enabled->setObjectName("McpSettingsEnabled");
     layout->addWidget(m_enabled);
+    auto *confirm=new QCheckBox(tr("非只读操作逐次确认（默认关闭）"),this);
+    confirm->setObjectName("McpSettingsConfirmOperations");
+    confirm->setChecked(QSettings().value("agent/mcpConfirmOperations",false).toBool());
+    connect(confirm,&QCheckBox::toggled,server,&McpControlServer::setConfirmOperations);
+    layout->addWidget(confirm);
 
     m_status = new QLabel(this);
     m_status->setObjectName("McpSettingsStatus");

@@ -572,6 +572,52 @@ private slots:
         settings.clear();
     }
 
+    void genericMcpPlugin()
+    {
+        const QString root=qEnvironmentVariable("OSM_TEST_MCP_MODULES");
+        if (root.isEmpty() || !QCoreApplication::arguments().contains("genericMcpPlugin"))
+            QSKIP("Dedicated plugin test only");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto runtime=dir.filePath("runtime.json");
+        const auto name="test_generic_"+QString::number(QCoreApplication::applicationPid());
+        qputenv("OSM_WORKBENCH_MCP_RUNTIME_FILE",runtime.toUtf8());
+        qputenv("OSM_WORKBENCH_MCP_SERVER_NAME",name.toUtf8());
+        AppController controller;
+        app::AppPluginHost host(&controller.providerRegistry(),&controller);
+        QCOMPARE(app::PluginManager::instance().loadAll(root,&host),1);
+        app::FeatureCatalog::freeze();
+        app::MainWindow window(&controller);
+        window.show();
+        auto *server=window.findChild<app::McpControlServer *>("McpControlServer");
+        QVERIFY(server && server->start());
+        QSignalSpy approvals(server,&app::McpControlServer::approvalRequested);
+        QFile file(runtime);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto token=QJsonDocument::fromJson(file.readAll()).object().value("token").toString();
+        McpTestClient client;
+        QVERIFY(client.open(name));
+        QVERIFY(client.request("hello",{{"token",token},{"client","fixture"}})["ok"].toBool());
+        auto call=[&](QString tool,QJsonObject args=QJsonObject{}) {
+            return client.request("callTool",{{"name",tool},{"arguments",args}})["result"].toObject();
+        };
+        QVERIFY(call("test_counter_increment")["ok"].toBool());
+        QVERIFY(!call("test_counter_check",{{"expected","1"}})["ok"].toBool());
+        QVERIFY(call("test_counter_check",{{"expected",1}})["output"].toObject()["equal"].toBool());
+        const auto path=dir.filePath("fresh.osm");
+        QVERIFY(call("layer_new",{{"path",path}})["ok"].toBool());
+        QVERIFY(QFile::exists(path));
+        QVERIFY(!call("layer_new",{{"path",path}})["ok"].toBool());
+        QVERIFY(call("edit_begin")["ok"].toBool());
+        QVERIFY(call("edit_end")["ok"].toBool());
+        QCOMPARE(approvals.count(),0);
+        QSettings().setValue("plugins/disabled",QStringList{"test.counter"});
+        QVERIFY(!call("test_counter_increment")["ok"].toBool());
+        QVERIFY(!call("test_counter_check",{{"expected",1}})["ok"].toBool());
+        QVERIFY(!QJsonDocument(client.request("listTools")).toJson().contains("test.counter"));
+        server->stop();
+    }
+
     void loomscapeMcpSession()
     {
         // Run only as an isolated test with an explicit trusted plugin directory.
@@ -623,6 +669,10 @@ private slots:
         },Qt::QueuedConnection);
         auto attach=target;
         attach["path"]=dir.filePath("view.png");
+        QVERIFY(listed().contains("org.osmworkbench.loomscape.bind"));
+        QVERIFY(call("org_osmworkbench_loomscape_bind",{})["ok"].toBool());
+        QCOMPARE(approvals,0);
+        server.setConfirmOperations(true);
         QVERIFY(!call("loomscape.attach",attach)["ok"].toBool());
         QCOMPARE(call("loomscape.gallery",target)["output"].toObject()["count"].toInt(-1),0);
         const auto result=call("loomscape.attach",attach);
@@ -634,6 +684,11 @@ private slots:
         auto link=target;
         link["hash"]=result["output"].toObject()["hash"];
         QVERIFY(call("loomscape.link",link)["ok"].toBool());
+        QCOMPARE(approvals,3);
+        server.setConfirmOperations(false);
+        QVERIFY(call("loomscape.link",link)["ok"].toBool());
+        QVERIFY(call("loomscape.attach",QJsonObject{{"layerId","campus"},{"type","way"},
+                {"id","2"},{"path",dir.filePath("view.png")}})["ok"].toBool());
         QCOMPARE(approvals,3);
         QCOMPARE(call("loomscape.gallery",target)["output"].toObject()["count"].toInt(),1);
         QProcess bridge;
@@ -647,6 +702,7 @@ private slots:
         QVERIFY(rpc(1,"initialize",{{"protocolVersion","2025-06-18"}}).contains("capabilities"));
         bridge.write(mcpRequestLine({{"jsonrpc","2.0"},{"method","notifications/initialized"}}));
         const auto tools=QJsonDocument(rpc(2,"tools/list",{})).toJson();
+        QVERIFY(tools.contains("org_osmworkbench_loomscape_bind"));
         for (const auto &name : {"loomscape_gallery","loomscape_attach","loomscape_link"})
             QVERIFY(tools.contains(name));
         const auto gallery=rpc(3,"tools/call",{{"name","loomscape_gallery"},{"arguments",target}});
@@ -656,6 +712,7 @@ private slots:
         QVERIFY(bridge.waitForFinished(5000));
         QSettings().setValue("plugins/disabled",QStringList{"org.osmworkbench.loomscape"});
         QVERIFY(!listed().contains("loomscape."));
+        QVERIFY(!listed().contains("org.osmworkbench.loomscape.bind"));
         QVERIFY(!call("loomscape.gallery",target)["ok"].toBool());
         QSettings().clear();
     }
@@ -883,6 +940,19 @@ private slots:
         QCOMPARE(summaryResult.value("output").toObject().value("files").toInt(), 1);
         QVERIFY(!window.findChild<QDialog *>("McpApprovalDialog"));
 
+        // Default mode executes immediately. The settings switch restores approvals.
+        QVERIFY(client.request("callTool",{{"name","view.zoomin"}})["result"].toObject()["ok"].toBool());
+        QVERIFY(!window.findChild<QDialog *>("McpApprovalDialog"));
+        bool toggled=false;
+        QTimer::singleShot(0,&window,[&] {
+            auto *dlg=window.findChild<QDialog *>("McpSettingsDialog");
+            if (!dlg) return;
+            auto *toggle=dlg->findChild<QCheckBox *>("McpSettingsConfirmOperations");
+            if (toggle && !toggle->isChecked()) { toggle->click(); toggled=toggle->isChecked(); }
+            dlg->accept();
+        });
+        settingsAction->trigger();
+        QVERIFY(toggled && QSettings().value("agent/mcpConfirmOperations").toBool());
         // TC-17: view tool waits for the approval dialog; deny leaves the zoom untouched.
         const double zoomBefore = canvas->zoom();
         client.send("callTool", {{"name", "view.zoomin"}, {"arguments", QJsonObject{}}});
@@ -987,6 +1057,7 @@ private slots:
     void agentMcpStdioBridge()
     {
         QSettings().clear();
+        QSettings().setValue("agent/mcpConfirmOperations",true);
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
         const QString runtimeFile = temp.filePath("mcp-runtime.json");
@@ -1173,6 +1244,26 @@ private slots:
         const auto offlineResponse = waitForMcpLine(offline, offlineBuffer, 8000);
         QCOMPARE(offlineResponse.value("error").toObject().value("code").toInt(), -32000);
         QVERIFY(offlineResponse.value("error").toObject().value("message").toString().contains("MCP"));
+        QTRY_VERIFY(window.findChild<QMessageBox *>("McpEnablePrompt"));
+        window.findChild<QMessageBox *>("McpEnablePrompt")->reject();
+        QTRY_VERIFY(!window.findChild<QMessageBox *>("McpEnablePrompt"));
+        offline.write(mcpRequestLine({{"jsonrpc","2.0"},{"id",2},{"method","tools/list"}}));
+        QVERIFY(waitForMcpLine(offline,offlineBuffer,8000).contains("error"));
+        QTRY_VERIFY(!QFile::exists(runtimeFile+".request"));
+        QVERIFY(!window.findChild<QMessageBox *>("McpEnablePrompt"));
+        QVERIFY(setMcpEnabled(true));
+        offline.write(mcpRequestLine({{"jsonrpc","2.0"},{"id",3},{"method","tools/list"}}));
+        QVERIFY(waitForMcpLine(offline,offlineBuffer,8000).contains("result"));
+        QVERIFY(!window.findChild<QMessageBox *>("McpEnablePrompt"));
+        QVERIFY(setMcpEnabled(false));
+        offline.write(mcpRequestLine({{"jsonrpc","2.0"},{"id",4},{"method","tools/list"}}));
+        QVERIFY(waitForMcpLine(offline,offlineBuffer,8000).contains("error"));
+        QTRY_VERIFY(window.findChild<QMessageBox *>("McpEnablePrompt"));
+        auto *prompt=window.findChild<QMessageBox *>("McpEnablePrompt");
+        for (auto *button : prompt->buttons())
+            if (prompt->buttonRole(button)==QMessageBox::AcceptRole) { button->click(); break; }
+        QTRY_VERIFY(QFile::exists(runtimeFile));
+        QVERIFY(setMcpEnabled(false));
         offline.closeWriteChannel();
         QVERIFY(offline.waitForFinished(5000));
         QCOMPARE(offline.exitCode(), 0);
@@ -1181,6 +1272,7 @@ private slots:
     void agentMcpEditing()
     {
         QSettings().clear();
+        QSettings().setValue("agent/mcpConfirmOperations",true);
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
         const QString runtimeFile = temp.filePath("mcp-runtime.json");
@@ -1541,6 +1633,7 @@ private slots:
     void agentMcpFiles()
     {
         QSettings().clear();
+        QSettings().setValue("agent/mcpConfirmOperations",true);
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
         const QString runtimeFile = temp.filePath("mcp-runtime.json");

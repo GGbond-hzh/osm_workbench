@@ -72,7 +72,10 @@ void McpApprovalDialog::request(const QJsonObject &request)
              request.value("title").toString(),
              args.isEmpty() ? QStringLiteral("{}") : args);
     QString rememberText;
-    if (file) {
+    if (effect=="plugin") {
+        m_heading->setText(tr("有外部 MCP 客户端请求调用插件"));
+        text += tr("\n\n此命令可能打开插件窗口或修改数据。请确认信任该插件。");
+    } else if (file) {
         text += tr("\n\n此操作会在本机创建或写入文件（不会覆盖已有文件），完成后返回写入结果。");
     } else if (edit) {
         text += tr("\n\n此操作会修改当前文件的编辑数据（可在编辑会话中撤销，不会覆盖源文件）。");

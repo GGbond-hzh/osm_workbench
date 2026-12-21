@@ -17,8 +17,7 @@ class WorkbenchAgent;
 
 // GUI-side endpoint of the local MCP bridge. Listens on a per-user local
 // socket, authenticates each connection with a random token, exposes only
-// read/view/edit tools and asks the user before running any call that changes
-// the view or the workspace data.
+// registered tools. Interactive approvals are optional.
 class McpControlServer : public QObject {
     Q_OBJECT
 public:
@@ -28,6 +27,7 @@ public:
     bool start();
     void stop();
     bool isRunning() const { return m_listening; }
+    void setConfirmOperations(bool enabled);
 
 public slots:
     void answerApproval(const QString &requestId, bool allow, bool rememberViews = false);
@@ -37,6 +37,7 @@ signals:
     void approvalRequested(const QJsonObject &request);
     void approvalFinished(const QString &requestId, bool allowed);
     void runningChanged(bool running);
+    void enableRequested();
 
 private:
     struct Connection {
@@ -45,6 +46,7 @@ private:
         QString client;
     };
     struct Pending {
+        bool automatic = false;
         QString tool;
         QString effect;
         QJsonObject arguments;
@@ -56,6 +58,7 @@ private:
     // An edit tool was approved and submitted; the response waits for the
     // controller's editApplied / editFailed / editReverted / editingChanged.
     struct PendingEdit {
+        bool automatic = false;
         QString tool;
         QJsonObject arguments;
         QString client;
@@ -66,6 +69,7 @@ private:
     // A file tool (layer.new / layer.export) was approved and started; the
     // response waits for exportFinished/exportFailed or filesLoadFinished.
     struct PendingFile {
+        bool automatic = false;
         QString tool;
         QJsonObject arguments;
         QString client;
@@ -94,6 +98,8 @@ private:
     QString m_token;
     QString m_serverName;
     bool m_listening = false;
+    bool m_enableNotified = false;
+    bool m_confirmOperations = false;
     bool m_rememberViews = false;
     bool m_rememberEdits = false;
     quint64 m_nextApproval = 0;

@@ -69,8 +69,7 @@ void McpBridge::handleLine(const QByteArray &raw)
             {"capabilities", QJsonObject{{"tools", QJsonObject{{"listChanged", false}}}}},
             {"serverInfo", QJsonObject{{"name", "osm-workbench"}, {"version", appVersion}}},
             {"instructions", QStringLiteral(
-                "OSM Workbench 本地工作台工具。只读工具自动执行；视图类工具执行前需要用户在应用中确认；"
-                "写数据、导出、删除与打开窗口类操作不通过 MCP 开放。")}});
+                "工作台通过本机 MCP 提供地图、编辑、文件和已加载插件工具。默认直接执行，可在工作台开启逐次确认。")}});
         return;
     }
     if (method == "ping") {
@@ -94,8 +93,6 @@ void McpBridge::handleLine(const QByteArray &raw)
                 const QString title = tool.value("title").toString();
                 if (description.isEmpty()) description = title;
                 else if (!title.isEmpty()) description = title + "：" + description;
-                if (tool.value("effect").toString() == QLatin1String("view"))
-                    description += QStringLiteral("（视图类操作，执行前需要用户在应用中确认）");
                 tools.append(QJsonObject{{"name", name}, {"description", description},
                                          {"inputSchema", tool.value("inputSchema")}});
             }
@@ -106,6 +103,10 @@ void McpBridge::handleLine(const QByteArray &raw)
     if (method == "tools/call") {
         const QString name = params.value("name").toString();
         const QJsonValue argumentsValue = params.value("arguments");
+        if (!argumentsValue.isUndefined() && !argumentsValue.isObject()) {
+            sendError(id,-32602,"工具参数必须是 JSON 对象。");
+            return;
+        }
         const QJsonObject arguments = argumentsValue.isObject() ? argumentsValue.toObject() : QJsonObject{};
         const QString toolId = resolveToolId(name);
         callControl(QStringLiteral("callTool"),
@@ -165,6 +166,8 @@ void McpBridge::callControl(const QString &method, const QJsonObject &params, in
 
     QFile runtime(mcpRuntimeFilePath());
     if (!runtime.open(QIODevice::ReadOnly)) {
+        QFile marker(runtime.fileName()+".request");
+        if (marker.open(QIODevice::WriteOnly|QIODevice::NewOnly)) marker.close();
         done(QJsonObject{{"ok", false}, {"message", QStringLiteral(
             "工作台 MCP 服务未开启：请先在主程序「设置 → MCP 服务…」中启用。")}});
         return;

@@ -1,5 +1,15 @@
 # OSM Workbench 插件开发指南
 
+## MCP 接入
+
+插件通过 `Host::registerFeature` 注册的每个可用命令，会在工作台启动并成功加载插件后自动成为无参数 MCP 工具。客户端刷新 `tools/list` 即可。调用沿用原插件处理器，返回 `command` 和 `dispatched`。如果命令打开对话框，仍需完成插件自己的交互。仅注册数据源不会自动生成操作命令。
+
+例如 `test.counter.increment` 对应 `test_counter_increment`。冲突、超长或包含非法字符的名称会获得带摘要的备用名，以工具列表为准。禁用插件、标记待移除或移除命令处理器后，宿主会在调用时重新核验权限。
+
+需要无界面传入参数并返回结果时，插件可额外继承 [McpToolsV1](../src/core/plugin/mcptools.h)。在 `mcpTools()` 中声明局部名称、标题、描述、输入和输出字段，在 `callMcp()` 中调用插件现有的业务逻辑。返回空字符串表示成功，非空字符串为错误。工具 ID 由插件 ID 和局部名称组成。所有声明字段必填，支持 string、integer、number、boolean 及带 items 的数组和带 properties 的对象。避免在输出中包含凭据。示例见 [mcp_fixture.cpp](../tests/mcp_fixture.cpp)。
+
+在「设置 → MCP 服务…」开启后，已认证客户端默认直接执行插件工具。需要审批时启用「非只读操作逐次确认」。操作前应在插件中校验业务参数和目标状态。
+
 本文面向要为本程序写扩展的开发者。读完后你应该能：从零建一个独立工程、编出一个插件 DLL、
 在主程序里看到并运行自己的命令，或者接入一个新的数据源。
 
