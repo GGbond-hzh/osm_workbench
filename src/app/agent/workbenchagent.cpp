@@ -6,7 +6,6 @@
 
 #include <QAction>
 #include <QFileInfo>
-#include <QRegularExpression>
 #include <QSettings>
 
 namespace app {
@@ -36,18 +35,18 @@ WorkbenchAgent::WorkbenchAgent(AppController *ctrl, MapCanvasWidget *map,
     // The explicit adapter list is deliberately smaller than the feature menu.
     // A plugin cannot opt itself in by choosing an inviting action title.
     catalog = {
-        {"selection.read", {"查看选区","读取选区","查看选中地物","读取选中地物","我选中了什么","查看当前选区"},
+        {"selection.read", "查看选区",
          Effect::Read, {{"id","string"},{"type","string"},{"layerId","string"},{"name","string"}}, {}},
-        {"selection.focus", {"定位选中地物","定位选区","缩放到选区","定位当前选区"},
+        {"selection.focus", "定位选中地物",
          Effect::View, view, {}, identity},
-        {"workspace.summary", {"查看工作区","查看图层","工作区概况"}, Effect::Read,
+        {"workspace.summary", "查看工作区", Effect::Read,
          {{"files","integer"},{"vectors","integer"},{"editing","boolean"}}, {}},
-        {"view.zoomin", {"放大一级","放大地图","放大"}, Effect::View, view, {}},
-        {"view.zoomout", {"缩小一级","缩小地图","缩小"}, Effect::View, view, {}},
-        {"view.zoomfit", {"显示全图","缩放到全图","查看全图"}, Effect::View, view, {}},
-        {"org.example.demo.hello", {"示例插件打招呼","打个招呼","运行示例插件"},
+        {"view.zoomin", "放大一级", Effect::View, view, {}},
+        {"view.zoomout", "缩小一级", Effect::View, view, {}},
+        {"view.zoomfit", "显示全图", Effect::View, view, {}},
+        {"org.example.demo.hello", "示例插件打招呼",
          Effect::Dialog, dialog, "org.example.demo"},
-        {"org.osmworkbench.spatial.tools", {"打开空间分析","打开空间分析插件"},
+        {"org.osmworkbench.spatial.tools", "打开空间分析",
          Effect::Dialog, dialog, "org.osmworkbench.spatial"}
     };
 }
@@ -91,7 +90,7 @@ QJsonArray WorkbenchAgent::tools() const
         if (!available(tool)) continue;
         const char *effect = tool.effect==Effect::Read ? "read" :
                              tool.effect==Effect::View ? "view" : "open_dialog";
-        items.append(QJsonObject{{"id",tool.id}, {"phrases",QJsonArray::fromStringList(tool.phrases)},
+        items.append(QJsonObject{{"id",tool.id}, {"title",tool.title},
             {"source",tool.plugin.isEmpty() ? QString("native") : tool.plugin},
             {"inputSchema",schema(tool.inputs)}, {"outputSchema",schema(tool.outputs)}, {"effect",effect}});
     }
@@ -141,45 +140,63 @@ QJsonObject WorkbenchAgent::call(const QString &id, const QJsonObject &arguments
     } else if (tool->effect==Effect::View) {
         dispatch(id);
         output = {{"zoom",canvas->zoom()}};
-        message = QString("%1 · 当前缩放 %2").arg(tool->phrases.first()).arg(canvas->zoom(),0,'g',4);
+        message = QString("%1 · 当前缩放 %2").arg(tool->title).arg(canvas->zoom(),0,'g',4);
     } else if (tool->effect==Effect::Dialog) {
         dispatch(id);
         output = {{"command",id},{"dispatched",true}};
-        message = "已调用插件入口 · "+tool->phrases.first();
+        message = "已调用插件入口 · "+tool->title;
     } else return error("工具尚未实现。");
     return {{"ok",true},{"tool",id},{"output",output},{"message",message}};
 }
 
-QJsonObject WorkbenchAgent::run(const QString &instruction) const
+QJsonObject WorkbenchAgent::preview(const QStringList &plan) const
 {
-    QString text = instruction.trimmed();
-    text.remove(QRegularExpression("^请(帮我)?"));
-    text.remove(QRegularExpression("[。？！!?]$"));
-    const auto clauses = text.split(QRegularExpression("\\s*(?:，?然后|，?并且|，?并|，?再|，|,)\\s*"));
-    if (clauses.size()>2) return error("一次可执行一条指令，或先读选区再执行一条命令。");
-    QStringList plan;
-    for (auto clause : clauses) {
-        clause = clause.trimmed();
-        if (plan.isEmpty() && clause.startsWith("先")) clause.remove(0,1);
-        QString id;
-        for (const auto &tool : catalog)
-            if (tool.phrases.contains(clause)) { id = tool.id; break; }
-        if (!lookup(id)) return error("无法执行这条指令。请查看可用工具，未做任何更改。");
-        plan.append(id);
+    if (controller->busy()) return error("工作区正忙，请稍后重试。");
+    if (plan.isEmpty() || plan.size()>6) return error("需要 1 到 6 个受支持的步骤。");
+    QJsonArray normalized;
+    QStringList lines;
+    for (int i=0; i<plan.size(); ++i) {
+        const auto &id = plan.at(i);
+        const auto *tool = lookup(id);
+        if (!tool) return error("计划中包含未授权或不可用的工具。");
+        if (tool->effect==Effect::Dialog && i!=plan.size()-1)
+            return error("插件窗口只能在最后一步打开。");
+        if (id=="selection.read" || id=="selection.focus") {
+            const auto selected = canvas->selectedElement();
+            if (!selected.valid() || selected.layer<0 || selected.layer>2)
+                return error("请先在地图上选择一个地物。");
+            if (id=="selection.focus" && (!i || plan.at(i-1)!="selection.read")) {
+                normalized.append("selection.read");
+                lines.append("【只读】查看选区");
+            }
+        }
+        const QString label = tool->effect==Effect::Read ? "只读" :
+                              tool->effect==Effect::View ? "视图" : "插件窗口";
+        normalized.append(id);
+        lines.append(QString("【%1】%2").arg(label,tool->title));
     }
-    if (plan.size()==1 && plan.first()=="selection.focus") plan.prepend("selection.read");
-    if (plan.size()==2 && plan.first()!="selection.read")
-        return error("组合指令需要先读取选区。");
+    if (normalized.size()>6) return error("包含选区读取后超过六步，请缩短指令。");
+    return {{"ok",true},{"steps",normalized},{"message",lines.join("\n")}};
+}
+
+QJsonObject WorkbenchAgent::executePlan(const QStringList &plan) const
+{
+    const auto checked = preview(plan);
+    if (!checked["ok"].toBool()) return checked;
     QJsonArray steps;
     QStringList messages;
-    for (const QString &id : plan) {
+    for (const auto &item : checked["steps"].toArray()) {
+        const auto id = item.toString();
         QJsonObject input;
         if (id=="selection.focus") {
-            input = steps.first().toObject()["output"].toObject();
+            input = steps.last().toObject()["output"].toObject();
             input.remove("name");
         }
         const auto result = call(id,input);
-        if (!result["ok"].toBool()) return result;
+        if (!result["ok"].toBool()) {
+            messages.append(result["message"].toString());
+            return {{"ok",false},{"steps",steps},{"message",messages.join("\n")}};
+        }
         steps.append(result);
         messages.append(result["message"].toString());
     }

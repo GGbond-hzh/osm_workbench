@@ -1,5 +1,6 @@
 #include "appcontroller.h"
 #include "agent/agentdock.h"
+#include "agentmodelstub.h"
 #include "plugin/apppluginhost.h"
 #include "plugin/pluginmanager.h"
 #include "ui/actionregistry.h"
@@ -120,15 +121,15 @@ private slots:
         QVERIFY(canvas);
         const auto &agent = dock->agent();
         auto before = canvas->zoom();
-        QVERIFY(!agent.run("定位选中地物")["ok"].toBool());
-        QVERIFY(!agent.run("查看选区并放大一级")["ok"].toBool());
+        QVERIFY(!agent.executePlan({"selection.focus"})["ok"].toBool());
+        QVERIFY(!agent.executePlan({"selection.read","view.zoomin"})["ok"].toBool());
         QCOMPARE(canvas->zoom(), before);
         QVERIFY(!agent.call("view.zoomin", {{"extra",1}})["ok"].toBool());
-        QVERIFY(!agent.run("放大一级并删除选区")["ok"].toBool());
-        QVERIFY(!agent.run("覆盖工程")["ok"].toBool());
+        QVERIFY(!agent.executePlan({"view.zoomin","edit.delete"})["ok"].toBool());
+        QVERIFY(!agent.executePlan({"file.overwrite"})["ok"].toBool());
         QVERIFY(!agent.call("file.project.save")["ok"].toBool());
-        QVERIFY(!agent.run("把选区发给外部服务")["ok"].toBool());
-        QVERIFY(!agent.run("运行示例插件")["ok"].toBool());
+        QVERIFY(!agent.executePlan({"external.send"})["ok"].toBool());
+        QVERIFY(!agent.executePlan({"org.example.demo.hello"})["ok"].toBool());
         QCOMPARE(canvas->zoom(),before);
         QVERIFY(controller.addFiles({QStringLiteral(TOPOLOGY_SAMPLE_PATH)}));
         QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),15000);
@@ -138,7 +139,7 @@ private slots:
         canvas->selectFeature({file.id,file.scene,0,0});
         QVERIFY(canvas->selectedElement().valid());
         before = canvas->zoom();
-        const auto result = agent.run("请先读取选区，然后放大一级");
+        const auto result = agent.executePlan({"selection.read","view.zoomin"});
         QVERIFY2(result["ok"].toBool(),qPrintable(result["message"].toString()));
         const auto steps = result["steps"].toArray();
         QCOMPARE(steps.size(),2);
@@ -146,7 +147,7 @@ private slots:
                  QString::number(file.scene->pointIds.first()));
         QCOMPARE(steps.at(1).toObject()["tool"].toString(), "view.zoomin");
         QCOMPARE(canvas->zoom(),before*1.35);
-        const auto focus = agent.run("定位选中地物");
+        const auto focus = agent.executePlan({"selection.focus"});
         QVERIFY(focus["ok"].toBool());
         QCOMPARE(focus["steps"].toArray().size(),2);
         QVERIFY(!agent.call("selection.focus",{{"id","stale"},{"type","node"},{"layerId",file.id}})["ok"].toBool());
@@ -157,7 +158,78 @@ private slots:
         QVERIFY(input && history);
         input->setText("查看工作区");
         input->returnPressed();
-        QVERIFY(history->toPlainText().contains("文件图层 1"));
+        QVERIFY(history->toPlainText().isEmpty());
+        auto *planner = dock->findChild<QDialog *>("AgentPlanner");
+        QVERIFY(planner && planner->isVisible());
+        auto *provider = planner->findChild<QComboBox *>("PlannerProvider");
+        auto *endpoint = planner->findChild<QLineEdit *>("PlannerEndpoint");
+        auto *key = planner->findChild<QLineEdit *>("PlannerKey");
+        auto *send = planner->findChild<QPushButton *>("PlannerSend");
+        auto *apply = planner->findChild<QPushButton *>("PlannerApply");
+        auto *stop = planner->findChild<QPushButton *>("PlannerStop");
+        auto *instruction = planner->findChild<QLineEdit *>("PlannerInstruction");
+        QVERIFY(provider && endpoint && key && send && apply && stop && instruction);
+        QCOMPARE(endpoint->text(),"https://api.openai.com/v1");
+        QVERIFY(!apply->isEnabled());
+        key->setText("old-secret");
+        provider->setCurrentIndex(1);
+        QCOMPARE(endpoint->text(),"https://api.deepseek.com");
+        QVERIFY(key->text().isEmpty());
+        send->click();
+        QVERIFY(!apply->isEnabled() && send->isEnabled());
+        AgentModelStub stub;
+        QVERIFY(stub.configure(planner));
+        instruction->setText("看看选的是谁，再把地图缩小两级");
+        const auto oldZoom = canvas->zoom();
+        stub.steps = {"view.zoomin","file.project.save"};
+        send->click();
+        QTRY_VERIFY(send->isEnabled());
+        QCOMPARE(stub.requests,1);
+        QVERIFY(!apply->isEnabled());
+        QCOMPARE(canvas->zoom(),oldZoom);
+        QVERIFY(stub.headers.contains("post /v1/chat/completions "));
+        QVERIFY(stub.headers.contains("authorization: bearer test-secret"));
+        QVERIFY(!stub.body.contains("test-secret"));
+        QVERIFY(!stub.body.contains(file.path.toUtf8()));
+        QVERIFY(!stub.body.contains(file.id.toUtf8()));
+        const auto body = QJsonDocument::fromJson(stub.body).object();
+        QCOMPARE(body["model"].toString(),"test-chat");
+        QCOMPARE(body["messages"].toArray().size(),2);
+        QCOMPARE(body["messages"].toArray().last().toObject()["content"].toString(),instruction->text());
+        stub.hold = true;
+        send->click();
+        QTRY_COMPARE(stub.requests,2);
+        stop->click();
+        QVERIFY(!apply->isEnabled() && send->isEnabled());
+        stub.hold = false;
+        for (const auto &content : QStringList{"not json","{\"steps\":[],\"execute\":true}",
+                                          "{\"steps\":[{\"tool\":\"view.zoomin\"}]}"}) {
+            stub.overrideContent = content;
+            send->click();
+            QTRY_VERIFY(send->isEnabled());
+            QVERIFY(!apply->isEnabled());
+            QCOMPARE(canvas->zoom(),oldZoom);
+        }
+        stub.overrideContent = "```json\n{\"steps\":[\"view.zoomin\"]}\n```";
+        send->click();
+        QTRY_VERIFY(apply->isEnabled());
+        instruction->setText("再看一下选区，缩小两级");
+        QVERIFY(!apply->isEnabled());
+        stub.overrideContent.clear();
+        stub.steps = {"selection.read","view.zoomout","view.zoomout"};
+        send->click();
+        QTRY_VERIFY(apply->isEnabled());
+        QCOMPARE(canvas->zoom(),oldZoom);
+        canvas->clearSelection();
+        QVERIFY(!apply->isEnabled());
+        canvas->selectFeature({file.id,file.scene,0,0});
+        send->click();
+        QTRY_VERIFY(apply->isEnabled());
+        apply->click();
+        QVERIFY(!planner->isVisible());
+        QCOMPARE(canvas->zoom(),oldZoom/1.35/1.35);
+        QVERIFY(history->toPlainText().contains("选中 node/"));
+        QVERIFY(!history->toPlainText().contains("hidden"));
         for (const auto &entry : agent.tools()) {
             auto tool = entry.toObject();
             QVERIFY(!tool["effect"].toString().isEmpty());
@@ -210,7 +282,7 @@ private slots:
         auto *dock = dynamic_cast<app::AgentDock *>(window.findChild<QDockWidget *>("AgentDock"));
         QVERIFY(dock);
         QVERIFY(!dock->agent().call("org.example.demo.hello")["ok"].toBool());
-        QVERIFY(!dock->agent().run("打开空间分析")["ok"].toBool());
+        QVERIFY(!dock->agent().executePlan({"org.osmworkbench.spatial.tools"})["ok"].toBool());
     }
 
     void agentPluginSession()
@@ -235,7 +307,13 @@ private slots:
             return false;
         };
         const QStringList ids{"org.example.demo.hello","org.osmworkbench.spatial.tools"};
-        const QStringList phrases{"示例插件打招呼","打开空间分析"};
+        AgentModelStub stub;
+        auto *planner = dock->findChild<QDialog *>("AgentPlanner");
+        QVERIFY(planner && stub.configure(planner));
+        auto *input = dock->findChild<QLineEdit *>("AgentInput");
+        auto *send = planner->findChild<QPushButton *>("PlannerSend");
+        auto *apply = planner->findChild<QPushButton *>("PlannerApply");
+        QVERIFY(input && send && apply);
         for (int i=0; i<ids.size(); ++i) {
             const auto id = ids.at(i);
             QVERIFY2(listed(id),qPrintable(id));
@@ -260,14 +338,28 @@ private slots:
             if (i==0) QVERIFY(expected.contains("插件命令执行成功"));
             else QVERIFY(expected.contains("空间"));
             observed.clear();
-            const auto result = agent.run(phrases.at(i));
-            QVERIFY(result["ok"].toBool());
+            input->setText(i==0 ? "请让示例插件问好" : "帮我打开空间分析工具箱");
+            input->returnPressed();
+            stub.steps = {id};
+            send->click();
+            QTRY_VERIFY(apply->isEnabled());
+            QVERIFY(observed.isEmpty());
+            apply->click();
+            QVERIFY(!planner->isVisible());
             QCOMPARE(observed,expected);
             qInfo().noquote() << "Manual and Agent matched" << id << expected;
             observed.clear();
             const QString file = app::ActionRegistry::instance().ownerFile(id);
             QVERIFY(!file.isEmpty());
+            input->setText("再次打开");
+            input->returnPressed();
+            send->click();
+            QTRY_VERIFY(apply->isEnabled());
             settings.setValue("plugins/pendingRemove",QStringList{file});
+            apply->click();
+            QVERIFY(!apply->isEnabled());
+            QVERIFY(observed.isEmpty());
+            planner->reject();
             QVERIFY(!listed(id));
             QVERIFY(!agent.call(id)["ok"].toBool());
             QVERIFY(observed.isEmpty());
@@ -276,7 +368,7 @@ private slots:
             QVERIFY(!listed(id));
             settings.remove("plugins/disabled");
             app::ActionRegistry::instance().removeHandler(id);
-            QVERIFY(!agent.run(phrases.at(i))["ok"].toBool());
+            QVERIFY(!agent.executePlan({id})["ok"].toBool());
             QVERIFY(!listed(id));
         }
         settings.clear();

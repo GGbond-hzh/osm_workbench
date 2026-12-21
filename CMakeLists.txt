@@ -34,7 +34,7 @@ if(NOT CMAKE_PREFIX_PATH AND DEFINED ENV{OSM_QT_ROOT})
     message(STATUS "Qt prefix from environment variable OSM_QT_ROOT: ${CMAKE_PREFIX_PATH}")
 endif()
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Widgets LinguistTools Test ZlibPrivate Sql)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Widgets Network LinguistTools Test ZlibPrivate Sql)
 
 # ---- GEOS（通用 GIS 几何模块的可选依赖）----------------------------------
 # Geometry 依赖 GEOS（geos_c）。未安装时该模块退化为桩实现（几何恒为 null），

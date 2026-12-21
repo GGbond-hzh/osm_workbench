@@ -21,13 +21,14 @@ public:
                    const QHash<QString, QAction *> &actions, Dispatch dispatch);
     QJsonArray tools() const;
     QJsonObject call(const QString &id, const QJsonObject &arguments = {}) const;
-    QJsonObject run(const QString &instruction) const;
+    QJsonObject preview(const QStringList &plan) const;
+    QJsonObject executePlan(const QStringList &plan) const;
 
 private:
     enum class Effect { Read, View, Dialog };
     struct Tool {
         QString id;
-        QStringList phrases;
+        QString title;
         Effect effect;
         QJsonObject outputs;
         QString plugin;

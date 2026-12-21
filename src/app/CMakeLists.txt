@@ -93,6 +93,7 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     # ---- 界面外壳 ----
     ui/mainwindow.cpp
     agent/workbenchagent.cpp
+    agent/plannerdialog.cpp
     agent/agentdock.cpp
     ui/mainwindow.h
     ui/theme.cpp
@@ -195,7 +196,7 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/docks/qualitydashboarddock.h
 )
 
-target_link_libraries(osm_workbench PRIVATE osm_core Qt6::Widgets)
+target_link_libraries(osm_workbench PRIVATE osm_core Qt6::Widgets Qt6::Network)
 
 # ---- 应用图标 ---------------------------------------------------------------
 # 三层是同一份矢量主稿（brand/icon/vector/osm_workbench.svg）的不同产物，

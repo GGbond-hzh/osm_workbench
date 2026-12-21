@@ -1,5 +1,6 @@
 #include "agent/agentdock.h"
 
+#include "agent/plannerdialog.h"
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
@@ -15,7 +16,7 @@ AgentDock::AgentDock(AppController *controller, MapCanvasWidget *canvas,
     setObjectName("AgentDock");
     auto *body = new QWidget(this);
     auto *layout = new QVBoxLayout(body);
-    auto *help = new QLabel("本地中文指令 · 不联网\n可读取选区、调整视图或打开已授权的插件窗口。");
+    auto *help = new QLabel("AI 工作台 · 支持 OpenAI、DeepSeek 和兼容服务\n先描述目标，再核对模型给出的操作。");
     help->setWordWrap(true);
     layout->addWidget(help);
     auto *history = new QPlainTextEdit;
@@ -26,12 +27,12 @@ AgentDock::AgentDock(AppController *controller, MapCanvasWidget *canvas,
     layout->addWidget(history,1);
     auto *input = new QLineEdit;
     input->setObjectName("AgentInput");
-    input->setPlaceholderText("输入指令，按回车执行");
-    input->setMaxLength(128);
+    input->setPlaceholderText("输入需求，按回车进入 AI 规划");
+    input->setMaxLength(512);
     layout->addWidget(input);
     auto *buttons = new QHBoxLayout;
     auto *tools = new QPushButton("可用工具");
-    auto *execute = new QPushButton("执行");
+    auto *execute = new QPushButton("AI 规划…");
     buttons->addWidget(tools);
     buttons->addWidget(execute);
     layout->addLayout(buttons);
@@ -42,18 +43,23 @@ AgentDock::AgentDock(AppController *controller, MapCanvasWidget *canvas,
             const auto t = item.toObject();
             const auto effect = t["effect"].toString();
             const auto title = effect=="read" ? "只读" : effect=="view" ? "视图" : "插件窗口";
-            lines << QString("【%1】%2").arg(title,t["phrases"].toArray().first().toString());
+            lines << QString("【%1】%2").arg(title,t["title"].toString());
         }
         history->appendPlainText(lines.join("\n"));
     });
-    auto submit = [this,input,history] {
-        const auto text = input->text().trimmed();
-        if (text.isEmpty()) return;
-        history->appendPlainText("› "+text);
-        input->clear();
-        const auto result = engine.run(text);
-        history->appendPlainText(result["message"].toString());
+    auto *planner = new PlannerDialog(engine,controller,canvas,this);
+    auto submit = [input,planner] {
+        if (planner->isVisible()) {
+            planner->raise();
+            planner->activateWindow();
+            return;
+        }
+        planner->prepare(input->text().trimmed());
     };
+    connect(planner,&QDialog::accepted,this,[input,history,planner] {
+        history->appendPlainText(planner->resultMessage());
+        input->clear();
+    });
     connect(input,&QLineEdit::returnPressed,this,submit);
     connect(execute,&QPushButton::clicked,this,submit);
 }

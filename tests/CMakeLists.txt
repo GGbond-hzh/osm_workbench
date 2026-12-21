@@ -342,7 +342,7 @@ set_property(TARGET tst_projectworkflow APPEND PROPERTY
              SOURCES "${CMAKE_SOURCE_DIR}/resources/presets/presets.qrc")
 set_property(TARGET tst_projectworkflow PROPERTY AUTORCC ON)
 target_include_directories(tst_projectworkflow PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
-target_link_libraries(tst_projectworkflow PRIVATE osm_core Qt6::Test Qt6::Widgets)
+target_link_libraries(tst_projectworkflow PRIVATE osm_core Qt6::Test Qt6::Widgets Qt6::Network)
 target_compile_definitions(tst_projectworkflow PRIVATE
     EVIDENCE_SAMPLE_PATH="${CMAKE_SOURCE_DIR}/data/sample/quality-evidence"
     TOPOLOGY_SAMPLE_PATH="${CMAKE_SOURCE_DIR}/data/sample/topology_sample.osm")
