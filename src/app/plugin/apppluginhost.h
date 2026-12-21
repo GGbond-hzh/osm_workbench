@@ -13,6 +13,8 @@
 #pragma once
 
 #include "plugin/host.h"
+#include "plugin/selectionhost.h"
+#include "plugin/dockhost.h"
 
 #include <QtCore/qstringlist.h>
 
@@ -24,10 +26,15 @@ class AppController;   // 全局命名空间（appcontroller.h 没有 namespace 
 
 namespace app {
 
-class AppPluginHost : public core::plugin::Host
+class AppPluginHost : public core::plugin::Host, public core::plugin::SelectionHost,
+                      public core::plugin::DockHost
 {
 public:
     AppPluginHost(core::DataProviderRegistry *providers, ::AppController *controller);
+    using Snapshot = core::plugin::SelectionSnapshot;
+    std::function<Snapshot()> selectionReader;
+    Snapshot currentSelection() const override
+    { return selectionReader ? selectionReader() : Snapshot{}; }
 
     core::DataProviderRegistry &providers() override;
     bool registerFeature(const core::plugin::FeatureContribution &spec,

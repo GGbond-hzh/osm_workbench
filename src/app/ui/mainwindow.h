@@ -19,6 +19,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QList>
+#include "plugin/dockhost.h"
 #include <QMainWindow>
 #include <QPointer>
 #include <QSet>
@@ -78,8 +79,10 @@ class MainWindow : public QMainWindow
 {
     Q_OBJECT
 public:
-    explicit MainWindow(AppController *ctrl, QWidget *parent = nullptr);
+    explicit MainWindow(AppController *ctrl, QWidget *parent = nullptr,
+                        const QList<core::plugin::DockHost::Contribution> &plugins = {});
     ~MainWindow() override;
+    MapCanvasWidget *mapCanvas() const { return m_canvas; }
 
     // 命令行/文件关联入口：添加文件图层，在后台解析并叠加显示。
     // 传入 .osmwp 时按工程文件打开（双击工程文件即走这里）。
@@ -354,6 +357,7 @@ private:
     RoadmapDock *m_roadmapDock = nullptr;
     TopologyDock *m_topologyDock = nullptr;
     ToolboxDock *m_toolboxDock = nullptr;
+    QList<QDockWidget *> m_pluginDocks;
     TaskProgressWidget *m_taskProgress = nullptr;
 
     // 状态栏

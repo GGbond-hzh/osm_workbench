@@ -13,6 +13,17 @@
 # 调用：顶层 CMakeLists 以 add_subdirectory 引入。
 # ============================================================================
 
+# Keep the host constructor and its callers in sync even when a localized
+# MSVC /showIncludes prefix is missed by an existing Ninja build tree.
+if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
+    set_property(SOURCE main.cpp plugin/apppluginhost.cpp ui/mainwindow.cpp
+        APPEND PROPERTY OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/plugin/apppluginhost.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/ui/mainwindow.h"
+        "${CMAKE_SOURCE_DIR}/src/core/plugin/dockhost.h"
+        "${CMAKE_SOURCE_DIR}/src/core/plugin/selectionhost.h")
+endif()
+
 qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     main.cpp
     mapscene.cpp

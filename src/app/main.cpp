@@ -24,9 +24,13 @@
 #include "ui/featurecatalog.h"
 #include "ui/glassstyle.h"
 #include "ui/mainwindow.h"
+#include "ui/widgets/mapcanvaswidget.h"
 #include "ui/thememanager.h"
 
 #include <QApplication>
+#include <QDockWidget>
+#include <QTemporaryDir>
+#include <QTimer>
 #include <QIcon>
 #include <QSet>
 #include <QSettings>
@@ -51,6 +55,16 @@ int main(int argc, char *argv[])
     QCoreApplication::setOrganizationName(QStringLiteral("OSMWorkbench"));
     QCoreApplication::setApplicationName(QStringLiteral("OSM Workbench"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.1"));
+    // Exercise the deployed executable and its real plugin DLLs in CTest.
+    const auto testDock = qEnvironmentVariable("OSM_WB_TEST_STARTUP_DOCK");
+    std::unique_ptr<QTemporaryDir> testSettings;
+    if (!testDock.isEmpty()) {
+        testSettings = std::make_unique<QTemporaryDir>();
+        if (!testSettings->isValid()) return 2;
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, testSettings->path());
+        QCoreApplication::setOrganizationName(QStringLiteral("OSMWorkbenchTests"));
+    }
 
     // 应用图标（矢量主稿 brand/icon/vector/osm_workbench.svg 光栅化而来）：
     // qrc 里按像素档位各存一张，逐档 addFile 让 Qt 在标题栏、任务栏、Alt+Tab、
@@ -95,7 +109,7 @@ int main(int argc, char *argv[])
     // 插件加载失败不影响启动——PluginManager 自己记录原因，用户可在
     // 「帮助 → 插件信息」里看到。
     // 先删掉上一轮标记卸载的插件文件，再读用户的启停意愿，最后才加载。
-    app::PluginManager::applyPendingRemovals();
+    if (testDock.isEmpty()) app::PluginManager::applyPendingRemovals();
     {
         QSettings settings;
         const QStringList disabled =
@@ -109,7 +123,30 @@ int main(int argc, char *argv[])
     app::PluginManager::instance().loadAll(&pluginHost);
     app::FeatureCatalog::freeze();
 
-    app::MainWindow window(&controller);
+    app::MainWindow window(&controller, nullptr, pluginHost.docks);
+    pluginHost.selectionReader = [canvas = QPointer<app::MapCanvasWidget>(window.mapCanvas()),
+                                  &controller]() -> core::plugin::SelectionSnapshot {
+        if (!canvas || controller.busy()) return {};
+        const auto sel = canvas->selectedElement();
+        if (!sel.valid() || sel.layer < 0 || sel.layer > 2) return {};
+        for (const auto &file : controller.fileLayers()) {
+            if (file.id != sel.fileId || sel.scene != file.scene) continue;
+            if (file.modified && !file.editedData) return {};
+            const QString type = sel.layer == 0 ? QStringLiteral("node")
+                               : sel.layer == 1 ? QStringLiteral("way") : QStringLiteral("relation");
+            return {file.id, file.path, type, sel.id(), file.editedData};
+        }
+        return {};
+    };
+
+    for (const auto &dock : pluginHost.docks) {
+        if (!dock.refreshSelection) continue;
+        QObject::connect(window.mapCanvas(), &app::MapCanvasWidget::selectionChanged,
+                         &window, dock.refreshSelection);
+        QObject::connect(&controller, &AppController::busyChanged, &window, dock.refreshSelection);
+        QObject::connect(&controller, &AppController::layersChanged, &window, dock.refreshSelection);
+        dock.refreshSelection();
+    }
 
     // 命令行参数：osm_workbench [文件]
     // 支持「用本程序打开」的文件关联，也方便脚本化冒烟测试。
@@ -130,6 +167,16 @@ int main(int argc, char *argv[])
     parser.process(app);
 
     window.show();
+    if (!testDock.isEmpty()) {
+        auto *dock = window.findChild<QDockWidget *>(testDock);
+        if (!dock || !dock->widget()) return 3;
+        dock->show();
+        dock->raise();
+        QTimer::singleShot(0, &window, [&window, dock] {
+            QCoreApplication::exit(window.isVisible() && dock->isVisible() ? 0 : 4);
+        });
+        return app.exec();
+    }
 
     // 位置参数：文件关联双击 / 命令行 / 脚本冒烟测试都走这里。
     // 工程文件（.osmwp）优先：打开工程本身会重建整个工作区，同一命令行里再

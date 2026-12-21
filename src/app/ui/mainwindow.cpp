@@ -296,7 +296,8 @@ bool askConfirm(QWidget *parent, const QString &title, const QString &text,
 // 构造与析构
 // ============================================================================
 
-MainWindow::MainWindow(AppController *ctrl, QWidget *parent)
+MainWindow::MainWindow(AppController *ctrl, QWidget *parent,
+                       const QList<core::plugin::DockHost::Contribution> &plugins)
     : QMainWindow(parent)
     , m_ctrl(ctrl)
 {
@@ -321,6 +322,12 @@ MainWindow::MainWindow(AppController *ctrl, QWidget *parent)
     ThemeManager::instance(); // 确保单例先于任何控件建立
 
     buildActions();
+    for (const auto &plugin : plugins) {
+        if (auto *dock = plugin.create(this)) {
+            m_pluginDocks.append(dock);
+            m_docks.insert(dock->objectName(), dock);
+        }
+    }
     buildDocks();     // 先建面板：菜单里的「面板」子菜单要用到它们
     buildToolBars();
     buildMenus();
@@ -505,6 +512,8 @@ void MainWindow::buildMenus()
         if (QDockWidget *dock = m_docks.value(id))
             dockMenu->addAction(dock->toggleViewAction());
     }
+    for (auto *dock : m_pluginDocks)
+        dockMenu->addAction(dock->toggleViewAction());
 
     viewMenu->addSeparator();
     viewMenu->addAction(m_actions.value(QStringLiteral("tool.select")));
@@ -601,6 +610,8 @@ void MainWindow::buildMenus()
         if (QDockWidget *dock = m_docks.value(id))
             windowDockMenu->addAction(dock->toggleViewAction());
     }
+    for (auto *dock : m_pluginDocks)
+        windowDockMenu->addAction(dock->toggleViewAction());
     windowMenu->addSeparator();
     windowMenu->addAction(m_actions.value(QStringLiteral("view.resetlayout")));
 
@@ -4118,7 +4129,15 @@ void MainWindow::updateActionStates()
         action->setText(m_ctrl->editing()?tr("停止编辑"):tr("开始编辑")); action->setIconText(action->text());
     }
     m_canvas->setEditingEnabled(m_ctrl->editing()&&!busy);
-    m_featureInfoDock->setAutoRaiseEnabled(!m_ctrl->editing());
+    // Selecting another feature must not switch away from an active annotation tab.
+    bool raiseInfo = !m_ctrl->editing();
+    for (auto *dock : m_pluginDocks) {
+        if (!dock->visibleRegion().isEmpty() && tabifiedDockWidgets(dock).contains(m_featureInfoDock)) {
+            raiseInfo = false;
+            break;
+        }
+    }
+    m_featureInfoDock->setAutoRaiseEnabled(raiseInfo);
     const QStringList toolIds={QStringLiteral("tool.select"),QStringLiteral("tool.pan"),QStringLiteral("tool.zoomin"),QStringLiteral("tool.zoomout"),QStringLiteral("tool.node"),QStringLiteral("tool.road"),QStringLiteral("tool.area")};
     for (int i=0;i<toolIds.size();++i) {
         auto *action=m_actions.value(toolIds[i]);
@@ -4291,7 +4310,7 @@ void MainWindow::arrangeComponentDocks()
         m_topologyDock, m_propertiesDock, m_eventDock, m_featureInfoDock, m_editorDock,
         m_attributeDock, m_allChecksDock, m_qualityDashboardDock, m_roadmapDock, m_toolboxDock,
         m_coordinateDock};
-    for (auto *dock : docks) {
+    for (auto *dock : docks + m_pluginDocks) {
         dock->hide();
         dock->setFloating(false);
         removeDockWidget(dock);
@@ -4315,6 +4334,11 @@ void MainWindow::arrangeComponentDocks()
     addDockWidget(Qt::RightDockWidgetArea, m_roadmapDock);
     tabifyDockWidget(m_toolboxDock, m_coordinateDock);
     tabifyDockWidget(m_toolboxDock, m_roadmapDock);
+    for (auto *dock : m_pluginDocks) {
+        addDockWidget(Qt::RightDockWidgetArea, dock);
+        tabifyDockWidget(m_toolboxDock, dock);
+        dock->hide();
+    }
 
     addDockWidget(Qt::RightDockWidgetArea, m_overviewDock);
     splitDockWidget(m_toolboxDock, m_overviewDock, Qt::Vertical);

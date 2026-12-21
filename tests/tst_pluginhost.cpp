@@ -17,6 +17,8 @@
 #include "io/provider/DataProviderRegistry.h"
 #include "plugin/buildkey.h"
 #include "plugin/host.h"
+#include "plugin/selectionhost.h"
+#include "plugin/dockhost.h"
 #include "plugin/pluginmanager.h"
 
 #include <QtTest>
@@ -24,7 +26,8 @@
 namespace {
 
 /** 最小宿主：把注册结果收进内存，供断言检查。 */
-class StubHost : public core::plugin::Host
+class StubHost : public core::plugin::Host, public core::plugin::SelectionHost,
+                 public core::plugin::DockHost
 {
 public:
     explicit StubHost(core::plugin::BuildKey key = core::plugin::BuildKey::current())
@@ -34,6 +37,7 @@ public:
     }
 
     core::DataProviderRegistry &providers() override { return m_registry; }
+    core::plugin::SelectionSnapshot currentSelection() const override { return {}; }
 
     bool registerFeature(const core::plugin::FeatureContribution &spec,
                          std::function<void()> handler,
@@ -103,6 +107,15 @@ void TestPluginHost::loadsPluginAndRegistersProvider()
     // "总数恰好为 1"——那会把测试绑死在某台机器的目录内容上。改为按 id 找目标插件。
     const int loaded = manager.loadAll(mPluginDir, &host);
     QVERIFY(loaded >= 1);
+    if (QDir(mPluginDir).exists("loomscape.dll")) {
+        bool registered = false;
+        for (const auto &feature : host.m_features)
+            if (feature.id == "org.osmworkbench.loomscape.bind") registered = true;
+        QVERIFY2(registered, "Loomscape did not register its selection command");
+        QVERIFY(!host.docks.isEmpty());
+        QVERIFY(host.docks.first().create);
+        QVERIFY(host.docks.first().refreshSelection);
+    }
 
     const app::PluginManager::Entry *entry = nullptr;
     for (const auto &candidate : manager.entries()) {

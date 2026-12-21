@@ -2174,6 +2174,37 @@ private slots:
         qInfo() << "cancel_ms" << elapsed.elapsed();
     }
 
+    void pluginDockLayout()
+    {
+        QSettings().clear();
+        AppController controller;
+        core::plugin::DockHost::Contribution plugin;
+        plugin.create = [](QWidget *parent) {
+            auto *dock = new QDockWidget("Annotation", parent);
+            dock->setObjectName("TestAnnotation");
+            dock->setWidget(new QWidget(dock));
+            return dock;
+        };
+        {
+            app::MainWindow window(&controller, nullptr, {plugin});
+            window.show();
+            auto *dock = window.findChild<QDockWidget *>("TestAnnotation");
+            QVERIFY(dock && dock->isHidden());
+            dock->toggleViewAction()->trigger();
+            dock->raise();
+            QVERIFY(dock->isVisible());
+            window.addDockWidget(Qt::LeftDockWidgetArea, dock);
+            QVERIFY(window.close());
+        }
+        app::MainWindow restored(&controller, nullptr, {plugin});
+        restored.show();
+        auto *dock = restored.findChild<QDockWidget *>("TestAnnotation");
+        QVERIFY(dock && dock->isVisible());
+        QCOMPARE(restored.dockWidgetArea(dock), Qt::LeftDockWidgetArea);
+        restored.close();
+        QSettings().clear();
+    }
+
     void toolboxAndIndependentComponents()
     {
         QSettings().clear();
