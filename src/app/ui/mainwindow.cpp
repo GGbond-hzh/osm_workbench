@@ -21,6 +21,7 @@
 
 #include "appcontroller.h"
 #include "algo/qa/topologycheck.h"
+#include "osmfileutil.h"
 #include "browser/browserfiletypes.h"
 #include "databasetable.h"
 #include "fileassociation.h"
@@ -39,7 +40,11 @@
 #include "ui/docks/coordinatedock.h"
 #include "ui/docks/eventlogdock.h"
 #include "ui/docks/featureinfodock.h"
-#include "agent/agentdock.h"
+#include "ui/dialogs/mcpapprovaldialog.h"
+#include "ui/dialogs/mcpsettingsdialog.h"
+#include "ui/dialogs/newosmfiledialog.h"
+#include "agent/mcpcontrolserver.h"
+#include "agent/workbenchagent.h"
 #include "ui/docks/editordock.h"
 #include "ui/docks/attributedock.h"
 #include "ui/docks/allchecksdock.h"
@@ -74,7 +79,11 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QCursor>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFileDialog>
@@ -388,6 +397,7 @@ void MainWindow::buildMenus()
     // ---------------- 文件 ----------------
     QMenu *fileMenu = bar->addMenu(tr("文件"));
     fileMenu->addAction(m_actions.value(QStringLiteral("file.new")));
+    fileMenu->addAction(m_actions.value(QStringLiteral("file.new.osm")));
     fileMenu->addAction(m_actions.value(QStringLiteral("file.project.open")));
     fileMenu->addAction(m_actions.value(QStringLiteral("file.open")));
     fileMenu->addAction(m_actions.value(QStringLiteral("file.open.navigation")));
@@ -401,6 +411,7 @@ void MainWindow::buildMenus()
     fileMenu->addAction(m_actions.value(QStringLiteral("file.cancel")));
     fileMenu->addSeparator();
     fileMenu->addAction(m_actions.value(QStringLiteral("file.export.osmx")));
+    fileMenu->addAction(m_actions.value(QStringLiteral("file.export.osm")));
     fileMenu->addAction(m_actions.value(QStringLiteral("file.export.json")));
     fileMenu->addAction(m_actions.value(QStringLiteral("file.export.normalized")));
     fileMenu->addAction(m_actions.value(QStringLiteral("job3.export.geojson")));
@@ -481,7 +492,7 @@ void MainWindow::buildMenus()
         toolbarMenu->addAction(it.value()->toggleViewAction());
 
     QMenu *dockMenu = viewMenu->addMenu(tr("面板"));
-    const QStringList dockOrder = { QStringLiteral("AgentDock"), QStringLiteral("ToolboxDock"), QStringLiteral("CoordinateDock"), QStringLiteral("BrowserDock"), QStringLiteral("LayersDock"), QStringLiteral("OverviewDock"),
+    const QStringList dockOrder = { QStringLiteral("ToolboxDock"), QStringLiteral("CoordinateDock"), QStringLiteral("BrowserDock"), QStringLiteral("LayersDock"), QStringLiteral("OverviewDock"),
                                     QStringLiteral("FeatureInfoDock"), QStringLiteral("EditorDock"),
                                     QStringLiteral("AttributeDock"),
                                     QStringLiteral("AllChecksDock"),
@@ -504,6 +515,7 @@ void MainWindow::buildMenus()
     viewMenu->addAction(m_actions.value(QStringLiteral("view.zoomin")));
     viewMenu->addAction(m_actions.value(QStringLiteral("view.zoomout")));
     viewMenu->addAction(m_actions.value(QStringLiteral("view.zoomfit")));
+    viewMenu->addAction(m_actions.value(QStringLiteral("view.gotolocation")));
     viewMenu->addAction(m_actions.value(QStringLiteral("view.fullscreen")));
     viewMenu->addSeparator();
     viewMenu->addAction(m_actions.value(QStringLiteral("view.resetlayout")));
@@ -592,6 +604,14 @@ void MainWindow::buildMenus()
     windowMenu->addSeparator();
     windowMenu->addAction(m_actions.value(QStringLiteral("view.resetlayout")));
 
+    // ---------------- 设置 ----------------
+    QMenu *settingsMenu = bar->addMenu(tr("设置"));
+    settingsMenu->setObjectName(QStringLiteral("SettingsMenu"));
+    auto *mcpSettings = settingsMenu->addAction(tr("MCP 服务…"));
+    mcpSettings->setObjectName(QStringLiteral("actionMcpSettings"));
+    mcpSettings->setStatusTip(tr("配置本机 MCP 接入（供 WorkBuddy 等客户端读取工作区、调整视图）"));
+    connect(mcpSettings, &QAction::triggered, this, &MainWindow::showMcpSettings);
+
     // ---------------- 帮助 ----------------
     QMenu *helpMenu = bar->addMenu(tr("帮助"));
     helpMenu->setObjectName(QStringLiteral("HelpMenu"));
@@ -603,6 +623,44 @@ void MainWindow::buildMenus()
     helpMenu->addAction(m_actions.value(QStringLiteral("job4.docs.manual")));
     helpMenu->addSeparator();
     helpMenu->addAction(m_actions.value(QStringLiteral("help.about")));
+}
+
+void MainWindow::showMcpSettings()
+{
+    McpSettingsDialog dialog(m_mcpServer, this);
+    dialog.exec();
+}
+
+void MainWindow::showNextMcpApproval()
+{
+    if (!m_mcpCurrentApproval.isEmpty() || m_mcpApprovals.isEmpty() || !m_mcpServer) return;
+    const QJsonObject request = m_mcpApprovals.takeFirst();
+    m_mcpCurrentApproval = request.value("requestId").toString();
+    if (!m_mcpApprovalDialog) {
+        m_mcpApprovalDialog = new McpApprovalDialog(this);
+        m_mcpApprovalDialog->setAnswerHandler([this](bool allow, bool remember) {
+            const QString requestId = m_mcpCurrentApproval;
+            if (requestId.isEmpty()) return;
+            m_mcpCurrentApproval.clear();
+            m_mcpServer->answerApproval(requestId, allow, remember);
+            showNextMcpApproval();
+        });
+    }
+    m_mcpApprovalDialog->request(request);
+}
+
+void MainWindow::onMcpApprovalFinished(const QString &requestId)
+{
+    // Timeout / disconnect / server-side refusal: dismiss the dialog if it is
+    // still showing that request and drop it from the queue.
+    if (m_mcpCurrentApproval == requestId) {
+        m_mcpCurrentApproval.clear();
+        if (m_mcpApprovalDialog) m_mcpApprovalDialog->dismiss();
+    }
+    for (int i = m_mcpApprovals.size() - 1; i >= 0; --i)
+        if (m_mcpApprovals.at(i).value("requestId").toString() == requestId)
+            m_mcpApprovals.removeAt(i);
+    showNextMcpApproval();
 }
 
 void MainWindow::buildToolBars()
@@ -742,9 +800,27 @@ void MainWindow::buildDocks()
         connect(component.first, &QDockWidget::visibilityChanged, action, &QAction::setChecked);
     }
     m_toolboxDock = new ToolboxDock(m_actions, this);
-    m_agentDock = new AgentDock(m_ctrl, m_canvas, m_actions,
-        [this](const QString &id) { triggerFeature(id); }, this);
-    m_docks.insert(m_agentDock->objectName(), m_agentDock);
+    // MCP 后端：工具引擎 + 本机控制端点（开关在「设置 → MCP 服务…」）
+    m_workbenchAgent = std::make_unique<WorkbenchAgent>(m_ctrl, m_canvas, m_actions,
+        [this](const QString &id) { triggerFeature(id); });
+    m_mcpServer = new McpControlServer(*m_workbenchAgent, m_ctrl, this);
+    m_mcpServer->setObjectName(QStringLiteral("McpControlServer"));
+    connect(m_mcpServer, &McpControlServer::approvalRequested, this,
+            [this](const QJsonObject &request) {
+        m_mcpApprovals.append(request);
+        showNextMcpApproval();
+    });
+    connect(m_mcpServer, &McpControlServer::approvalFinished, this,
+            [this](const QString &requestId, bool) { onMcpApprovalFinished(requestId); });
+    connect(m_mcpServer, &McpControlServer::auditLine, this, [this](const QString &line) {
+        addEvent(QStringLiteral("MCP › ") + line, EventKind::Info);
+    });
+    if (QSettings().value("agent/mcpEnabled", false).toBool()) {
+        if (!m_mcpServer->start()) {
+            QSettings().setValue("agent/mcpEnabled", false);
+            addEvent(tr("MCP 服务启动失败：本机端点被占用或运行时文件不可写"), EventKind::Warning);
+        }
+    }
     arrangeComponentDocks();
 
     for (QDockWidget *dock : { static_cast<QDockWidget *>(m_toolboxDock),
@@ -1193,6 +1269,7 @@ void MainWindow::registerHandlers()
         { QStringLiteral("tool.zoomin"), [this] { m_canvas->setTool(MapCanvasWidget::Tool::ZoomIn); } },
         { QStringLiteral("tool.zoomout"), [this] { m_canvas->setTool(MapCanvasWidget::Tool::ZoomOut); } },
         { QStringLiteral("file.new"), [this] { actNewWorkspace(); } },
+        { QStringLiteral("file.new.osm"), [this] { actNewOsmLayer(); } },
         { QStringLiteral("file.open"), [this] { actOpenFile(); } },
         { QStringLiteral("job4.batch.process"), [this] { actBatchProcess(); } },
         { QStringLiteral("job4.compare.diff"), [this] {
@@ -1214,6 +1291,8 @@ void MainWindow::registerHandlers()
           [this] { actExport(QString()); } },           // 空 = 格式在对话框里选
         { QStringLiteral("file.export.osmx"),
           [this] { actExport(QStringLiteral("osmx")); } },
+        { QStringLiteral("file.export.osm"),
+          [this] { actExport(QStringLiteral("osm")); } },
         { QStringLiteral("file.export.json"),
           [this] { actExport(QStringLiteral("json")); } },
         { QStringLiteral("file.export.normalized"),
@@ -1228,6 +1307,7 @@ void MainWindow::registerHandlers()
         { QStringLiteral("view.zoomin"), [this] { actZoomIn(); } },
         { QStringLiteral("view.zoomout"), [this] { actZoomOut(); } },
         { QStringLiteral("view.zoomfit"), [this] { actZoomFit(); } },
+        { QStringLiteral("view.gotolocation"), [this] { actGoToLocation(); } },
         { QStringLiteral("view.fullscreen"), [this] { toggleFullScreen(); } },
         { QStringLiteral("view.resetlayout"), [this] { resetLayout(); } },
         { QStringLiteral("job2.topology.dangling"),
@@ -1432,6 +1512,72 @@ void MainWindow::actNewWorkspace()
     addEvent(tr("已新建工作区"), EventKind::Info);
     setStatusText(tr("就绪"), QString());
     updateWindowTitle();
+}
+
+void MainWindow::actNewOsmLayer()
+{
+    if (m_ctrl->busy()) {
+        notifyInfo(tr("请稍候：有任务正在运行，结束后再新建文件图层。"));
+        return;
+    }
+    if (m_ctrl->editing()) {
+        notifyWarning(tr("请先结束当前编辑会话，再新建 OSM 文件图层。"));
+        return;
+    }
+    NewOsmFileDialog dialog(this);
+    const QSettings settings;
+    const QString current = m_ctrl->filePath();
+    dialog.setDefaultDirectory(current.isEmpty() ? QDir::homePath() : QFileInfo(current).absolutePath());
+    dialog.setInitialBounds(defaultBlankEditBounds());
+    if (m_canvas->hasBounds())
+        dialog.setCurrentViewBounds(m_canvas->viewBounds());
+    dialog.setPreferredCrs(settings.value(QStringLiteral("view/editCrs"),
+                                          QStringLiteral("EPSG:4326")).toString());
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    QString path = dialog.filePath();
+    if (QFileInfo(path).suffix().isEmpty()) path += QStringLiteral(".osm");
+    if (QFileInfo(path).suffix().compare(QLatin1String("osm"), Qt::CaseInsensitive) != 0) {
+        notifyWarning(tr("新建文件图层仅支持 .osm 后缀。"));
+        return;
+    }
+    osm::Bounds bounds;
+    QString boundsError;
+    if (!dialog.wgs84Bounds(&bounds, &boundsError)) {
+        notifyWarning(boundsError);
+        return;
+    }
+    if (QFileInfo::exists(path)) {
+        const auto answer = QMessageBox::question(
+            this, tr("覆盖已有文件"),
+            tr("文件「%1」已存在，是否用空白 OSM 文件覆盖它？").arg(QDir::toNativeSeparators(path)));
+        if (answer != QMessageBox::Yes)
+            return;
+    }
+    // 保存对话框已确认是否覆盖；这里允许在用户确认后写入空白内容。
+    QString error;
+    if (!writeBlankOsmFile(path, &error, true)) {
+        showErrorNotice(tr("新建 OSM 文件失败"), error);
+        return;
+    }
+    {
+        QSettings saved;
+        saved.setValue(QStringLiteral("view/editCrs"), dialog.crsAuthId());
+    }
+    // 用户选定的范围（已换算为 WGS84）成为空白图层的初始编辑范围。
+    saveDefaultEditBounds(bounds);
+    if (!m_ctrl->addFiles({path})) {
+        notifyWarning(tr("无法把新文件加载为图层（可能正在编辑或有任务在运行）。"));
+        return;
+    }
+    addEvent(tr("已新建 OSM 文件图层：%1；坐标系 %2，初始编辑范围经度 %3 ~ %4、纬度 %5 ~ %6")
+                 .arg(QFileInfo(path).fileName(), dialog.crsAuthId())
+                 .arg(bounds.minLon, 0, 'f', 6).arg(bounds.maxLon, 0, 'f', 6)
+                 .arg(bounds.minLat, 0, 'f', 6).arg(bounds.maxLat, 0, 'f', 6),
+             EventKind::Success);
+    setStatusText(tr("已新建 OSM 文件：%1；开始编辑或绘制即可添加地物").arg(QFileInfo(path).fileName()),
+                  QString());
 }
 
 void MainWindow::actOpenNavigation()
@@ -2398,7 +2544,7 @@ void MainWindow::exportFileLayers(const QStringList &layerIds, const QString &fo
     QString defaultSuffix;
     QString caption;
     if (chooseInDialog) {
-        filter = tr("OSMX 二进制中间格式 (*.osmx);;JSON 调试文件 (*.json);;");
+        filter = tr("OSMX 二进制中间格式 (*.osmx);;OSM XML (*.osm);;JSON 调试文件 (*.json);;");
         filter += tr("标准化导航数据 (*.osmnav);;GeoJSON (*.geojson);;空间 SQLite (*.sqlite)");
         defaultSuffix = QStringLiteral("osmx");
         caption = tr("导出解析结果");
@@ -2412,6 +2558,10 @@ void MainWindow::exportFileLayers(const QStringList &layerIds, const QString &fo
         filter = tr("标准化导航数据 (*.osmnav)");
         defaultSuffix = QStringLiteral("osmnav");
         caption = tr("导出为标准化导航数据");
+    } else if (format == QLatin1String("osm")) {
+        filter = tr("OSM XML (*.osm)");
+        defaultSuffix = QStringLiteral("osm");
+        caption = tr("导出为 OSM XML");
     } else if (format == QLatin1String("json")) {
         filter = tr("JSON 调试文件 (*.json)");
         defaultSuffix = QStringLiteral("json");
@@ -2442,7 +2592,7 @@ void MainWindow::exportFileLayers(const QStringList &layerIds, const QString &fo
     QString suffix = QFileInfo(path).suffix().toLower();
     const bool known = (suffix == QLatin1String("geojson") || suffix == QLatin1String("sqlite")
                         || suffix == QLatin1String("osmx") || suffix == QLatin1String("json")
-                        || suffix == QLatin1String("osmnav"));
+                        || suffix == QLatin1String("osmnav") || suffix == QLatin1String("osm"));
     if (!known) {
         if (selectedFilter.contains(QLatin1String("*.geojson")))
             suffix = QStringLiteral("geojson");
@@ -2450,6 +2600,8 @@ void MainWindow::exportFileLayers(const QStringList &layerIds, const QString &fo
             suffix = QStringLiteral("sqlite");
         else if (selectedFilter.contains(QLatin1String("osmnav"), Qt::CaseInsensitive))
             suffix = QStringLiteral("osmnav");
+        else if (selectedFilter.contains(QLatin1String("*.osm)"), Qt::CaseInsensitive))
+            suffix = QStringLiteral("osm");
         else if (selectedFilter.contains(QLatin1String("json"), Qt::CaseInsensitive))
             suffix = QStringLiteral("json");
         else
@@ -2461,6 +2613,7 @@ void MainWindow::exportFileLayers(const QStringList &layerIds, const QString &fo
     const QString formatName = suffix == QLatin1String("geojson") || suffix == QLatin1String("sqlite")
                                    ? suffix
                                    : suffix == QLatin1String("osmnav") ? tr("标准化导航数据 .osmnav")
+                                   : suffix == QLatin1String("osm") ? tr("OSM XML")
                                    : suffix == QLatin1String("json") ? tr("JSON") : tr("OSMX");
     addEvent(singleLayer
                  ? tr("导出图层「%1」为 %2 → %3")
@@ -2532,6 +2685,81 @@ void MainWindow::actZoomFit()
         m_canvas->setBounds(bounds);
     else
         m_canvas->fitToBounds();
+}
+
+osm::Bounds MainWindow::defaultBlankEditBounds() const
+{
+    const osm::Bounds saved = loadDefaultEditBounds();
+    if (saved.valid)
+        return saved;
+    // 旧配置或首次运行：按保存的中心 + 跨度（米）构造。
+    const QSettings settings;
+    const double lon = qBound(-180.0, settings.value(QStringLiteral("view/editCenterLon"), 116.3974).toDouble(), 180.0);
+    const double lat = qBound(-90.0, settings.value(QStringLiteral("view/editCenterLat"), 39.9093).toDouble(), 90.0);
+    const double span = qBound(10.0, settings.value(QStringLiteral("view/editSpanMeters"), 400.0).toDouble(), 200000.0);
+    return MapCanvasWidget::extentAround(lon, lat, span);
+}
+
+void MainWindow::actGoToLocation()
+{
+    double lon = 116.3974;
+    double lat = 39.9093;
+    double span = 400.0;
+    {
+        const QSettings settings;
+        lon = settings.value(QStringLiteral("view/editCenterLon"), lon).toDouble();
+        lat = settings.value(QStringLiteral("view/editCenterLat"), lat).toDouble();
+        span = settings.value(QStringLiteral("view/editSpanMeters"), span).toDouble();
+    }
+    if (m_canvas->hasBounds()) {
+        const osm::Bounds current = m_canvas->viewBounds();
+        lon = qBound(-180.0, (current.minLon + current.maxLon) * 0.5, 180.0);
+        lat = qBound(-90.0, (current.minLat + current.maxLat) * 0.5, 90.0);
+        const double cosLat = qMax(0.05, std::cos(qDegreesToRadians(lat)));
+        const double widthMeters = (current.maxLon - current.minLon) * 111320.0 * cosLat;
+        if (widthMeters > 0.0)
+            span = qBound(10.0, widthMeters, 200000.0);
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("定位到经纬度"));
+    auto *form = new QFormLayout(&dialog);
+    auto *lonBox = new QDoubleSpinBox(&dialog);
+    lonBox->setObjectName(QStringLiteral("GoToLon"));
+    lonBox->setRange(-180.0, 180.0);
+    lonBox->setDecimals(6);
+    lonBox->setValue(lon);
+    auto *latBox = new QDoubleSpinBox(&dialog);
+    latBox->setObjectName(QStringLiteral("GoToLat"));
+    latBox->setRange(-90.0, 90.0);
+    latBox->setDecimals(6);
+    latBox->setValue(lat);
+    auto *spanBox = new QDoubleSpinBox(&dialog);
+    spanBox->setObjectName(QStringLiteral("GoToSpan"));
+    spanBox->setRange(10.0, 200000.0);
+    spanBox->setDecimals(0);
+    spanBox->setSuffix(tr(" 米"));
+    spanBox->setValue(span);
+    form->addRow(tr("经度（WGS84）"), lonBox);
+    form->addRow(tr("纬度（WGS84）"), latBox);
+    form->addRow(tr("显示范围"), spanBox);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    form->addRow(buttons);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    const double targetLon = lonBox->value();
+    const double targetLat = latBox->value();
+    const double targetSpan = spanBox->value();
+    saveDefaultEditBounds(MapCanvasWidget::extentAround(targetLon, targetLat, targetSpan));
+    m_canvas->setViewExtent(targetLon, targetLat, targetSpan);
+    addEvent(tr("已定位到经度 %1、纬度 %2（显示范围 %3 米）")
+                 .arg(targetLon, 0, 'f', 6).arg(targetLat, 0, 'f', 6).arg(targetSpan, 0, 'f', 0),
+             EventKind::Info);
+    setStatusText(tr("地图已定位到 %1, %2").arg(targetLon, 0, 'f', 6).arg(targetLat, 0, 'f', 6),
+                  QString());
 }
 
 void MainWindow::actTopology(const QString &which)
@@ -2899,7 +3127,30 @@ void MainWindow::onLayersChanged()
         }
     }
     m_canvas->setDataSummary(loaded, nodes, ways, relations);
-    const auto bounds = m_ctrl->workspaceBounds();
+    osm::Bounds bounds = m_ctrl->workspaceBounds();
+    if (bounds.valid) {
+        // 记住最近一次有数据的地图中心：之后新建空白图层时从这里开始编辑。
+        const QSettings settings;
+        const double centerLon = (bounds.minLon + bounds.maxLon) * 0.5;
+        const double centerLat = (bounds.minLat + bounds.maxLat) * 0.5;
+        const double span = qBound(10.0, settings.value(QStringLiteral("view/editSpanMeters"), 400.0).toDouble(),
+                                   200000.0);
+        saveDefaultEditBounds(MapCanvasWidget::extentAround(centerLon, centerLat, span));
+    } else {
+        // 空白图层没有任何要素，算不出范围；OSM 恒为 WGS84 经纬度但没有范围信息，
+        // 不给一个初始范围，画布就没有坐标换算，网格、缩放、定位与绘制全都不可用。
+        bool anyLoaded = false;
+        bool anyFeatures = false;
+        for (const auto &file : m_ctrl->fileLayers()) {
+            if (!file.data) continue;
+            anyLoaded = true;
+            if (file.data->summaryNodeCount + file.data->summaryWayCount
+                    + file.data->summaryRelationCount > 0)
+                anyFeatures = true;
+        }
+        if (anyLoaded && !anyFeatures)
+            bounds = defaultBlankEditBounds();
+    }
     const bool changed = bounds.valid != m_workspaceBounds.valid
         || bounds.minLat != m_workspaceBounds.minLat || bounds.maxLat != m_workspaceBounds.maxLat
         || bounds.minLon != m_workspaceBounds.minLon || bounds.maxLon != m_workspaceBounds.maxLon;
@@ -3828,6 +4079,7 @@ void MainWindow::updateActionStates()
     m_attributeDock->setWorkflowState(busy, hasStats);
     m_actions.value(QStringLiteral("file.export.choose"))->setText(tr("导出勾选图层…"));
     m_actions.value(QStringLiteral("file.export.osmx"))->setText(tr("导出勾选图层为 OSMX…"));
+    m_actions.value(QStringLiteral("file.export.osm"))->setText(tr("导出勾选图层为 OSM XML…"));
     m_actions.value(QStringLiteral("file.export.json"))->setText(tr("导出勾选图层为 JSON…"));
     m_actions.value(QStringLiteral("file.export.normalized"))->setText(tr("导出为 .osmnav（自定义导航格式）…"));
 
@@ -3837,6 +4089,7 @@ void MainWindow::updateActionStates()
     };
 
     setEnabled("file.new", !busy);
+    setEnabled("file.new.osm", !busy && !m_ctrl->editing());
     setEnabled("file.open", !busy && !m_ctrl->editing());
     setEnabled("file.open.navigation", !busy && !m_ctrl->editing());
     setEnabled("file.project.open", !busy && !m_ctrl->editing());
@@ -3889,6 +4142,12 @@ void MainWindow::updateActionStates()
     setEnabled("file.export.osmx", !busy && !m_ctrl->checkedExportFiles().isEmpty());
     if (auto *action = m_actions.value(QStringLiteral("file.export.osmx"))) {
         action->setToolTip(tr("导出左侧勾选的 %1 个完整文件图层；多个文件合并为一个。包含已应用的编辑；子项勾选仅控制地图显示。")
+                               .arg(m_ctrl->checkedExportFiles().size()));
+        action->setStatusTip(action->toolTip());
+    }
+    setEnabled("file.export.osm", !busy && !m_ctrl->checkedExportFiles().isEmpty());
+    if (auto *action = m_actions.value(QStringLiteral("file.export.osm"))) {
+        action->setToolTip(tr("把左侧勾选的 %1 个完整文件图层导出为 OSM XML 0.6（包含已应用的编辑）；多个文件会合并为一个。")
                                .arg(m_ctrl->checkedExportFiles().size()));
         action->setStatusTip(action->toolTip());
     }
@@ -4031,7 +4290,7 @@ void MainWindow::arrangeComponentDocks()
     const QList<QDockWidget *> docks = {m_browserDock, m_layersDock, m_overviewDock, m_tagsDock,
         m_topologyDock, m_propertiesDock, m_eventDock, m_featureInfoDock, m_editorDock,
         m_attributeDock, m_allChecksDock, m_qualityDashboardDock, m_roadmapDock, m_toolboxDock,
-        m_coordinateDock, m_agentDock};
+        m_coordinateDock};
     for (auto *dock : docks) {
         dock->hide();
         dock->setFloating(false);
@@ -4056,9 +4315,6 @@ void MainWindow::arrangeComponentDocks()
     addDockWidget(Qt::RightDockWidgetArea, m_roadmapDock);
     tabifyDockWidget(m_toolboxDock, m_coordinateDock);
     tabifyDockWidget(m_toolboxDock, m_roadmapDock);
-    addDockWidget(Qt::RightDockWidgetArea, m_agentDock);
-    tabifyDockWidget(m_toolboxDock, m_agentDock);
-    m_agentDock->hide();
 
     addDockWidget(Qt::RightDockWidgetArea, m_overviewDock);
     splitDockWidget(m_toolboxDock, m_overviewDock, Qt::Vertical);

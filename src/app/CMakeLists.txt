@@ -93,8 +93,14 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     # ---- 界面外壳 ----
     ui/mainwindow.cpp
     agent/workbenchagent.cpp
-    agent/plannerdialog.cpp
-    agent/agentdock.cpp
+    osmfileutil.cpp
+    osmfileutil.h
+    agent/mcpcommon.cpp
+    agent/mcpcommon.h
+    agent/mcpcontrolserver.cpp
+    agent/mcpcontrolserver.h
+    agent/mcpbridge.cpp
+    agent/mcpbridge.h
     ui/mainwindow.h
     ui/theme.cpp
     ui/glassstyle.cpp
@@ -117,6 +123,12 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/plannedfeaturedialog.cpp
     ui/plannedfeaturedialog.h
     ui/formatutils.h
+    ui/dialogs/mcpapprovaldialog.cpp
+    ui/dialogs/mcpapprovaldialog.h
+    ui/dialogs/mcpsettingsdialog.cpp
+    ui/dialogs/mcpsettingsdialog.h
+    ui/dialogs/newosmfiledialog.cpp
+    ui/dialogs/newosmfiledialog.h
     ui/dialogs/databaseconnectdialog.cpp
     ui/dialogs/databaseconnectdialog.h
     ui/dialogs/pluginmanagerdialog.cpp

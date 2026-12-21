@@ -1,6 +1,5 @@
 #include "appcontroller.h"
-#include "agent/agentdock.h"
-#include "agentmodelstub.h"
+#include "agent/workbenchagent.h"
 #include "plugin/apppluginhost.h"
 #include "plugin/pluginmanager.h"
 #include "ui/actionregistry.h"
@@ -13,6 +12,8 @@
 #include "ui/docks/coordinatedock.h"
 #include "ui/docks/layersdock.h"
 #include "ui/dialogs/reprojectdialog.h"
+#include "ui/dialogs/newosmfiledialog.h"
+#include "osmfileutil.h"
 #include "ui/dialogs/datacomparisondialog.h"
 #include "data/geometry/CrsCatalog.h"
 #include "data/geometry/CoordinateTransform.h"
@@ -43,6 +44,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QLocalSocket>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QPlainTextEdit>
@@ -58,6 +60,7 @@
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
+#include <QXmlStreamReader>
 #include <QProgressBar>
 #include <QLabel>
 #include <QMenu>
@@ -104,139 +107,354 @@ static QStringList crsTreeIds(QTreeWidget *tree)
     return ids;
 }
 
+static QByteArray mcpRequestLine(const QJsonObject &object)
+{
+    QByteArray line = QJsonDocument(object).toJson(QJsonDocument::Compact);
+    line.append('\n');
+    return line;
+}
+
+// Reads one newline-delimited JSON object from a local socket or child process
+// while keeping the GUI event loop alive.
+static QJsonObject waitForMcpLine(QIODevice &device, QByteArray &buffer, int timeoutMs)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < timeoutMs) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        if (device.bytesAvailable() > 0) buffer.append(device.readAll());
+        const qsizetype newline = buffer.indexOf('\n');
+        if (newline >= 0) {
+            const QByteArray line = buffer.left(newline).trimmed();
+            buffer.remove(0, newline + 1);
+            if (line.isEmpty()) continue;
+            return QJsonDocument::fromJson(line).object();
+        }
+        QTest::qWait(5);
+    }
+    return {};
+}
+
+struct McpTestClient {
+    QLocalSocket socket;
+    QByteArray buffer;
+    int nextId = 1;
+
+    bool open(const QString &server)
+    {
+        socket.connectToServer(server);
+        return socket.waitForConnected(2000);
+    }
+    int send(const QString &method, const QJsonObject &params = {})
+    {
+        const int id = nextId++;
+        socket.write(mcpRequestLine(QJsonObject{{"id", id}, {"method", method}, {"params", params}}));
+        socket.flush();
+        return id;
+    }
+    QJsonObject read(int timeoutMs = 5000)
+    {
+        return waitForMcpLine(socket, buffer, timeoutMs);
+    }
+    QJsonObject request(const QString &method, const QJsonObject &params = {})
+    {
+        send(method, params);
+        return read();
+    }
+};
+
+// Opens 设置 → MCP 服务…, reads the checkbox state, then closes the dialog.
+static bool mcpSettingsState(QWidget *window, QAction *action, bool *checkedOut)
+{
+    bool seen = false;
+    QTimer::singleShot(0, window, [&] {
+        auto *dialog = window->findChild<QDialog *>("McpSettingsDialog");
+        if (!dialog) return;
+        auto *toggle = dialog->findChild<QCheckBox *>("McpSettingsEnabled");
+        if (!toggle) return;
+        seen = true;
+        if (checkedOut) *checkedOut = toggle->isChecked();
+        dialog->accept();
+    });
+    action->trigger();
+    return seen;
+}
+
 class TestProjectWorkflow : public QObject {
     Q_OBJECT
 private slots:
-    void agentSelectionAndCommand()
+    void workbenchAgentTools()
     {
         QSettings().clear();
         AppController controller;
         app::MainWindow window(&controller);
         window.show();
-        auto *dock = dynamic_cast<app::AgentDock *>(window.findChild<QDockWidget *>("AgentDock"));
-        QVERIFY(dock);
-        dock->show();
-        dock->raise();
         auto *canvas = window.findChild<app::MapCanvasWidget *>();
         QVERIFY(canvas);
-        const auto &agent = dock->agent();
+        const auto *agent = window.workbenchAgent();
+        QVERIFY(agent);
+        // The 工作台助手 dock panel is gone; MCP lives in 设置 → MCP 服务…
+        QVERIFY(!window.findChild<QDockWidget *>("AgentDock"));
         auto before = canvas->zoom();
-        QVERIFY(!agent.executePlan({"selection.focus"})["ok"].toBool());
-        QVERIFY(!agent.executePlan({"selection.read","view.zoomin"})["ok"].toBool());
+        QVERIFY(!agent->call("selection.focus")["ok"].toBool());
         QCOMPARE(canvas->zoom(), before);
-        QVERIFY(!agent.call("view.zoomin", {{"extra",1}})["ok"].toBool());
-        QVERIFY(!agent.executePlan({"view.zoomin","edit.delete"})["ok"].toBool());
-        QVERIFY(!agent.executePlan({"file.overwrite"})["ok"].toBool());
-        QVERIFY(!agent.call("file.project.save")["ok"].toBool());
-        QVERIFY(!agent.executePlan({"external.send"})["ok"].toBool());
-        QVERIFY(!agent.executePlan({"org.example.demo.hello"})["ok"].toBool());
-        QCOMPARE(canvas->zoom(),before);
+        QVERIFY(!agent->call("view.zoomin", {{"extra", 1}})["ok"].toBool());
+        QVERIFY(!agent->call("edit.delete")["ok"].toBool());
+        QVERIFY(!agent->call("file.overwrite")["ok"].toBool());
+        QVERIFY(!agent->call("file.project.save")["ok"].toBool());
+        QVERIFY(!agent->call("external.send")["ok"].toBool());
+        QVERIFY(!agent->call("org.example.demo.hello")["ok"].toBool());
+        QCOMPARE(canvas->zoom(), before);
         QVERIFY(controller.addFiles({QStringLiteral(TOPOLOGY_SAMPLE_PATH)}));
-        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),15000);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 15000);
         QVERIFY(!controller.fileLayers().isEmpty());
         const auto file = controller.fileLayers().first();
         QVERIFY(file.scene && !file.scene->pointIds.isEmpty());
-        canvas->selectFeature({file.id,file.scene,0,0});
+        canvas->selectFeature({file.id, file.scene, 0, 0});
         QVERIFY(canvas->selectedElement().valid());
         before = canvas->zoom();
-        const auto result = agent.executePlan({"selection.read","view.zoomin"});
-        QVERIFY2(result["ok"].toBool(),qPrintable(result["message"].toString()));
-        const auto steps = result["steps"].toArray();
-        QCOMPARE(steps.size(),2);
-        QCOMPARE(steps.at(0).toObject()["output"].toObject()["id"].toString(),
+        const auto read = agent->call("selection.read");
+        QVERIFY2(read["ok"].toBool(), qPrintable(read["message"].toString()));
+        QCOMPARE(read["output"].toObject()["id"].toString(),
                  QString::number(file.scene->pointIds.first()));
-        QCOMPARE(steps.at(1).toObject()["tool"].toString(), "view.zoomin");
-        QCOMPARE(canvas->zoom(),before*1.35);
-        const auto focus = agent.executePlan({"selection.focus"});
-        QVERIFY(focus["ok"].toBool());
-        QCOMPARE(focus["steps"].toArray().size(),2);
-        QVERIFY(!agent.call("selection.focus",{{"id","stale"},{"type","node"},{"layerId",file.id}})["ok"].toBool());
-        QVERIFY(!agent.call("selection.focus")["ok"].toBool());
+        const auto zoom = agent->call("view.zoomin");
+        QVERIFY2(zoom["ok"].toBool(), qPrintable(zoom["message"].toString()));
+        QCOMPARE(canvas->zoom(), before * 1.35);
+        const QString idText = QString::number(file.scene->pointIds.first());
+        const auto focus = agent->call("selection.focus",
+                                       {{"id", idText}, {"type", "node"}, {"layerId", file.id}});
+        QVERIFY2(focus["ok"].toBool(), qPrintable(focus["message"].toString()));
+        QVERIFY(!agent->call("selection.focus",
+                             {{"id", "stale"}, {"type", "node"}, {"layerId", file.id}})["ok"].toBool());
+        QVERIFY(!agent->call("selection.focus")["ok"].toBool());
         QVERIFY(!controller.fileLayers().first().modified);
-        auto *input = dock->findChild<QLineEdit *>("AgentInput");
-        auto *history = dock->findChild<QPlainTextEdit *>("AgentHistory");
-        QVERIFY(input && history);
-        input->setText("查看工作区");
-        input->returnPressed();
-        QVERIFY(history->toPlainText().isEmpty());
-        auto *planner = dock->findChild<QDialog *>("AgentPlanner");
-        QVERIFY(planner && planner->isVisible());
-        auto *provider = planner->findChild<QComboBox *>("PlannerProvider");
-        auto *endpoint = planner->findChild<QLineEdit *>("PlannerEndpoint");
-        auto *key = planner->findChild<QLineEdit *>("PlannerKey");
-        auto *send = planner->findChild<QPushButton *>("PlannerSend");
-        auto *apply = planner->findChild<QPushButton *>("PlannerApply");
-        auto *stop = planner->findChild<QPushButton *>("PlannerStop");
-        auto *instruction = planner->findChild<QLineEdit *>("PlannerInstruction");
-        QVERIFY(provider && endpoint && key && send && apply && stop && instruction);
-        QCOMPARE(endpoint->text(),"https://api.openai.com/v1");
-        QVERIFY(!apply->isEnabled());
-        key->setText("old-secret");
-        provider->setCurrentIndex(1);
-        QCOMPARE(endpoint->text(),"https://api.deepseek.com");
-        QVERIFY(key->text().isEmpty());
-        send->click();
-        QVERIFY(!apply->isEnabled() && send->isEnabled());
-        AgentModelStub stub;
-        QVERIFY(stub.configure(planner));
-        instruction->setText("看看选的是谁，再把地图缩小两级");
-        const auto oldZoom = canvas->zoom();
-        stub.steps = {"view.zoomin","file.project.save"};
-        send->click();
-        QTRY_VERIFY(send->isEnabled());
-        QCOMPARE(stub.requests,1);
-        QVERIFY(!apply->isEnabled());
-        QCOMPARE(canvas->zoom(),oldZoom);
-        QVERIFY(stub.headers.contains("post /v1/chat/completions "));
-        QVERIFY(stub.headers.contains("authorization: bearer test-secret"));
-        QVERIFY(!stub.body.contains("test-secret"));
-        QVERIFY(!stub.body.contains(file.path.toUtf8()));
-        QVERIFY(!stub.body.contains(file.id.toUtf8()));
-        const auto body = QJsonDocument::fromJson(stub.body).object();
-        QCOMPARE(body["model"].toString(),"test-chat");
-        QCOMPARE(body["messages"].toArray().size(),2);
-        QCOMPARE(body["messages"].toArray().last().toObject()["content"].toString(),instruction->text());
-        stub.hold = true;
-        send->click();
-        QTRY_COMPARE(stub.requests,2);
-        stop->click();
-        QVERIFY(!apply->isEnabled() && send->isEnabled());
-        stub.hold = false;
-        for (const auto &content : QStringList{"not json","{\"steps\":[],\"execute\":true}",
-                                          "{\"steps\":[{\"tool\":\"view.zoomin\"}]}"}) {
-            stub.overrideContent = content;
-            send->click();
-            QTRY_VERIFY(send->isEnabled());
-            QVERIFY(!apply->isEnabled());
-            QCOMPARE(canvas->zoom(),oldZoom);
-        }
-        stub.overrideContent = "```json\n{\"steps\":[\"view.zoomin\"]}\n```";
-        send->click();
-        QTRY_VERIFY(apply->isEnabled());
-        instruction->setText("再看一下选区，缩小两级");
-        QVERIFY(!apply->isEnabled());
-        stub.overrideContent.clear();
-        stub.steps = {"selection.read","view.zoomout","view.zoomout"};
-        send->click();
-        QTRY_VERIFY(apply->isEnabled());
-        QCOMPARE(canvas->zoom(),oldZoom);
-        canvas->clearSelection();
-        QVERIFY(!apply->isEnabled());
-        canvas->selectFeature({file.id,file.scene,0,0});
-        send->click();
-        QTRY_VERIFY(apply->isEnabled());
-        apply->click();
-        QVERIFY(!planner->isVisible());
-        QCOMPARE(canvas->zoom(),oldZoom/1.35/1.35);
-        QVERIFY(history->toPlainText().contains("选中 node/"));
-        QVERIFY(!history->toPlainText().contains("hidden"));
-        for (const auto &entry : agent.tools()) {
-            auto tool = entry.toObject();
+        for (const auto &entry : agent->tools()) {
+            const auto tool = entry.toObject();
             QVERIFY(!tool["effect"].toString().isEmpty());
-            QCOMPARE(tool["inputSchema"].toObject()["type"].toString(),"object");
-            QCOMPARE(tool["outputSchema"].toObject()["type"].toString(),"object");
-            QCOMPARE(tool["source"].toString(),"native");
+            QVERIFY(!tool["summary"].toString().isEmpty());
+            QCOMPARE(tool["inputSchema"].toObject()["type"].toString(), QString("object"));
+            QCOMPARE(tool["outputSchema"].toObject()["type"].toString(), QString("object"));
+            QCOMPARE(tool["source"].toString(), QString("native"));
         }
+    }
+
+    void blankLayerDefaultExtent()
+    {
+        QSettings().clear();
+        AppController controller;
+        app::MainWindow window(&controller);
+        window.show();
+        auto *canvas = window.findChild<app::MapCanvasWidget *>();
+        QVERIFY(canvas);
+        QVERIFY(!canvas->hasBounds());
+        const auto *agent = window.workbenchAgent();
+        QVERIFY(agent);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("blank.osm");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<osm version=\"0.6\">\n</osm>\n");
+        file.close();
+        QVERIFY(controller.addFiles({path}));
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 15000);
+        QCOMPARE(controller.fileLayers().size(), 1);
+        // 空白图层没有要素，但必须拿到默认编辑范围；否则没有经纬度换算，绘制与定位全部失效。
+        QTRY_VERIFY_WITH_TIMEOUT(canvas->hasBounds(), 5000);
+        auto bounds = canvas->viewBounds();
+        QVERIFY(qAbs((bounds.minLon + bounds.maxLon) * 0.5 - 116.3974) < 1e-6);
+        QVERIFY(qAbs((bounds.minLat + bounds.maxLat) * 0.5 - 39.9093) < 1e-6);
+        const double initialLatMeters = (bounds.maxLat - bounds.minLat) * 111320.0;
+        QVERIFY(qAbs(initialLatMeters - 400.0) < 5.0);
+
+        // view.center：定位并记住中心，供新建空白图层时沿用。
+        const auto moved = agent->call("view.center", {{"lon", 121.47}, {"lat", 31.23}, {"spanMeters", 800}});
+        QVERIFY2(moved["ok"].toBool(), qPrintable(moved["message"].toString()));
+        QVERIFY(canvas->hasBounds());
+        bounds = canvas->viewBounds();
+        QVERIFY(qAbs((bounds.minLon + bounds.maxLon) * 0.5 - 121.47) < 1e-6);
+        QVERIFY(qAbs((bounds.minLat + bounds.maxLat) * 0.5 - 31.23) < 1e-6);
+        QVERIFY(qAbs((bounds.maxLat - bounds.minLat) * 111320.0 - 800.0) < 5.0);
+        QVERIFY(qAbs(QSettings().value("view/editCenterLon").toDouble() - 121.47) < 1e-6);
+        QVERIFY(qAbs(QSettings().value("view/editCenterLat").toDouble() - 31.23) < 1e-6);
+        QVERIFY(qAbs(QSettings().value("view/editSpanMeters").toDouble() - 800.0) < 1e-6);
+        // 参数越界与缺参必须拒绝，且不改变当前视图。
+        QVERIFY(!agent->call("view.center", {{"lon", 200.0}, {"lat", 31.23}, {"spanMeters", 800}})["ok"].toBool());
+        QVERIFY(!agent->call("view.center", {{"lon", 121.47}, {"lat", -91.0}, {"spanMeters", 800}})["ok"].toBool());
+        QVERIFY(!agent->call("view.center", {{"lon", 121.47}, {"lat", 31.23}, {"spanMeters", 5}})["ok"].toBool());
+        QVERIFY(!agent->call("view.center")["ok"].toBool());
+        const auto rejected = canvas->viewBounds();
+        QCOMPARE(rejected.minLon, bounds.minLon);
+        QCOMPARE(rejected.maxLat, bounds.maxLat);
+        for (const auto &entry : agent->tools()) {
+            const auto tool = entry.toObject();
+            if (tool["id"].toString() == QStringLiteral("view.center")) {
+                QCOMPARE(tool["effect"].toString(), QString("view"));
+                break;
+            }
+        }
+
+        // 功能目录与视图菜单都提供入口。
+        const auto *spec = app::FeatureCatalog::find(QStringLiteral("view.gotolocation"));
+        QVERIFY(spec);
+        QCOMPARE(spec->status, app::FeatureStatus::Implemented);
+        bool found = false;
+        for (QAction *action : window.findChildren<QAction *>())
+            if (action->data().toString() == QStringLiteral("view.gotolocation")) found = true;
+        QVERIFY(found);
+    }
+
+    void newOsmFileDialogRangeAndCrs()
+    {
+        app::NewOsmFileDialog dialog;
+        auto *pathEdit = dialog.findChild<QLineEdit *>("NewOsmPath");
+        auto *crsCombo = dialog.findChild<QComboBox *>("NewOsmCrs");
+        auto *west = dialog.findChild<QDoubleSpinBox *>("NewOsmWest");
+        auto *east = dialog.findChild<QDoubleSpinBox *>("NewOsmEast");
+        auto *south = dialog.findChild<QDoubleSpinBox *>("NewOsmSouth");
+        auto *north = dialog.findChild<QDoubleSpinBox *>("NewOsmNorth");
+        auto *buttons = dialog.findChild<QDialogButtonBox *>("NewOsmButtons");
+        auto *preview = dialog.findChild<QLabel *>("NewOsmPreview");
+        QVERIFY(pathEdit && crsCombo && west && east && south && north && buttons && preview);
+        auto *ok = buttons->button(QDialogButtonBox::Ok);
+        QVERIFY(ok);
+        QVERIFY(crsCombo->findData(QStringLiteral("EPSG:4326")) >= 0);
+        QVERIFY(crsCombo->findData(QStringLiteral("EPSG:3857")) >= 0);
+        QVERIFY(crsCombo->findData(QStringLiteral("EPSG:32650")) >= 0);
+        QVERIFY(crsCombo->findData(QStringLiteral("GCJ02")) >= 0);
+        QCOMPARE(dialog.crsAuthId(), QString("EPSG:4326"));
+
+        // 没有路径时不能确认
+        QVERIFY(!dialog.inputsValid());
+        QVERIFY(!ok->isEnabled());
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        dialog.setFilePath(dir.filePath("dialog-range.osm"));
+        QVERIFY(dialog.inputsValid());
+        QVERIFY(ok->isEnabled());
+
+        osm::Bounds initial;
+        initial.valid = true;
+        initial.minLon = 116.395;
+        initial.maxLon = 116.399;
+        initial.minLat = 39.907;
+        initial.maxLat = 39.911;
+        dialog.setInitialBounds(initial);
+        osm::Bounds got;
+        QString err;
+        QVERIFY2(dialog.wgs84Bounds(&got, &err), qPrintable(err));
+        QVERIFY(qAbs(got.minLon - 116.395) < 1e-9);
+        QVERIFY(qAbs(got.maxLon - 116.399) < 1e-9);
+        QVERIFY(qAbs(got.minLat - 39.907) < 1e-9);
+        QVERIFY(qAbs(got.maxLat - 39.911) < 1e-9);
+        QVERIFY(qAbs(west->value() - 116.395) < 1e-6);
+        QVERIFY(qAbs(north->value() - 39.911) < 1e-6);
+        QVERIFY(preview->text().contains("WGS84"));
+
+        // 切到投影坐标系：数值变为米，换算回 WGS84 后仍是同一片范围
+        crsCombo->setCurrentIndex(crsCombo->findData(QStringLiteral("EPSG:3857")));
+        QCOMPARE(dialog.crsAuthId(), QString("EPSG:3857"));
+        QVERIFY(west->value() > 10000000.0);
+        QVERIFY(preview->text().contains("米"));
+        QVERIFY2(dialog.wgs84Bounds(&got, &err), qPrintable(err));
+        QVERIFY(qAbs(got.minLon - 116.395) < 1e-5);
+        QVERIFY(qAbs(got.maxLon - 116.399) < 1e-5);
+        QVERIFY(qAbs(got.minLat - 39.907) < 1e-5);
+        QVERIFY(qAbs(got.maxLat - 39.911) < 1e-5);
+
+        // UTM 50N 与 GCJ02 同样可换算为有效的 WGS84 范围
+        crsCombo->setCurrentIndex(crsCombo->findData(QStringLiteral("EPSG:32650")));
+        QVERIFY2(dialog.wgs84Bounds(&got, &err), qPrintable(err));
+        QVERIFY(qAbs(got.minLon - 116.395) < 1e-5);
+        QVERIFY(qAbs(got.maxLat - 39.911) < 1e-5);
+        crsCombo->setCurrentIndex(crsCombo->findData(QStringLiteral("GCJ02")));
+        QVERIFY2(dialog.wgs84Bounds(&got, &err), qPrintable(err));
+        QVERIFY(got.minLon < got.maxLon && got.minLat < got.maxLat);
+        QVERIFY(got.maxLon > 100.0 && got.maxLon < 130.0);
+
+        // 西界 >= 东界：校验失败并禁用确认
+        crsCombo->setCurrentIndex(crsCombo->findData(QStringLiteral("EPSG:4326")));
+        east->setValue(west->value() - 0.001);
+        QVERIFY(!dialog.inputsValid());
+        QVERIFY(!ok->isEnabled());
+        east->setValue(west->value() + 0.002);
+        QVERIFY(dialog.inputsValid());
+        QVERIFY(ok->isEnabled());
+        // 路径后缀错误同样拦截
+        dialog.setFilePath(dir.filePath("bad.txt"));
+        QVERIFY(!dialog.inputsValid());
+        dialog.setFilePath(dir.filePath("ok.osm"));
+        QVERIFY(dialog.inputsValid());
+
+        // 默认范围的保存与读取往返
+        app::saveDefaultEditBounds(initial);
+        const osm::Bounds loaded = app::loadDefaultEditBounds();
+        QVERIFY(loaded.valid);
+        QCOMPARE(loaded.minLon, initial.minLon);
+        QCOMPARE(loaded.maxLat, initial.maxLat);
+    }
+
+    void newOsmLayerDialogFlow()
+    {
+        QSettings().clear();
+        AppController controller;
+        app::MainWindow window(&controller);
+        window.show();
+        auto *canvas = window.findChild<app::MapCanvasWidget *>();
+        QVERIFY(canvas);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("from-dialog.osm");
+        QAction *newAction = nullptr;
+        for (QAction *action : window.findChildren<QAction *>()) {
+            if (action->data().toString() == QStringLiteral("file.new.osm")) {
+                newAction = action;
+                break;
+            }
+        }
+        QVERIFY(newAction);
+        bool dialogSeen = false;
+        QTimer::singleShot(0, &window, [&] {
+            for (QWidget *widget : QApplication::topLevelWidgets()) {
+                auto *dialog = qobject_cast<app::NewOsmFileDialog *>(widget);
+                if (!dialog || !dialog->isVisible()) continue;
+                dialogSeen = true;
+                dialog->setFilePath(path);
+                dialog->setPreferredCrs(QStringLiteral("EPSG:3857"));
+                osm::Bounds range;
+                range.valid = true;
+                range.minLon = 121.40;
+                range.maxLon = 121.42;
+                range.minLat = 31.22;
+                range.maxLat = 31.24;
+                dialog->setInitialBounds(range);
+                auto *buttons = dialog->findChild<QDialogButtonBox *>("NewOsmButtons");
+                buttons->button(QDialogButtonBox::Ok)->click();
+                break;
+            }
+        });
+        newAction->trigger();
+        QVERIFY(dialogSeen);
+        QVERIFY2(QFileInfo::exists(path), qPrintable(path));
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy() && controller.fileLayers().size() == 1, 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(canvas->hasBounds(), 5000);
+        const osm::Bounds view = canvas->viewBounds();
+        QVERIFY(qAbs((view.minLon + view.maxLon) * 0.5 - 121.41) < 1e-5);
+        QVERIFY(qAbs((view.minLat + view.maxLat) * 0.5 - 31.23) < 1e-5);
+        QVERIFY(qAbs(view.maxLon - view.minLon - 0.02) < 1e-5);
+        QVERIFY(qAbs(view.maxLat - view.minLat - 0.02) < 1e-5);
+        QCOMPARE(QSettings().value("view/editCrs").toString(), QString("EPSG:3857"));
+        const osm::Bounds saved = app::loadDefaultEditBounds();
+        QVERIFY(saved.valid);
+        QVERIFY(qAbs(saved.minLon - 121.40) < 1e-6);
+        QVERIFY(qAbs(saved.maxLat - 31.24) < 1e-6);
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray content = file.readAll();
+        QVERIFY(content.contains("<osm version=\"0.6\""));
+        QVERIFY(content.contains("</osm>"));
     }
 
     void agentExternalPlugins()
@@ -279,10 +497,10 @@ private slots:
         app::AppPluginHost host(&controller.providerRegistry(),&controller);
         QCOMPARE(app::PluginManager::instance().loadAll(fixture.path(),&host),0);
         app::MainWindow window(&controller);
-        auto *dock = dynamic_cast<app::AgentDock *>(window.findChild<QDockWidget *>("AgentDock"));
-        QVERIFY(dock);
-        QVERIFY(!dock->agent().call("org.example.demo.hello")["ok"].toBool());
-        QVERIFY(!dock->agent().executePlan({"org.osmworkbench.spatial.tools"})["ok"].toBool());
+        const auto *agent = window.workbenchAgent();
+        QVERIFY(agent);
+        QVERIFY(!agent->call("org.example.demo.hello")["ok"].toBool());
+        QVERIFY(!agent->call("org.osmworkbench.spatial.tools")["ok"].toBool());
     }
 
     void agentPluginSession()
@@ -298,22 +516,14 @@ private slots:
         app::FeatureCatalog::freeze();
         app::MainWindow window(&controller);
         window.show();
-        auto *dock = dynamic_cast<app::AgentDock *>(window.findChild<QDockWidget *>("AgentDock"));
-        QVERIFY(dock);
-        const auto &agent = dock->agent();
-        const auto listed = [&agent](const QString &id) {
-            for (const auto &entry : agent.tools())
+        const auto *agent = window.workbenchAgent();
+        QVERIFY(agent);
+        const auto listed = [agent](const QString &id) {
+            for (const auto &entry : agent->tools())
                 if (entry.toObject()["id"].toString()==id) return true;
             return false;
         };
         const QStringList ids{"org.example.demo.hello","org.osmworkbench.spatial.tools"};
-        AgentModelStub stub;
-        auto *planner = dock->findChild<QDialog *>("AgentPlanner");
-        QVERIFY(planner && stub.configure(planner));
-        auto *input = dock->findChild<QLineEdit *>("AgentInput");
-        auto *send = planner->findChild<QPushButton *>("PlannerSend");
-        auto *apply = planner->findChild<QPushButton *>("PlannerApply");
-        QVERIFY(input && send && apply);
         for (int i=0; i<ids.size(); ++i) {
             const auto id = ids.at(i);
             QVERIFY2(listed(id),qPrintable(id));
@@ -338,41 +548,1174 @@ private slots:
             if (i==0) QVERIFY(expected.contains("插件命令执行成功"));
             else QVERIFY(expected.contains("空间"));
             observed.clear();
-            input->setText(i==0 ? "请让示例插件问好" : "帮我打开空间分析工具箱");
-            input->returnPressed();
-            stub.steps = {id};
-            send->click();
-            QTRY_VERIFY(apply->isEnabled());
-            QVERIFY(observed.isEmpty());
-            apply->click();
-            QVERIFY(!planner->isVisible());
+            const auto called = agent->call(id);
+            QVERIFY2(called["ok"].toBool(), qPrintable(called["message"].toString()));
             QCOMPARE(observed,expected);
             qInfo().noquote() << "Manual and Agent matched" << id << expected;
             observed.clear();
             const QString file = app::ActionRegistry::instance().ownerFile(id);
             QVERIFY(!file.isEmpty());
-            input->setText("再次打开");
-            input->returnPressed();
-            send->click();
-            QTRY_VERIFY(apply->isEnabled());
             settings.setValue("plugins/pendingRemove",QStringList{file});
-            apply->click();
-            QVERIFY(!apply->isEnabled());
-            QVERIFY(observed.isEmpty());
-            planner->reject();
-            QVERIFY(!listed(id));
-            QVERIFY(!agent.call(id)["ok"].toBool());
+            const auto pending = agent->call(id);
+            QVERIFY(!pending["ok"].toBool());
             QVERIFY(observed.isEmpty());
             settings.remove("plugins/pendingRemove");
             settings.setValue("plugins/disabled",QStringList{id.section('.',0,-2)});
             QVERIFY(!listed(id));
+            QVERIFY(!agent->call(id)["ok"].toBool());
             settings.remove("plugins/disabled");
             app::ActionRegistry::instance().removeHandler(id);
-            QVERIFY(!agent.executePlan({id})["ok"].toBool());
+            QVERIFY(!agent->call(id)["ok"].toBool());
             QVERIFY(!listed(id));
         }
         settings.clear();
     }
+
+    void agentMcpControlAndTools()
+    {
+        QSettings().clear();
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString runtimeFile = temp.filePath("mcp-runtime.json");
+        const QString auditFile = temp.filePath("mcp-audit.log");
+        const QString serverName = QString("osm_workbench_test_%1").arg(QCoreApplication::applicationPid());
+        qputenv("OSM_WORKBENCH_MCP_RUNTIME_FILE", runtimeFile.toUtf8());
+        qputenv("OSM_WORKBENCH_MCP_AUDIT_FILE", auditFile.toUtf8());
+        qputenv("OSM_WORKBENCH_MCP_SERVER_NAME", serverName.toUtf8());
+        qunsetenv("OSM_WORKBENCH_MCP_APPROVAL_TIMEOUT_MS");
+        const auto cleanupEnv = qScopeGuard([] {
+            qunsetenv("OSM_WORKBENCH_MCP_RUNTIME_FILE");
+            qunsetenv("OSM_WORKBENCH_MCP_AUDIT_FILE");
+            qunsetenv("OSM_WORKBENCH_MCP_SERVER_NAME");
+            qunsetenv("OSM_WORKBENCH_MCP_APPROVAL_TIMEOUT_MS");
+        });
+
+        AppController controller;
+        app::MainWindow window(&controller);
+        window.show();
+        auto *canvas = window.findChild<app::MapCanvasWidget *>();
+        QVERIFY(canvas);
+        auto *settingsMenu = window.findChild<QMenu *>("SettingsMenu");
+        auto *settingsAction = window.findChild<QAction *>("actionMcpSettings");
+        QVERIFY(settingsMenu && settingsAction);
+        QVERIFY(settingsMenu->title().contains(QStringLiteral("设置")));
+        const auto *agent = window.workbenchAgent();
+        QVERIFY(agent);
+        // 工作台助手面板已移除，MCP 开关只在「设置」菜单里
+        QVERIFY(!window.findChild<QDockWidget *>("AgentDock"));
+
+        const auto setMcpEnabled = [&window, settingsAction](bool enabled) {
+            bool ok = false;
+            QTimer::singleShot(0, &window, [&] {
+                auto *dialog = window.findChild<QDialog *>("McpSettingsDialog");
+                if (!dialog) return;
+                auto *toggle = dialog->findChild<QCheckBox *>("McpSettingsEnabled");
+                auto *status = dialog->findChild<QLabel *>("McpSettingsStatus");
+                if (!toggle || !status) return;
+                toggle->setChecked(enabled);
+                ok = status->text().contains(enabled ? QStringLiteral("运行中") : QStringLiteral("已关闭"));
+                dialog->accept();
+            });
+            settingsAction->trigger();
+            return ok;
+        };
+
+        // TC-01: tool catalog.
+        QStringList toolIds;
+        for (const auto &entry : agent->tools()) {
+            const auto tool = entry.toObject();
+            const auto id = tool.value("id").toString();
+            QVERIFY(!id.isEmpty());
+            QVERIFY2(!tool.value("title").toString().isEmpty(), qPrintable(id));
+            QVERIFY2(!tool.value("summary").toString().isEmpty(), qPrintable(id));
+            QVERIFY2(!tool.value("effect").toString().isEmpty(), qPrintable(id));
+            QCOMPARE(tool.value("inputSchema").toObject().value("type").toString(), QString("object"));
+            QCOMPARE(tool.value("outputSchema").toObject().value("type").toString(), QString("object"));
+            toolIds << id;
+        }
+        for (const auto &id : {"layer.list", "selection.tags", "feature.search", "qa.summary",
+                               "view.snapshot", "selection.select"})
+            QVERIFY2(toolIds.contains(id), id);
+
+        // TC-02..05: read tools on an empty workspace.
+        const auto layersEmpty = agent->call("layer.list");
+        QVERIFY(layersEmpty.value("ok").toBool());
+        QCOMPARE(layersEmpty.value("output").toObject().value("count").toInt(), 0);
+        const auto searchEmpty = agent->call("feature.search", {{"query", "a"}});
+        QVERIFY(searchEmpty.value("ok").toBool());
+        QCOMPARE(searchEmpty.value("output").toObject().value("count").toInt(), 0);
+        QVERIFY(!agent->call("feature.search", {{"query", ""}}).value("ok").toBool());
+        QVERIFY(!agent->call("selection.tags").value("ok").toBool());
+        const auto qaEmpty = agent->call("qa.summary");
+        QVERIFY(qaEmpty.value("ok").toBool());
+        const auto qaEmptyOut = qaEmpty.value("output").toObject();
+        QVERIFY(!qaEmptyOut.value("topologyChecked").toBool());
+        QVERIFY(!qaEmptyOut.value("attributesChecked").toBool());
+        QVERIFY(!qaEmptyOut.value("qualityAvailable").toBool());
+        QVERIFY(!qaEmptyOut.value("cleanAvailable").toBool());
+
+        // TC-06..09: tools on a loaded sample with a selection.
+        QVERIFY(controller.addFiles({QStringLiteral(TOPOLOGY_SAMPLE_PATH)}));
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 15000);
+        QVERIFY(!controller.fileLayers().isEmpty());
+        const auto file = controller.fileLayers().first();
+        QVERIFY(file.scene && !file.scene->pointIds.isEmpty());
+        const qint64 pointId = file.scene->pointIds.first();
+        canvas->selectFeature({file.id, file.scene, 0, 0});
+
+        const auto layerList = agent->call("layer.list");
+        QVERIFY(layerList.value("ok").toBool());
+        const auto layerListOut = layerList.value("output").toObject();
+        QCOMPARE(layerListOut.value("count").toInt(), 1);
+        const auto layerFirst = layerListOut.value("layers").toArray().first().toObject();
+        QCOMPARE(layerFirst.value("id").toString(), file.id);
+        QCOMPARE(layerFirst.value("kind").toString(), QString("file"));
+        QVERIFY(layerFirst.value("featureCount").toInt() > 0);
+        QVERIFY(layerFirst.value("active").toBool());
+
+        const auto selectionRead = agent->call("selection.read");
+        QVERIFY(selectionRead.value("ok").toBool());
+        QCOMPARE(selectionRead.value("output").toObject().value("id").toString(), QString::number(pointId));
+        const auto tagsResult = agent->call("selection.tags");
+        QVERIFY(tagsResult.value("ok").toBool());
+        const auto tagsOut = tagsResult.value("output").toObject();
+        QCOMPARE(tagsOut.value("id").toString(), QString::number(pointId));
+        QCOMPARE(tagsOut.value("tagCount").toInt(), tagsOut.value("tags").toArray().size());
+        const auto search = agent->call("feature.search", {{"query", QString::number(pointId)}});
+        QVERIFY(search.value("ok").toBool());
+        const auto searchOut = search.value("output").toObject();
+        QVERIFY(searchOut.value("count").toInt() >= 1);
+        const auto firstMatch = searchOut.value("matches").toArray().first().toObject();
+        QCOMPARE(firstMatch.value("layerId").toString(), file.id);
+        QCOMPARE(firstMatch.value("type").toString(), QString("node"));
+        QCOMPARE(firstMatch.value("id").toString(), QString::number(pointId));
+
+        const QString pointIdText = QString::number(pointId);
+        QVERIFY(!agent->call("selection.select", {{"id", pointIdText}, {"type", "point"}, {"layerId", file.id}}).value("ok").toBool());
+        QVERIFY(!agent->call("selection.select", {{"id", "abc"}, {"type", "node"}, {"layerId", file.id}}).value("ok").toBool());
+        QVERIFY(!agent->call("selection.select", {{"id", "999999999"}, {"type", "node"}, {"layerId", file.id}}).value("ok").toBool());
+        QVERIFY(!agent->call("selection.select", {{"id", pointIdText}, {"type", "node"}, {"layerId", "missing-layer"}}).value("ok").toBool());
+        QCOMPARE(canvas->selectedElement().id(), pointId);
+
+        canvas->clearSelection();
+        QVERIFY(!canvas->selectedElement().valid());
+        const auto selected = agent->call("selection.select", {{"id", pointIdText}, {"type", "node"}, {"layerId", file.id}});
+        QVERIFY2(selected.value("ok").toBool(), qPrintable(selected.value("message").toString()));
+        QVERIFY(canvas->selectedElement().valid());
+        QCOMPARE(canvas->selectedElement().id(), pointId);
+        const auto afterSelect = agent->call("selection.read").value("output").toObject();
+        QCOMPARE(selected.value("output").toObject().value("name").toString(), afterSelect.value("name").toString());
+
+        const auto snapshot = agent->call("view.snapshot");
+        QVERIFY2(snapshot.value("ok").toBool(), qPrintable(snapshot.value("message").toString()));
+        const auto snapshotOut = snapshot.value("output").toObject();
+        const QString snapshotPath = snapshotOut.value("path").toString();
+        QVERIFY(QFileInfo(snapshotPath).isFile());
+        QFile png(snapshotPath);
+        QVERIFY(png.open(QIODevice::ReadOnly));
+        QCOMPARE(png.read(8).toHex(), QByteArray("89504e470d0a1a0a"));
+        png.close();
+        QVERIFY(snapshotOut.value("width").toInt() > 0 && snapshotOut.value("height").toInt() > 0);
+        QFile::remove(snapshotPath);
+
+        // TC-10: MCP is off by default; the settings dialog opens unchecked and stopped.
+        bool initialChecked = true;
+        QVERIFY(mcpSettingsState(&window, settingsAction, &initialChecked));
+        QVERIFY(!initialChecked);
+        QVERIFY(!QFile::exists(runtimeFile));
+        {
+            QLocalSocket probe;
+            probe.connectToServer(serverName);
+            QVERIFY(!probe.waitForConnected(300));
+        }
+
+        // TC-11: enabling via 设置 → MCP 服务… starts the local server.
+        QVERIFY(setMcpEnabled(true));
+        QVERIFY(QFile::exists(runtimeFile));
+        QFile runtime(runtimeFile);
+        QVERIFY(runtime.open(QIODevice::ReadOnly));
+        const auto runtimeInfo = QJsonDocument::fromJson(runtime.readAll()).object();
+        runtime.close();
+        QCOMPARE(runtimeInfo.value("server").toString(), serverName);
+        const QString token = runtimeInfo.value("token").toString();
+        QVERIFY(!token.isEmpty());
+        QCOMPARE(runtimeInfo.value("pid").toInteger(), QCoreApplication::applicationPid());
+        QVERIFY(QSettings().value("agent/mcpEnabled").toBool());
+
+        // TC-12: requests before hello are refused and the socket is closed.
+        {
+            McpTestClient unauth;
+            QVERIFY(unauth.open(serverName));
+            const auto response = unauth.request("listTools");
+            QVERIFY(!response.value("ok").toBool());
+            QTRY_VERIFY(unauth.socket.state() == QLocalSocket::UnconnectedState);
+        }
+        // TC-13: a wrong token is refused.
+        {
+            McpTestClient wrong;
+            QVERIFY(wrong.open(serverName));
+            const auto response = wrong.request("hello", {{"token", "wrong-token"}});
+            QVERIFY(!response.value("ok").toBool());
+            QTRY_VERIFY(wrong.socket.state() == QLocalSocket::UnconnectedState);
+        }
+
+        // TC-14: authenticated listTools only exposes read/view tools.
+        McpTestClient client;
+        QVERIFY(client.open(serverName));
+        const auto hello = client.request("hello", {{"token", token}, {"client", "workbuddy-test/1.0"}});
+        QVERIFY(hello.value("ok").toBool());
+        QCOMPARE(hello.value("result").toObject().value("app").toString(), QString("osm_workbench"));
+        const auto listed = client.request("listTools");
+        QVERIFY(listed.value("ok").toBool());
+        const auto listedTools = listed.value("result").toObject().value("tools").toArray();
+        QStringList listedIds;
+        for (const auto &value : listedTools) {
+            const auto tool = value.toObject();
+            listedIds << tool.value("id").toString();
+            QVERIFY(tool.value("effect").toString() != "open_dialog");
+        }
+        QVERIFY(listedIds.contains("workspace.summary"));
+        QVERIFY(listedIds.contains("layer.list"));
+        QVERIFY(listedIds.contains("selection.select"));
+        QVERIFY(listedIds.contains("view.snapshot"));
+        QVERIFY(listedIds.contains("edit.begin"));
+        QVERIFY(!listedIds.contains("org.example.demo.hello"));
+
+        // TC-15: dialog tools are refused even when asked for by id.
+        const auto forbidden = client.request("callTool", {{"name", "org.example.demo.hello"}, {"arguments", QJsonObject{}}});
+        QVERIFY(forbidden.value("ok").toBool());
+        QVERIFY(!forbidden.value("result").toObject().value("ok").toBool());
+
+        // TC-16: read tools run without approval.
+        const auto summaryCall = client.request("callTool", {{"name", "workspace.summary"}, {"arguments", QJsonObject{}}});
+        QVERIFY(summaryCall.value("ok").toBool());
+        const auto summaryResult = summaryCall.value("result").toObject();
+        QVERIFY(summaryResult.value("ok").toBool());
+        QCOMPARE(summaryResult.value("output").toObject().value("files").toInt(), 1);
+        QVERIFY(!window.findChild<QDialog *>("McpApprovalDialog"));
+
+        // TC-17: view tool waits for the approval dialog; deny leaves the zoom untouched.
+        const double zoomBefore = canvas->zoom();
+        client.send("callTool", {{"name", "view.zoomin"}, {"arguments", QJsonObject{}}});
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QDialog *>("McpApprovalDialog") != nullptr, 3000);
+        auto *approvalDialog = window.findChild<QDialog *>("McpApprovalDialog");
+        auto *approvalLabel = approvalDialog->findChild<QLabel *>("McpApprovalLabel");
+        auto *approvalAllow = approvalDialog->findChild<QPushButton *>("McpApprovalAllow");
+        auto *approvalDeny = approvalDialog->findChild<QPushButton *>("McpApprovalDeny");
+        auto *approvalRemember = approvalDialog->findChild<QCheckBox *>("McpApprovalRemember");
+        QVERIFY(approvalLabel && approvalAllow && approvalDeny && approvalRemember);
+        QTRY_VERIFY_WITH_TIMEOUT(approvalDialog->isVisible(), 3000);
+        QVERIFY(approvalLabel->text().contains("workbuddy-test/1.0"));
+        QVERIFY(approvalLabel->text().contains("放大一级"));
+        QCOMPARE(canvas->zoom(), zoomBefore);
+        approvalDeny->click();
+        const auto denied = client.read();
+        QVERIFY(denied.value("ok").toBool());
+        const auto deniedResult = denied.value("result").toObject();
+        QVERIFY(!deniedResult.value("ok").toBool());
+        QVERIFY(deniedResult.value("message").toString().contains("拒绝"));
+        QCOMPARE(canvas->zoom(), zoomBefore);
+        QTRY_VERIFY_WITH_TIMEOUT(!approvalDialog->isVisible(), 2000);
+
+        // TC-18: allow executes the view tool.
+        client.send("callTool", {{"name", "view.zoomin"}, {"arguments", QJsonObject{}}});
+        QTRY_VERIFY_WITH_TIMEOUT(approvalDialog->isVisible(), 3000);
+        approvalAllow->click();
+        const auto allowed = client.read();
+        QVERIFY(allowed.value("ok").toBool());
+        const auto allowedResult = allowed.value("result").toObject();
+        QVERIFY2(allowedResult.value("ok").toBool(), qPrintable(allowedResult.value("message").toString()));
+        const double zoomAfterAllow = canvas->zoom();
+        QVERIFY(zoomAfterAllow > zoomBefore);
+        QTRY_VERIFY_WITH_TIMEOUT(!approvalDialog->isVisible(), 2000);
+
+        // TC-22: an unanswered approval times out, dismisses the dialog and is denied.
+        qputenv("OSM_WORKBENCH_MCP_APPROVAL_TIMEOUT_MS", "500");
+        client.send("callTool", {{"name", "view.zoomout"}, {"arguments", QJsonObject{}}});
+        QTRY_VERIFY_WITH_TIMEOUT(approvalDialog->isVisible(), 3000);
+        const auto timedOut = client.read(5000);
+        qunsetenv("OSM_WORKBENCH_MCP_APPROVAL_TIMEOUT_MS");
+        QVERIFY(timedOut.value("ok").toBool());
+        const auto timedOutResult = timedOut.value("result").toObject();
+        QVERIFY(!timedOutResult.value("ok").toBool());
+        QVERIFY(timedOutResult.value("message").toString().contains("超时"));
+        QCOMPARE(canvas->zoom(), zoomAfterAllow);
+        QTRY_VERIFY_WITH_TIMEOUT(!approvalDialog->isVisible(), 2000);
+
+        // TC-19: "remember" allows later view calls without another prompt.
+        client.send("callTool", {{"name", "view.zoomout"}, {"arguments", QJsonObject{}}});
+        QTRY_VERIFY_WITH_TIMEOUT(approvalDialog->isVisible(), 3000);
+        approvalRemember->setChecked(true);
+        approvalAllow->click();
+        const auto remembered = client.read();
+        QVERIFY(remembered.value("ok").toBool());
+        QVERIFY(remembered.value("result").toObject().value("ok").toBool());
+        const double zoomAfterRemember = canvas->zoom();
+        QVERIFY(zoomAfterRemember < zoomAfterAllow);
+        const auto unremembered = client.request("callTool", {{"name", "view.zoomout"}, {"arguments", QJsonObject{}}});
+        QVERIFY(unremembered.value("ok").toBool());
+        QVERIFY(unremembered.value("result").toObject().value("ok").toBool());
+        QVERIFY(canvas->zoom() < zoomAfterRemember);
+        QVERIFY(!approvalDialog->isVisible());
+        approvalRemember->setChecked(false);
+
+        // TC-20: every callTool decision is written to the audit log.
+        QFile audit(auditFile);
+        QVERIFY(audit.open(QIODevice::ReadOnly));
+        const auto lines = QString::fromUtf8(audit.readAll()).split('\n', Qt::SkipEmptyParts);
+        QVERIFY2(lines.size() >= 6, qPrintable(QString::number(lines.size())));
+        QStringList decisions, auditTools;
+        for (const auto &line : lines) {
+            const auto entry = QJsonDocument::fromJson(line.toUtf8()).object();
+            QVERIFY(!entry.value("time").toString().isEmpty());
+            QVERIFY(!entry.value("client").toString().isEmpty());
+            QVERIFY(!entry.value("tool").toString().isEmpty());
+            QVERIFY(entry.contains("arguments"));
+            QVERIFY(entry.contains("decision"));
+            QVERIFY(entry.contains("ok"));
+            QVERIFY(entry.contains("message"));
+            decisions << entry.value("decision").toString();
+            auditTools << entry.value("tool").toString();
+        }
+        QVERIFY(decisions.contains("auto"));
+        QVERIFY(decisions.contains("approved"));
+        QVERIFY(decisions.contains("denied"));
+        QVERIFY(auditTools.contains("view.zoomin"));
+
+        // TC-21: disabling via the settings dialog stops the endpoint and removes the runtime file.
+        client.socket.disconnectFromServer();
+        QTRY_VERIFY(client.socket.state() == QLocalSocket::UnconnectedState);
+        QVERIFY(setMcpEnabled(false));
+        QVERIFY(!QFile::exists(runtimeFile));
+        QVERIFY(!QSettings().value("agent/mcpEnabled").toBool());
+        {
+            QLocalSocket probeAfter;
+            probeAfter.connectToServer(serverName);
+            QVERIFY(!probeAfter.waitForConnected(300));
+        }
+    }
+
+    void agentMcpStdioBridge()
+    {
+        QSettings().clear();
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString runtimeFile = temp.filePath("mcp-runtime.json");
+        const QString auditFile = temp.filePath("mcp-audit.log");
+        const QString serverName = QString("osm_workbench_test_bridge_%1").arg(QCoreApplication::applicationPid());
+        qputenv("OSM_WORKBENCH_MCP_RUNTIME_FILE", runtimeFile.toUtf8());
+        qputenv("OSM_WORKBENCH_MCP_AUDIT_FILE", auditFile.toUtf8());
+        qputenv("OSM_WORKBENCH_MCP_SERVER_NAME", serverName.toUtf8());
+        const auto cleanupEnv = qScopeGuard([] {
+            qunsetenv("OSM_WORKBENCH_MCP_RUNTIME_FILE");
+            qunsetenv("OSM_WORKBENCH_MCP_AUDIT_FILE");
+            qunsetenv("OSM_WORKBENCH_MCP_SERVER_NAME");
+        });
+
+        AppController controller;
+        app::MainWindow window(&controller);
+        window.show();
+        auto *canvas = window.findChild<app::MapCanvasWidget *>();
+        QVERIFY(canvas);
+        auto *settingsAction = window.findChild<QAction *>("actionMcpSettings");
+        QVERIFY(settingsAction);
+        const auto setMcpEnabled = [&window, settingsAction](bool enabled) {
+            bool ok = false;
+            QTimer::singleShot(0, &window, [&] {
+                auto *dialog = window.findChild<QDialog *>("McpSettingsDialog");
+                if (!dialog) return;
+                auto *toggle = dialog->findChild<QCheckBox *>("McpSettingsEnabled");
+                auto *status = dialog->findChild<QLabel *>("McpSettingsStatus");
+                if (!toggle || !status) return;
+                toggle->setChecked(enabled);
+                ok = status->text().contains(enabled ? QStringLiteral("运行中") : QStringLiteral("已关闭"));
+                dialog->accept();
+            });
+            settingsAction->trigger();
+            return ok;
+        };
+        QVERIFY(setMcpEnabled(true));
+        QVERIFY(QFile::exists(runtimeFile));
+
+#ifdef Q_OS_WIN
+        const QString exe = QCoreApplication::applicationDirPath() + "/osm_workbench.exe";
+#else
+        const QString exe = QCoreApplication::applicationDirPath() + "/osm_workbench";
+#endif
+        QVERIFY2(QFileInfo::exists(exe), qPrintable(exe));
+
+        QProcess bridge;
+        bridge.start(exe, {"--mcp"});
+        QVERIFY2(bridge.waitForStarted(5000), qPrintable(bridge.errorString()));
+        QByteArray outBuffer;
+        const auto send = [&bridge](const QJsonObject &message) {
+            bridge.write(mcpRequestLine(message));
+        };
+        const auto readMessage = [&] { return waitForMcpLine(bridge, outBuffer, 8000); };
+
+        // TC-23: initialize handshake.
+        send({{"jsonrpc", "2.0"}, {"id", 1}, {"method", "initialize"},
+              {"params", QJsonObject{{"protocolVersion", "2025-06-18"}, {"capabilities", QJsonObject{}},
+                  {"clientInfo", QJsonObject{{"name", "workbuddy-test"}, {"version", "1.0"}}}}}});
+        const auto init = readMessage();
+        QCOMPARE(init.value("id").toInt(), 1);
+        const auto initResult = init.value("result").toObject();
+        QCOMPARE(initResult.value("protocolVersion").toString(), QString("2025-06-18"));
+        QCOMPARE(initResult.value("serverInfo").toObject().value("name").toString(), QString("osm-workbench"));
+        QVERIFY(initResult.value("capabilities").toObject().contains("tools"));
+
+        // TC-24: notifications get no response; tools/list maps ids to MCP names.
+        send({{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}});
+        send({{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}});
+        const auto listResponse = readMessage();
+        QCOMPARE(listResponse.value("id").toInt(), 2);
+        const auto tools = listResponse.value("result").toObject().value("tools").toArray();
+        QVERIFY(!tools.isEmpty());
+        QStringList names;
+        for (const auto &value : tools) {
+            const auto tool = value.toObject();
+            const auto name = tool.value("name").toString();
+            names << name;
+            QVERIFY(!name.contains('.'));
+            QVERIFY(!tool.value("description").toString().isEmpty());
+            QCOMPARE(tool.value("inputSchema").toObject().value("type").toString(), QString("object"));
+        }
+        QVERIFY(names.contains("workspace_summary"));
+        QVERIFY(names.contains("layer_list"));
+        QVERIFY(names.contains("view_snapshot"));
+        QVERIFY(names.contains("edit_state"));
+        QVERIFY(!names.contains("org_example_demo_hello"));
+
+        // TC-25: read tool returns text content with message and JSON output.
+        send({{"jsonrpc", "2.0"}, {"id", 3}, {"method", "tools/call"},
+              {"params", QJsonObject{{"name", "workspace_summary"}, {"arguments", QJsonObject{}}}}});
+        const auto summary = readMessage();
+        QCOMPARE(summary.value("id").toInt(), 3);
+        QVERIFY(!summary.contains("error"));
+        const auto summaryResult = summary.value("result").toObject();
+        QVERIFY(!summaryResult.value("isError").toBool());
+        const auto summaryContent = summaryResult.value("content").toArray().first().toObject();
+        QCOMPARE(summaryContent.value("type").toString(), QString("text"));
+        QVERIFY(summaryContent.value("text").toString().contains("文件图层"));
+
+        // TC-26: snapshot returns a real PNG path in the text output.
+        send({{"jsonrpc", "2.0"}, {"id", 4}, {"method", "tools/call"},
+              {"params", QJsonObject{{"name", "view_snapshot"}, {"arguments", QJsonObject{}}}}});
+        const auto snapshot = readMessage();
+        QCOMPARE(snapshot.value("id").toInt(), 4);
+        const auto snapshotResult = snapshot.value("result").toObject();
+        QVERIFY(!snapshotResult.value("isError").toBool());
+        const QString snapshotText = snapshotResult.value("content").toArray().first().toObject()
+                                         .value("text").toString();
+        const int textBreak = snapshotText.indexOf('\n');
+        QVERIFY(textBreak > 0);
+        const auto snapshotOutput = QJsonDocument::fromJson(snapshotText.mid(textBreak + 1).toUtf8()).object();
+        const QString snapshotPath = snapshotOutput.value("path").toString();
+        QVERIFY(QFileInfo(snapshotPath).isFile());
+        QFile::remove(snapshotPath);
+
+        // TC-27: view tool stays pending until the user approves it in the dialog.
+        const double zoomBefore = canvas->zoom();
+        send({{"jsonrpc", "2.0"}, {"id", 5}, {"method", "tools/call"},
+              {"params", QJsonObject{{"name", "view_zoomin"}, {"arguments", QJsonObject{}}}}});
+        QJsonObject zoomResponse;
+        QElapsedTimer waitTimer;
+        waitTimer.start();
+        while (waitTimer.elapsed() < 8000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            if (bridge.bytesAvailable() > 0) outBuffer.append(bridge.readAll());
+            const qsizetype newline = outBuffer.indexOf('\n');
+            if (newline >= 0) {
+                const QByteArray line = outBuffer.left(newline).trimmed();
+                outBuffer.remove(0, newline + 1);
+                if (!line.isEmpty()) {
+                    zoomResponse = QJsonDocument::fromJson(line).object();
+                    break;
+                }
+            }
+            if (auto *dialog = window.findChild<QDialog *>("McpApprovalDialog")) {
+                if (dialog->isVisible()) {
+                    if (auto *allowButton = dialog->findChild<QPushButton *>("McpApprovalAllow"))
+                        allowButton->click();
+                }
+            }
+            QTest::qWait(5);
+        }
+        QVERIFY2(!zoomResponse.isEmpty(), "no response for view_zoomin");
+        QCOMPARE(zoomResponse.value("id").toInt(), 5);
+        const auto zoomResult = zoomResponse.value("result").toObject();
+        QVERIFY2(!zoomResult.value("isError").toBool(), qPrintable(zoomResult.value("content").toArray().first().toObject().value("text").toString()));
+        QVERIFY(canvas->zoom() > zoomBefore);
+
+        // TC-28: protocol-level errors.
+        bridge.write("not json\n");
+        const auto parseError = readMessage();
+        QCOMPARE(parseError.value("error").toObject().value("code").toInt(), -32700);
+        QVERIFY(parseError.value("id").isNull());
+        send({{"jsonrpc", "2.0"}, {"id", 6}, {"method", "foo/bar"}});
+        const auto unknown = readMessage();
+        QCOMPARE(unknown.value("id").toInt(), 6);
+        QCOMPARE(unknown.value("error").toObject().value("code").toInt(), -32601);
+
+        // An edit-related read tool runs through the bridge without confirmation.
+        send({{"jsonrpc", "2.0"}, {"id", 7}, {"method", "tools/call"},
+              {"params", QJsonObject{{"name", "edit_state"}, {"arguments", QJsonObject{}}}}});
+        const auto editState = readMessage();
+        QCOMPARE(editState.value("id").toInt(), 7);
+        const auto editStateResult = editState.value("result").toObject();
+        QVERIFY(!editStateResult.value("isError").toBool());
+        QVERIFY(editStateResult.value("content").toArray().first().toObject()
+                    .value("text").toString().contains("编辑"));
+
+        // TC-29: closing stdin lets the bridge exit cleanly.
+        bridge.closeWriteChannel();
+        QVERIFY(bridge.waitForFinished(5000));
+        QCOMPARE(bridge.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(bridge.exitCode(), 0);
+
+        // TC-30: without an enabled GUI endpoint tools/list reports a JSON-RPC error.
+        QVERIFY(setMcpEnabled(false));
+        QVERIFY(!QFile::exists(runtimeFile));
+        QProcess offline;
+        offline.start(exe, {"--mcp"});
+        QVERIFY(offline.waitForStarted(5000));
+        QByteArray offlineBuffer;
+        offline.write(mcpRequestLine(QJsonObject{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/list"}}));
+        const auto offlineResponse = waitForMcpLine(offline, offlineBuffer, 8000);
+        QCOMPARE(offlineResponse.value("error").toObject().value("code").toInt(), -32000);
+        QVERIFY(offlineResponse.value("error").toObject().value("message").toString().contains("MCP"));
+        offline.closeWriteChannel();
+        QVERIFY(offline.waitForFinished(5000));
+        QCOMPARE(offline.exitCode(), 0);
+    }
+
+    void agentMcpEditing()
+    {
+        QSettings().clear();
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString runtimeFile = temp.filePath("mcp-runtime.json");
+        const QString auditFile = temp.filePath("mcp-audit.log");
+        const QString serverName = QString("osm_workbench_test_edit_%1").arg(QCoreApplication::applicationPid());
+        qputenv("OSM_WORKBENCH_MCP_RUNTIME_FILE", runtimeFile.toUtf8());
+        qputenv("OSM_WORKBENCH_MCP_AUDIT_FILE", auditFile.toUtf8());
+        qputenv("OSM_WORKBENCH_MCP_SERVER_NAME", serverName.toUtf8());
+        const auto cleanupEnv = qScopeGuard([] {
+            qunsetenv("OSM_WORKBENCH_MCP_RUNTIME_FILE");
+            qunsetenv("OSM_WORKBENCH_MCP_AUDIT_FILE");
+            qunsetenv("OSM_WORKBENCH_MCP_SERVER_NAME");
+        });
+
+        AppController controller;
+        app::MainWindow window(&controller);
+        window.show();
+        auto *settingsAction = window.findChild<QAction *>("actionMcpSettings");
+        QVERIFY(settingsAction);
+        const auto *agent = window.workbenchAgent();
+        QVERIFY(agent);
+        // Typed input schema: a string where a number is required is rejected.
+        QVERIFY(!agent->call("edit.create_node",
+                             {{"lon", "116.4"}, {"lat", 39.9}, {"tags", QJsonObject{}}})["ok"].toBool());
+
+        const auto setMcpEnabled = [&window, settingsAction](bool enabled) {
+            bool ok = false;
+            QTimer::singleShot(0, &window, [&] {
+                auto *dialog = window.findChild<QDialog *>("McpSettingsDialog");
+                if (!dialog) return;
+                auto *toggle = dialog->findChild<QCheckBox *>("McpSettingsEnabled");
+                auto *status = dialog->findChild<QLabel *>("McpSettingsStatus");
+                if (!toggle || !status) return;
+                toggle->setChecked(enabled);
+                ok = status->text().contains(enabled ? QStringLiteral("运行中") : QStringLiteral("已关闭"));
+                dialog->accept();
+            });
+            settingsAction->trigger();
+            return ok;
+        };
+        QVERIFY(setMcpEnabled(true));
+        QFile runtime(runtimeFile);
+        QVERIFY(runtime.open(QIODevice::ReadOnly));
+        const QString token = QJsonDocument::fromJson(runtime.readAll()).object().value("token").toString();
+        runtime.close();
+        QVERIFY(!token.isEmpty());
+
+        QVERIFY(controller.addFiles({QStringLiteral(TOPOLOGY_SAMPLE_PATH)}));
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 15000);
+        QVERIFY(!controller.fileLayers().isEmpty());
+        const auto file = controller.fileLayers().first();
+        QVERIFY(file.scene && file.scene->pointIds.size() >= 2);
+        const QString sourcePath = file.path;
+        QFile source(sourcePath);
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        const QByteArray sourceBytes = source.readAll();
+        source.close();
+        const qint64 existingNode = file.scene->pointIds.first();
+        qint64 otherNode = 0;
+        for (const qint64 id : file.scene->pointIds)
+            if (id != existingNode) { otherNode = id; break; }
+        QVERIFY(otherNode != 0);
+
+        McpTestClient client;
+        QVERIFY(client.open(serverName));
+        const auto hello = client.request("hello", {{"token", token}, {"client", "workbuddy-edit/1.0"}});
+        QVERIFY(hello.value("ok").toBool());
+
+        // Tool list exposes edit tools and still no open_dialog tools.
+        const auto listed = client.request("listTools");
+        QVERIFY(listed.value("ok").toBool());
+        QStringList listedIds;
+        for (const auto &value : listed.value("result").toObject().value("tools").toArray()) {
+            const auto tool = value.toObject();
+            listedIds << tool.value("id").toString();
+            QVERIFY(tool.value("effect").toString() != "open_dialog");
+        }
+        for (const auto &id : {"edit.state", "element.read", "edit.begin", "edit.end", "edit.create_node",
+                               "edit.create_way", "edit.create_line", "edit.create_area",
+                               "edit.move_node", "edit.set_tags", "edit.delete",
+                               "edit.undo", "edit.redo"})
+            QVERIFY2(listedIds.contains(id), id);
+
+        const auto waitForDialog = [&]() -> QDialog * {
+            QElapsedTimer timer;
+            timer.start();
+            while (timer.elapsed() < 4000) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                auto *dialog = window.findChild<QDialog *>("McpApprovalDialog");
+                if (dialog && dialog->isVisible()) return dialog;
+                QTest::qWait(5);
+            }
+            return nullptr;
+        };
+        const auto toolCall = [&](const QString &name, const QJsonObject &arguments, bool allow,
+                                  const QString &headingPart) -> QJsonObject {
+            client.send("callTool", QJsonObject{{"name", name}, {"arguments", arguments}});
+            QDialog *dialog = waitForDialog();
+            if (!dialog) return QJsonObject{{"error", "approval dialog did not appear"}};
+            auto *heading = dialog->findChild<QLabel *>("McpApprovalHeading");
+            if (!heading || !heading->text().contains(headingPart))
+                return QJsonObject{{"error", "unexpected heading"}};
+            if (allow) dialog->findChild<QPushButton *>("McpApprovalAllow")->click();
+            else dialog->findChild<QPushButton *>("McpApprovalDeny")->click();
+            const auto response = client.read(15000);
+            if (response.isEmpty()) return QJsonObject{{"error", "no response"}};
+            return response;
+        };
+        const auto callOutput = [](const QJsonObject &response) {
+            return response.value("result").toObject();
+        };
+
+        // A "remember view permissions" grant must not skip per-call edit confirmation.
+        client.send("callTool", QJsonObject{{"name", "view.zoomfit"}, {"arguments", QJsonObject{}}});
+        QDialog *viewDialog = waitForDialog();
+        QVERIFY(viewDialog);
+        auto *remember = viewDialog->findChild<QCheckBox *>("McpApprovalRemember");
+        QVERIFY(remember && remember->isVisible());
+        remember->setChecked(true);
+        viewDialog->findChild<QPushButton *>("McpApprovalAllow")->click();
+        const auto zoomFit = client.read(5000);
+        QVERIFY(zoomFit.value("result").toObject().value("ok").toBool());
+
+        // edit.begin still shows the edit confirmation dialog and waits for completion.
+        auto response = toolCall("edit.begin", QJsonObject{}, true, "修改工作区");
+        QVERIFY2(!response.contains("error"), qPrintable(response.value("error").toString()));
+        QVERIFY(response.value("ok").toBool());
+        auto result = response.value("result").toObject();
+        QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+        QVERIFY(result.value("output").toObject().value("editing").toBool());
+
+        auto stateResp = client.request("callTool", QJsonObject{{"name", "edit.state"}, {"arguments", QJsonObject{}}});
+        QVERIFY2(stateResp.value("result").toObject().value("ok").toBool(),
+                 qPrintable(QString::fromUtf8(QJsonDocument(stateResp).toJson(QJsonDocument::Compact))));
+        QVERIFY(stateResp.value("result").toObject().value("output").toObject().value("editing").toBool());
+        // The control server also accepts the MCP spelling of tool names (dots -> underscores).
+        const auto mcpNamed = client.request("callTool", QJsonObject{{"name", "edit_state"}, {"arguments", QJsonObject{}}});
+        QVERIFY2(mcpNamed.value("result").toObject().value("ok").toBool(),
+                 qPrintable(QString::fromUtf8(QJsonDocument(mcpNamed).toJson(QJsonDocument::Compact))));
+
+        const auto readNode = [&](qint64 id) {
+            const auto resp = client.request("callTool", QJsonObject{{"name", "element.read"},
+                {"arguments", QJsonObject{{"type", "node"}, {"id", id}}}});
+            return resp.value("result").toObject().value("output").toObject();
+        };
+        const auto tagValue = [](const QJsonObject &element, const QString &key) {
+            for (const auto &value : element.value("tags").toArray()) {
+                const auto tag = value.toObject();
+                if (tag.value("key").toString() == key) return tag.value("value").toString();
+            }
+            return QString();
+        };
+        auto nodeInfo = readNode(existingNode);
+        QVERIFY(nodeInfo.value("exists").toBool());
+        QCOMPARE(nodeInfo.value("id").toString(), QString::number(existingNode));
+        QVERIFY(nodeInfo.contains("lon") && nodeInfo.contains("lat"));
+
+        // Deny a create: nothing changes.
+        response = toolCall("edit.create_node",
+                            QJsonObject{{"lon", 116.4}, {"lat", 39.9}, {"tags", QJsonObject{{"name", "denied"}}}},
+                            false, "修改工作区");
+        QVERIFY2(!response.contains("error"), qPrintable(response.value("error").toString()));
+        result = response.value("result").toObject();
+        QVERIFY(!result.value("ok").toBool());
+        QVERIFY(result.value("message").toString().contains("拒绝"));
+
+        // Allow create_node.
+        response = toolCall("edit.create_node",
+                            QJsonObject{{"lon", 116.4}, {"lat", 39.9},
+                                        {"tags", QJsonObject{{"name", "MCP测试点"}, {"amenity", "bench"}}}},
+                            true, "修改工作区");
+        QVERIFY2(!response.contains("error"), qPrintable(response.value("error").toString()));
+        result = response.value("result").toObject();
+        QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+        auto out = result.value("output").toObject();
+        QCOMPARE(out.value("type").toString(), QString("node"));
+        const qint64 newNode = out.value("id").toString().toLongLong();
+        QVERIFY(newNode < 0);
+        QVERIFY(out.value("undoDepth").toInt() >= 1);
+
+        nodeInfo = readNode(newNode);
+        QVERIFY(nodeInfo.value("exists").toBool());
+        QCOMPARE(nodeInfo.value("id").toString(), QString::number(newNode));
+        QCOMPARE(tagValue(nodeInfo, "name"), QString("MCP测试点"));
+        QCOMPARE(tagValue(nodeInfo, "amenity"), QString("bench"));
+        QVERIFY(qAbs(nodeInfo.value("lon").toDouble() - 116.4) < 1e-9);
+        QVERIFY(qAbs(nodeInfo.value("lat").toDouble() - 39.9) < 1e-9);
+
+        // move_node keeps tags and updates coordinates.
+        response = toolCall("edit.move_node", QJsonObject{{"id", newNode}, {"lon", 116.401}, {"lat", 39.901}},
+                            true, "修改工作区");
+        result = response.value("result").toObject();
+        QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+        nodeInfo = readNode(newNode);
+        QVERIFY(qAbs(nodeInfo.value("lon").toDouble() - 116.401) < 1e-9);
+        QVERIFY(qAbs(nodeInfo.value("lat").toDouble() - 39.901) < 1e-9);
+        QCOMPARE(tagValue(nodeInfo, "name"), QString("MCP测试点"));
+
+        // set_tags replaces the whole tag set.
+        response = toolCall("edit.set_tags",
+                            QJsonObject{{"type", "node"}, {"id", newNode},
+                                        {"tags", QJsonObject{{"name", "改名点"}, {"note", "x"}}}},
+                            true, "修改工作区");
+        result = response.value("result").toObject();
+        QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+        nodeInfo = readNode(newNode);
+        QCOMPARE(tagValue(nodeInfo, "name"), QString("改名点"));
+        QCOMPARE(tagValue(nodeInfo, "note"), QString("x"));
+        QCOMPARE(nodeInfo.value("tagCount").toInt(), 2);
+
+        // create_way references the new node and an existing one.
+        response = toolCall("edit.create_way",
+                            QJsonObject{{"nodeIds", QJsonArray{newNode, otherNode}},
+                                        {"tags", QJsonObject{{"highway", "path"}}}},
+                            true, "修改工作区");
+        result = response.value("result").toObject();
+        QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+        out = result.value("output").toObject();
+        QCOMPARE(out.value("type").toString(), QString("way"));
+        const qint64 newWay = out.value("id").toString().toLongLong();
+        QVERIFY(newWay < 0);
+        const auto readWay = [&](qint64 id) {
+            const auto resp = client.request("callTool", QJsonObject{{"name", "element.read"},
+                {"arguments", QJsonObject{{"type", "way"}, {"id", id}}}});
+            return resp.value("result").toObject().value("output").toObject();
+        };
+        QVERIFY(readWay(newWay).value("exists").toBool());
+        QCOMPARE(readWay(newWay).value("nodeIds").toArray().size(), 2);
+
+        // undo removes the way, redo restores it.
+        response = toolCall("edit.undo", QJsonObject{}, true, "修改工作区");
+        result = response.value("result").toObject();
+        QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+        QVERIFY(result.value("output").toObject().value("undone").toBool());
+        QVERIFY(result.value("output").toObject().value("canRedo").toBool());
+        QVERIFY(!readWay(newWay).value("exists").toBool());
+        response = toolCall("edit.redo", QJsonObject{}, true, "修改工作区");
+        result = response.value("result").toObject();
+        QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+        QVERIFY(!result.value("output").toObject().value("undone").toBool());
+        QVERIFY(readWay(newWay).value("exists").toBool());
+
+        // Deleting a node that is referenced by a way is rejected asynchronously.
+        response = toolCall("edit.delete", QJsonObject{{"type", "node"}, {"id", newNode}}, true, "修改工作区");
+        result = response.value("result").toObject();
+        QVERIFY(!result.value("ok").toBool());
+        QVERIFY2(result.value("message").toString().contains("不能删除节点"), qPrintable(result.value("message").toString()));
+        QVERIFY(readNode(newNode).value("exists").toBool());
+
+        // Delete the way first, then the node.
+        response = toolCall("edit.delete", QJsonObject{{"type", "way"}, {"id", newWay}}, true, "修改工作区");
+        result = response.value("result").toObject();
+        QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+        response = toolCall("edit.delete", QJsonObject{{"type", "node"}, {"id", newNode}}, true, "修改工作区");
+        result = response.value("result").toObject();
+        QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+        QVERIFY(!readNode(newNode).value("exists").toBool());
+
+        // End the editing session: workspace keeps the edits, source file is untouched.
+        response = toolCall("edit.end", QJsonObject{}, true, "修改工作区");
+        result = response.value("result").toObject();
+        QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+        QVERIFY(!result.value("output").toObject().value("editing").toBool());
+        QVERIFY(controller.fileLayers().first().modified);
+        QVERIFY(!controller.editing());
+        QFile sourceAfter(sourcePath);
+        QVERIFY(sourceAfter.open(QIODevice::ReadOnly));
+        QCOMPARE(sourceAfter.readAll(), sourceBytes);
+
+        // After edit.end, edit tools still ask for confirmation and then fail politely.
+        response = toolCall("edit.create_node",
+                            QJsonObject{{"lon", 116.4}, {"lat", 39.9}, {"tags", QJsonObject{}}},
+                            true, "修改工作区");
+        result = response.value("result").toObject();
+        QVERIFY(!result.value("ok").toBool());
+        QVERIFY2(result.value("message").toString().contains("编辑会话"), qPrintable(result.value("message").toString()));
+
+        // Remember-edits session opt-in: checking it on one edit confirmation skips later edit dialogs.
+        client.send("callTool", QJsonObject{{"name", "edit.begin"}, {"arguments", QJsonObject{}}});
+        QDialog *secondEditDialog = waitForDialog();
+        QVERIFY(secondEditDialog);
+        auto *editRemember = secondEditDialog->findChild<QCheckBox *>("McpApprovalRemember");
+        QVERIFY(editRemember && editRemember->isVisible());
+        QVERIFY(editRemember->text().contains(QStringLiteral("编辑")));
+        editRemember->setChecked(true);
+        secondEditDialog->findChild<QPushButton *>("McpApprovalAllow")->click();
+        const auto rememberedBegin = client.read(15000);
+        QVERIFY2(rememberedBegin.value("result").toObject().value("ok").toBool(),
+                 qPrintable(QString::fromUtf8(QJsonDocument(rememberedBegin).toJson(QJsonDocument::Compact))));
+
+        client.send("callTool", QJsonObject{{"name", "edit.create_line"},
+            {"arguments", QJsonObject{{"tags", QJsonObject{{"highway", "path"}}},
+                {"coordinates", QJsonArray{QJsonObject{{"lon", 116.4}, {"lat", 39.9}},
+                                          QJsonObject{{"lon", 116.401}, {"lat", 39.9}}}}}}});
+        const auto lineResponse = client.read(15000);
+        QVERIFY2(lineResponse.value("result").toObject().value("ok").toBool(),
+                 qPrintable(QString::fromUtf8(QJsonDocument(lineResponse).toJson(QJsonDocument::Compact))));
+        const auto lineOut = lineResponse.value("result").toObject().value("output").toObject();
+        QCOMPARE(lineOut.value("type").toString(), QString("way"));
+        QVERIFY(lineOut.value("id").toString().toLongLong() < 0);
+
+        client.send("callTool", QJsonObject{{"name", "edit.create_area"},
+            {"arguments", QJsonObject{{"tags", QJsonObject{{"building", "yes"}}},
+                {"coordinates", QJsonArray{QJsonObject{{"lon", 116.402}, {"lat", 39.9}},
+                                          QJsonObject{{"lon", 116.403}, {"lat", 39.9}},
+                                          QJsonObject{{"lon", 116.403}, {"lat", 39.901}}}}}}});
+        const auto areaResponse = client.read(15000);
+        QVERIFY2(areaResponse.value("result").toObject().value("ok").toBool(),
+                 qPrintable(QString::fromUtf8(QJsonDocument(areaResponse).toJson(QJsonDocument::Compact))));
+        const auto areaOut = areaResponse.value("result").toObject().value("output").toObject();
+        QCOMPARE(areaOut.value("type").toString(), QString("way"));
+        const qint64 areaWay = areaOut.value("id").toString().toLongLong();
+        QVERIFY(areaWay < 0);
+        auto *reusedDialog = window.findChild<QDialog *>("McpApprovalDialog");
+        QVERIFY(!reusedDialog || !reusedDialog->isVisible());
+        const auto areaInfoResp = client.request("callTool", QJsonObject{{"name", "element.read"},
+            {"arguments", QJsonObject{{"type", "way"}, {"id", areaWay}}}});
+        const auto areaInfo = areaInfoResp.value("result").toObject().value("output").toObject();
+        QVERIFY(areaInfo.value("exists").toBool());
+        const auto areaNodes = areaInfo.value("nodeIds").toArray();
+        QCOMPARE(areaNodes.size(), 4);
+        QCOMPARE(areaNodes.first().toDouble(), areaNodes.last().toDouble());
+        QCOMPARE(tagValue(areaInfo, "building"), QString("yes"));
+        QCOMPARE(tagValue(areaInfo, "area"), QString("yes"));
+
+        // edit.end is also auto-approved (effect=edit) while remember-edits is on.
+        const auto autoEnd = client.request("callTool", QJsonObject{{"name", "edit.end"}, {"arguments", QJsonObject{}}});
+        QVERIFY2(autoEnd.value("result").toObject().value("ok").toBool(),
+                 qPrintable(QString::fromUtf8(QJsonDocument(autoEnd).toJson(QJsonDocument::Compact))));
+        QVERIFY(!controller.editing());
+
+        // Audit log records approved / denied edit decisions.
+        QFile audit(auditFile);
+        QVERIFY(audit.open(QIODevice::ReadOnly));
+        const auto auditLines = QString::fromUtf8(audit.readAll()).split('\n', Qt::SkipEmptyParts);
+        bool approvedCreate = false, deniedCreate = false, failedDelete = false, autoEdit = false;
+        for (const auto &line : auditLines) {
+            const auto entry = QJsonDocument::fromJson(line.toUtf8()).object();
+            const QString tool = entry.value("tool").toString();
+            const QString decision = entry.value("decision").toString();
+            const bool ok = entry.value("ok").toBool();
+            if (tool == "edit.create_node" && decision == "approved" && ok) approvedCreate = true;
+            if (tool == "edit.create_node" && decision == "denied") deniedCreate = true;
+            if (tool == "edit.delete" && decision == "approved" && !ok) failedDelete = true;
+            if (decision == "auto-edit" && ok) autoEdit = true;
+        }
+        QVERIFY(approvedCreate);
+        QVERIFY(deniedCreate);
+        QVERIFY(failedDelete);
+        QVERIFY(autoEdit);
+
+        client.socket.disconnectFromServer();
+        QTRY_VERIFY(client.socket.state() == QLocalSocket::UnconnectedState);
+        QVERIFY(setMcpEnabled(false));
+        QVERIFY(!QFile::exists(runtimeFile));
+    }
+
+    void agentMcpFiles()
+    {
+        QSettings().clear();
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString runtimeFile = temp.filePath("mcp-runtime.json");
+        const QString auditFile = temp.filePath("mcp-audit.log");
+        const QString serverName = QString("osm_workbench_test_files_%1").arg(QCoreApplication::applicationPid());
+        qputenv("OSM_WORKBENCH_MCP_RUNTIME_FILE", runtimeFile.toUtf8());
+        qputenv("OSM_WORKBENCH_MCP_AUDIT_FILE", auditFile.toUtf8());
+        qputenv("OSM_WORKBENCH_MCP_SERVER_NAME", serverName.toUtf8());
+        const auto cleanupEnv = qScopeGuard([] {
+            qunsetenv("OSM_WORKBENCH_MCP_RUNTIME_FILE");
+            qunsetenv("OSM_WORKBENCH_MCP_AUDIT_FILE");
+            qunsetenv("OSM_WORKBENCH_MCP_SERVER_NAME");
+        });
+
+        AppController controller;
+        app::MainWindow window(&controller);
+        window.show();
+        auto *settingsAction = window.findChild<QAction *>("actionMcpSettings");
+        QVERIFY(settingsAction);
+
+        // The UI exposes both new commands in the feature catalog / menu.
+        const auto *newSpec = app::FeatureCatalog::find(QStringLiteral("file.new.osm"));
+        QVERIFY(newSpec);
+        QCOMPARE(static_cast<int>(newSpec->status), static_cast<int>(app::FeatureStatus::Implemented));
+        QVERIFY(newSpec->title.contains(QStringLiteral("新建 OSM 文件")));
+        const auto *exportSpec = app::FeatureCatalog::find(QStringLiteral("file.export.osm"));
+        QVERIFY(exportSpec);
+        QCOMPARE(static_cast<int>(exportSpec->status), static_cast<int>(app::FeatureStatus::Implemented));
+        QVERIFY(exportSpec->title.contains(QStringLiteral("OSM XML")));
+        bool foundNewAction = false;
+        for (const auto &action : window.findChildren<QAction *>())
+            if (action->data().toString() == QStringLiteral("file.new.osm")
+                && action->text().contains(QStringLiteral("新建 OSM 文件")))
+                foundNewAction = true;
+        QVERIFY(foundNewAction);
+
+        const auto setMcpEnabled = [&window, settingsAction](bool enabled) {
+            bool ok = false;
+            QTimer::singleShot(0, &window, [&] {
+                auto *dialog = window.findChild<QDialog *>("McpSettingsDialog");
+                if (!dialog) return;
+                auto *toggle = dialog->findChild<QCheckBox *>("McpSettingsEnabled");
+                auto *status = dialog->findChild<QLabel *>("McpSettingsStatus");
+                if (!toggle || !status) return;
+                toggle->setChecked(enabled);
+                ok = status->text().contains(enabled ? QStringLiteral("运行中") : QStringLiteral("已关闭"));
+                dialog->accept();
+            });
+            settingsAction->trigger();
+            return ok;
+        };
+        QVERIFY(setMcpEnabled(true));
+        QFile runtime(runtimeFile);
+        QVERIFY(runtime.open(QIODevice::ReadOnly));
+        const QString token = QJsonDocument::fromJson(runtime.readAll()).object().value("token").toString();
+        runtime.close();
+        QVERIFY(!token.isEmpty());
+
+        McpTestClient client;
+        QVERIFY(client.open(serverName));
+        const auto hello = client.request("hello", {{"token", token}, {"client", "workbuddy-files/1.0"}});
+        QVERIFY(hello.value("ok").toBool());
+
+        const auto listed = client.request("listTools");
+        QVERIFY(listed.value("ok").toBool());
+        QStringList listedIds;
+        for (const auto &value : listed.value("result").toObject().value("tools").toArray()) {
+            const auto tool = value.toObject();
+            listedIds << tool.value("id").toString();
+            QVERIFY(tool.value("effect").toString() != "open_dialog");
+        }
+        QVERIFY(listedIds.contains("layer.new"));
+        QVERIFY(listedIds.contains("layer.export"));
+
+        const auto waitForDialog = [&]() -> QDialog * {
+            QElapsedTimer timer;
+            timer.start();
+            while (timer.elapsed() < 4000) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                auto *dialog = window.findChild<QDialog *>("McpApprovalDialog");
+                if (dialog && dialog->isVisible()) return dialog;
+                QTest::qWait(5);
+            }
+            return nullptr;
+        };
+        const auto toolCall = [&](const QString &name, const QJsonObject &arguments, bool allow,
+                                  const QString &headingPart) -> QJsonObject {
+            client.send("callTool", QJsonObject{{"name", name}, {"arguments", arguments}});
+            QDialog *dialog = waitForDialog();
+            if (!dialog) return QJsonObject{{"error", "approval dialog did not appear"}};
+            auto *heading = dialog->findChild<QLabel *>("McpApprovalHeading");
+            if (!heading || !heading->text().contains(headingPart))
+                return QJsonObject{{"error", "unexpected heading"}};
+            auto *remember = dialog->findChild<QCheckBox *>("McpApprovalRemember");
+            if (heading->text().contains(QStringLiteral("写入本机文件"))
+                && remember && remember->isVisible())
+                return QJsonObject{{"error", "file confirmation should not offer remember opt-in"}};
+            if (allow) dialog->findChild<QPushButton *>("McpApprovalAllow")->click();
+            else dialog->findChild<QPushButton *>("McpApprovalDeny")->click();
+            const auto response = client.read(15000);
+            if (response.isEmpty()) return QJsonObject{{"error", "no response"}};
+            return response;
+        };
+
+        // TC-42: create a brand-new blank OSM layer through MCP.
+        const QString newLayerPath = temp.filePath("mcp_new_layer.osm");
+        auto response = toolCall("layer.new", QJsonObject{{"path", newLayerPath}}, true, "写入本机文件");
+        QVERIFY2(!response.contains("error"), qPrintable(response.value("error").toString()));
+        QVERIFY(response.value("ok").toBool());
+        auto result = response.value("result").toObject();
+        QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+        auto out = result.value("output").toObject();
+        const QString layerId = out.value("layerId").toString();
+        QVERIFY(!layerId.isEmpty());
+        QCOMPARE(out.value("name").toString(), QString("mcp_new_layer.osm"));
+        QCOMPARE(out.value("featureCount").toInt(), 0);
+        QCOMPARE(controller.fileLayers().size(), 1);
+        QCOMPARE(controller.activeLayerId(), layerId);
+        QFile created(newLayerPath);
+        QVERIFY(created.open(QIODevice::ReadOnly));
+        const QByteArray createdBytes = created.readAll();
+        created.close();
+        QVERIFY(createdBytes.contains("<osm version=\"0.6\""));
+        QVERIFY(!createdBytes.contains("<node"));
+        QVERIFY(!createdBytes.contains("<way"));
+
+        // TC-43: layer.new never overwrites an existing file (fails after confirmation).
+        response = toolCall("layer.new", QJsonObject{{"path", newLayerPath}}, true, "写入本机文件");
+        result = response.value("result").toObject();
+        QVERIFY(!result.value("ok").toBool());
+        QVERIFY2(result.value("message").toString().contains("已存在"), qPrintable(result.value("message").toString()));
+        QVERIFY(!controller.editing());
+
+        // TC-44: invalid suffix / missing directory are rejected.
+        response = toolCall("layer.new", QJsonObject{{"path", temp.filePath("bad.txt")}}, true, "写入本机文件");
+        QVERIFY(!response.value("result").toObject().value("ok").toBool());
+        response = toolCall("layer.new", QJsonObject{{"path", temp.filePath("no_such_dir/x.osm")}}, true, "写入本机文件");
+        QVERIFY(!response.value("result").toObject().value("ok").toBool());
+
+        // TC-45: edit the new layer, then export it as OSM XML (workspace edits included).
+        response = toolCall("edit.begin", QJsonObject{}, true, "修改工作区");
+        result = response.value("result").toObject();
+        QVERIFY2(result.value("ok").toBool(),
+                 qPrintable(QString::fromUtf8(QJsonDocument(response).toJson(QJsonDocument::Compact))));
+        response = toolCall("edit.create_area",
+            QJsonObject{{"tags", QJsonObject{{"building", "yes"}, {"name", "测试楼"}}},
+                        {"coordinates", QJsonArray{QJsonObject{{"lon", 116.401}, {"lat", 39.901}},
+                                                  QJsonObject{{"lon", 116.402}, {"lat", 39.901}},
+                                                  QJsonObject{{"lon", 116.402}, {"lat", 39.902}}}}},
+            true, "修改工作区");
+        result = response.value("result").toObject();
+        QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+        response = toolCall("edit.create_line",
+            QJsonObject{{"tags", QJsonObject{{"highway", "residential"}, {"name", "测试路"}}},
+                        {"coordinates", QJsonArray{QJsonObject{{"lon", 116.403}, {"lat", 39.901}},
+                                                  QJsonObject{{"lon", 116.404}, {"lat", 39.901}}}}},
+            true, "修改工作区");
+        result = response.value("result").toObject();
+        QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+
+        const QString exportPath = temp.filePath("saved_export.osm");
+        response = toolCall("layer.export", QJsonObject{{"layerId", layerId}, {"path", exportPath}},
+                            true, "写入本机文件");
+        QVERIFY2(!response.contains("error"), qPrintable(response.value("error").toString()));
+        result = response.value("result").toObject();
+        QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+        out = result.value("output").toObject();
+        QCOMPARE(out.value("format").toString(), QString("osm"));
+        QCOMPARE(out.value("nodes").toInt(), 5);
+        QCOMPARE(out.value("ways").toInt(), 2);
+        QCOMPARE(out.value("relations").toInt(), 0);
+        QVERIFY(out.value("bytes").toInt() > 0);
+        QFile exported(exportPath);
+        QVERIFY(exported.open(QIODevice::ReadOnly));
+        const QByteArray xml = exported.readAll();
+        exported.close();
+        QVERIFY(xml.contains("k=\"building\" v=\"yes\""));
+        QVERIFY(xml.contains("v=\"测试楼\""));
+        QVERIFY(xml.contains("k=\"highway\" v=\"residential\""));
+        QVERIFY(xml.contains("v=\"测试路\""));
+        QVERIFY(xml.contains("k=\"area\" v=\"yes\""));
+        int xmlNodes = 0, xmlWays = 0, xmlRelations = 0;
+        bool closedWay = false;
+        QXmlStreamReader reader(xml);
+        QStringList currentTags;
+        while (!reader.atEnd()) {
+            const auto token = reader.readNext();
+            if (token == QXmlStreamReader::StartElement) {
+                if (reader.name() == QLatin1String("osm")) {
+                    QCOMPARE(reader.attributes().value("version").toString(), QString("0.6"));
+                } else if (reader.name() == QLatin1String("node")) {
+                    ++xmlNodes;
+                } else if (reader.name() == QLatin1String("way")) {
+                    ++xmlWays;
+                } else if (reader.name() == QLatin1String("relation")) {
+                    ++xmlRelations;
+                }
+            }
+        }
+        QVERIFY(!reader.hasError());
+        QCOMPARE(xmlNodes, 5);
+        QCOMPARE(xmlWays, 2);
+        QCOMPARE(xmlRelations, 0);
+        Q_UNUSED(closedWay);
+        Q_UNUSED(currentTags);
+
+        // TC-46: export refuses existing targets, unsupported suffixes and unknown layers.
+        response = toolCall("layer.export", QJsonObject{{"layerId", layerId}, {"path", exportPath}},
+                            true, "写入本机文件");
+        result = response.value("result").toObject();
+        QVERIFY(!result.value("ok").toBool());
+        QVERIFY2(result.value("message").toString().contains("已存在"), qPrintable(result.value("message").toString()));
+        response = toolCall("layer.export", QJsonObject{{"layerId", layerId}, {"path", temp.filePath("x.txt")}},
+                            true, "写入本机文件");
+        result = response.value("result").toObject();
+        QVERIFY(!result.value("ok").toBool());
+        QVERIFY2(result.value("message").toString().contains("后缀"), qPrintable(result.value("message").toString()));
+        response = toolCall("layer.export", QJsonObject{{"layerId", "missing"}, {"path", temp.filePath("y.osm")}},
+                            true, "写入本机文件");
+        QVERIFY(!response.value("result").toObject().value("ok").toBool());
+
+        // TC-47: existing formats still work through the same tool (.osmx).
+        const QString osmxPath = temp.filePath("saved_export.osmx");
+        response = toolCall("layer.export", QJsonObject{{"layerId", layerId}, {"path", osmxPath}},
+                            true, "写入本机文件");
+        result = response.value("result").toObject();
+        QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+        QCOMPARE(result.value("output").toObject().value("format").toString(), QString("osmx"));
+        QVERIFY(QFileInfo(osmxPath).size() > 0);
+        QVERIFY(QFileInfo(exportPath).size() > 0);
+
+        // TC-48: deny path writes nothing.
+        const QString deniedPath = temp.filePath("denied_export.osm");
+        response = toolCall("layer.export", QJsonObject{{"layerId", layerId}, {"path", deniedPath}},
+                            false, "写入本机文件");
+        result = response.value("result").toObject();
+        QVERIFY(!result.value("ok").toBool());
+        QVERIFY(result.value("message").toString().contains("拒绝"));
+        QVERIFY(!QFileInfo::exists(deniedPath));
+
+        response = toolCall("edit.end", QJsonObject{}, true, "修改工作区");
+        result = response.value("result").toObject();
+        QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+
+        // TC-49: audit records approved file operations.
+        QFile audit(auditFile);
+        QVERIFY(audit.open(QIODevice::ReadOnly));
+        bool approvedNew = false, approvedExport = false;
+        for (const auto &line : QString::fromUtf8(audit.readAll()).split('\n', Qt::SkipEmptyParts)) {
+            const auto entry = QJsonDocument::fromJson(line.toUtf8()).object();
+            if (entry.value("tool").toString() == "layer.new" && entry.value("decision").toString() == "approved"
+                && entry.value("ok").toBool()) approvedNew = true;
+            if (entry.value("tool").toString() == "layer.export" && entry.value("decision").toString() == "approved"
+                && entry.value("ok").toBool()) approvedExport = true;
+        }
+        QVERIFY(approvedNew);
+        QVERIFY(approvedExport);
+
+        client.socket.disconnectFromServer();
+        QTRY_VERIFY(client.socket.state() == QLocalSocket::UnconnectedState);
+        QVERIFY(setMcpEnabled(false));
+        QVERIFY(!QFile::exists(runtimeFile));
+    }
+
     void reopenedSpatialSelection();
     void openNavigationFromFileMenu();
     void navigationFormatFeatureImplemented()

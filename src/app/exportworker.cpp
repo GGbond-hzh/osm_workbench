@@ -4,6 +4,7 @@
 #include "io/format/osmbinaryreader.h"
 #include "io/format/osmbinarywriter.h"
 #include "io/format/osmjsonexporter.h"
+#include "io/format/osmxmlwriter.h"
 #include "io/format/navdata.h"
 #include "io/format/navwriter.h"
 #include "data/osm/osmdata.h"
@@ -146,8 +147,8 @@ void ExportWorker::run()
         target->path = m_outputPath;
     }
     if (!target && suffix != QLatin1String("osmx") && suffix != QLatin1String("json")
-        && suffix != QLatin1String("osmnav")) {
-        fail(tr("不支持的导出格式（支持 .osmx、.json、.osmnav、.geojson 和 .sqlite）")); return;
+        && suffix != QLatin1String("osmnav") && suffix != QLatin1String("osm")) {
+        fail(tr("不支持的导出格式（支持 .osm、.osmx、.json、.osmnav、.geojson 和 .sqlite）")); return;
     }
     const QFileInfo outputInfo(m_outputPath);
     for (const auto &path : m_sourcePaths) {
@@ -274,6 +275,11 @@ void ExportWorker::run()
         } else if (suffix == QLatin1String("osmx")) {
             osm::io::OsmBinaryWriter writer;
             written = writer.write(output, data, &error);
+        } else if (suffix == QLatin1String("osm")) {
+            osm::io::OsmXmlWriter writer;
+            written = writer.write(output, data, &error, [this](double p) {
+                emit progressChanged(70 + int(std::clamp(p, 0.0, 1.0) * 29));
+            }, &m_cancel);
         } else {
             osm::io::OsmJsonExporter writer;
             written = writer.write(output, data, &error, [this](double p) {

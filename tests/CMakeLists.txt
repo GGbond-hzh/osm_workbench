@@ -349,6 +349,7 @@ target_compile_definitions(tst_projectworkflow PRIVATE
 if(WIN32)
     target_link_libraries(tst_projectworkflow PRIVATE psapi dwmapi shell32)
 endif()
+add_dependencies(tst_projectworkflow osm_workbench)
 add_test(NAME tst_projectworkflow COMMAND tst_projectworkflow -platform offscreen)
 set(OSM_AGENT_TEST_PLUGIN_DIR "" CACHE PATH "Trusted directory containing the demo and spatial test DLLs")
 if(WIN32 AND OSM_AGENT_TEST_PLUGIN_DIR)

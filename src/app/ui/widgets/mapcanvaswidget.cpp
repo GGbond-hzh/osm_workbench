@@ -277,6 +277,28 @@ void MapCanvasWidget::setEmptyMessage(QString title, QString description)
     update();
 }
 
+osm::Bounds MapCanvasWidget::extentAround(double centerLon, double centerLat, double spanMeters)
+{
+    osm::Bounds bounds;
+    bounds.valid = true;
+    const double span = qBound(10.0, spanMeters, 200000.0);
+    const double lon = qBound(-180.0, centerLon, 180.0);
+    const double lat = qBound(-90.0, centerLat, 90.0);
+    const double halfLat = span * 0.5 / 111320.0;
+    const double cosLat = qMax(0.05, std::cos(qDegreesToRadians(lat)));
+    const double halfLon = span * 0.5 / (111320.0 * cosLat);
+    bounds.minLon = qMax(-180.0, lon - halfLon);
+    bounds.maxLon = qMin(180.0, lon + halfLon);
+    bounds.minLat = qMax(-90.0, lat - halfLat);
+    bounds.maxLat = qMin(90.0, lat + halfLat);
+    return bounds;
+}
+
+void MapCanvasWidget::setViewExtent(double centerLon, double centerLat, double spanMeters)
+{
+    setBounds(extentAround(centerLon, centerLat, spanMeters));
+}
+
 void MapCanvasWidget::setBounds(const osm::Bounds &bounds)
 {
     m_bounds = bounds;

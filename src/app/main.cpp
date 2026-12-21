@@ -16,6 +16,7 @@
 // ============================================================================
 
 #include "appcontroller.h"
+#include "agent/mcpbridge.h"
 #include "data/osm/osmdata.h"
 #include "io/format/projectfile.h"
 #include "plugin/apppluginhost.h"
@@ -36,6 +37,14 @@
 
 int main(int argc, char *argv[])
 {
+    // Headless MCP bridge: `osm_workbench --mcp` speaks JSON-RPC over
+    // stdin/stdout and forwards to the running GUI instance. It never creates
+    // a QApplication, so it works without a display and does not load plugins.
+    for (int i = 1; i < argc; ++i) {
+        if (qstrcmp(argv[i], "--mcp") == 0)
+            return app::runMcpStdio(argc, argv);
+    }
+
     QApplication app(argc, argv);
 
     // QSettings 的存储位置由这两个名字决定，必须在读取设置之前设好

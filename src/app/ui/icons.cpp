@@ -132,6 +132,15 @@ QIcon makeIcon(const QString &key, const QColor &color, int size)
         p.drawPolyline(QPolygonF({ QPointF(e, e - s), QPointF(e, e), QPointF(e - s, e) }));
         p.drawPolyline(QPolygonF({ QPointF(m + s, e), QPointF(m, e), QPointF(m, e - s) }));
         p.drawRect(QRectF(8.5, 8.5, 7, 7));
+    } else if (key == QLatin1String("go-to")) {
+        // 十字准星 + 中心点：定位到指定经纬度
+        p.drawEllipse(QPointF(12, 12), 6.0, 6.0);
+        p.drawLine(QPointF(12, 3.0), QPointF(12, 7.5));
+        p.drawLine(QPointF(12, 16.5), QPointF(12, 21.0));
+        p.drawLine(QPointF(3.0, 12), QPointF(7.5, 12));
+        p.drawLine(QPointF(16.5, 12), QPointF(21.0, 12));
+        p.setBrush(color);
+        p.drawEllipse(QPointF(12, 12), 1.8, 1.8);
     } else if (key == QLatin1String("reset-layout")) {
         // 带左栏的窗口：象征恢复默认停靠布局
         p.drawRoundedRect(QRectF(3.5, 4.5, 17, 15), 1.5, 1.5);

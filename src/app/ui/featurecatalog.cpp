@@ -94,6 +94,12 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     add(D(F(QStringLiteral("file.new"), tr("新建工作区"), kFile, Impl, NoJob,
              QStringLiteral("new"), QStringLiteral("file"), 10, QKeySequence::New, tr("新建")),
           tr("清空当前数据与统计，回到未加载任何文件的初始状态")));
+    add(D(F(QStringLiteral("file.new.osm"), tr("新建 OSM 文件（图层）…"), kFile, Impl, NoJob,
+             QStringLiteral("new"), {}, 11, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_N), tr("新建 OSM…")),
+          tr("在弹出窗口中选择保存路径、坐标参考系与初始编辑范围，新建空白 OSM XML 文件并加载为图层"),
+          tr("对话框按所选坐标参考系输入范围（地理坐标按度、投影坐标按米），确认时换算为 WGS84 范围；"
+             "写出最小 OSM XML 0.6 空文件后交给既有文件图层流程解析并激活，画布直接获得编辑范围"),
+          tr("路径 + 坐标参考系 + 初始范围（中心/四至）+ WGS84 预览")));
     // ---- 工程文件（.osmwp）----
     // 工程文件只存配置：图层用了哪些数据源、顺序、显隐、当前选中项；不含任何
     // 要素数据，打开时按路径重新解析，因此几 KB 就能描述一个省级工作区。
@@ -139,6 +145,9 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     add(D(F(QStringLiteral("file.export.osmx"), tr("导出为 OSMX（二进制中间格式）…"), kFile, Impl, NoJob,
              QStringLiteral("export"), {}, 61, QKeySequence()),
           tr("把当前数据写成本工程的二进制中间格式 .osmx，含幻数、版本与要素数据")));
+    add(D(F(QStringLiteral("file.export.osm"), tr("导出为 OSM XML…"), kFile, Impl, NoJob,
+             {}, {}, 62, QKeySequence()),
+          tr("把左侧勾选的完整文件图层导出为标准 OSM XML 0.6 文件 .osm（包含已应用的编辑），可用于保存编辑结果")));
     add(D(F(QStringLiteral("file.export.json"), tr("导出为 JSON…"), kFile, Impl, NoJob,
              {}, {}, 70, QKeySequence(Qt::CTRL | Qt::Key_E)),
           tr("把当前数据导出为 JSON，采用流式写出以控制大文件的内存峰值")));
@@ -237,6 +246,9 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
              QStringLiteral("zoom-fit"), QStringLiteral("view"), 40,
              QKeySequence(Qt::CTRL | Qt::Key_0)),
           tr("让地图范围重新铺满画布")));
+    add(D(F(QStringLiteral("view.gotolocation"), tr("定位到经纬度…"), kView, Impl, NoJob,
+             QStringLiteral("go-to"), {}, 45, {}),
+          tr("把地图视野定位到指定 WGS84 经纬度与显示范围；新建的空白 OSM 图层可先用它确定编辑区域")));
     add(D(F(QStringLiteral("view.fullscreen"), tr("全屏"), kView, Impl, NoJob,
              QStringLiteral("fullscreen"), {}, 50, QKeySequence(Qt::Key_F11)),
           tr("切换主窗口全屏显示")));

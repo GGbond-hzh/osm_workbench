@@ -21,11 +21,9 @@ public:
                    const QHash<QString, QAction *> &actions, Dispatch dispatch);
     QJsonArray tools() const;
     QJsonObject call(const QString &id, const QJsonObject &arguments = {}) const;
-    QJsonObject preview(const QStringList &plan) const;
-    QJsonObject executePlan(const QStringList &plan) const;
 
 private:
-    enum class Effect { Read, View, Dialog };
+    enum class Effect { Read, View, Edit, File, Dialog };
     struct Tool {
         QString id;
         QString title;
@@ -33,6 +31,8 @@ private:
         QJsonObject outputs;
         QString plugin;
         QJsonObject inputs{};
+        // Short description for planners / MCP clients: what the tool reads or does.
+        QString summary;
     };
     bool available(const Tool &tool) const;
     const Tool *lookup(const QString &id) const;

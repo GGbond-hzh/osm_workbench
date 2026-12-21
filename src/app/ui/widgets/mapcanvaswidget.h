@@ -78,6 +78,12 @@ public:
     void setMapScene(std::shared_ptr<const MapScene> scene);
     void setMapLayers(const QVector<MapSceneLayer> &layers);
     void setBounds(const osm::Bounds &bounds);
+    // 新建的空白图层还没有任何要素，工作区算不出地理范围；但画布上的网格、
+    // 坐标换算（经纬度↔像素）与绘制工具都依赖范围，没有范围就什么也做不了。
+    // 按中心点与范围边长（米）构造一个 WGS84 经纬度范围并应用到画布。
+    static osm::Bounds extentAround(double centerLon, double centerLat, double spanMeters);
+    void setViewExtent(double centerLon, double centerLat, double spanMeters);
+    osm::Bounds viewBounds() const { return m_bounds; }
     void clearBounds();
     bool hasBounds() const { return m_hasBounds; }
 

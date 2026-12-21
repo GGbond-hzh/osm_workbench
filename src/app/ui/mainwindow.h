@@ -17,6 +17,8 @@
 #pragma once
 
 #include <QHash>
+#include <QJsonObject>
+#include <QList>
 #include <QMainWindow>
 #include <QPointer>
 #include <QSet>
@@ -28,6 +30,7 @@
 #include "ui/theme.h"
 
 #include <functional>
+#include <memory>
 
 QT_BEGIN_NAMESPACE
 class QAction;
@@ -67,6 +70,9 @@ class TagDistributionDock;
 class TopologyDock;
 class ToolboxDock;
 class TaskProgressWidget;
+class WorkbenchAgent;
+class McpControlServer;
+class McpApprovalDialog;
 
 class MainWindow : public QMainWindow
 {
@@ -80,6 +86,8 @@ public:
     void openFileFromCommandLine(const QString &path);
     // 打开工程文件（供 main.cpp 的位置参数与拖放复用）；失败时已弹过提示
     bool openProject(const QString &path);
+    // 工作台工具注册表（MCP 后端）；界面上的入口在「设置 → MCP 服务…」
+    const WorkbenchAgent *workbenchAgent() const { return m_workbenchAgent.get(); }
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -166,6 +174,8 @@ private:
 
     // 已实现功能的处理器（在 registerHandlers() 中登记）
     void actNewWorkspace();
+    // 新建空白 OSM 文件并立即作为新的文件图层加载（文件 → 新建 OSM 文件（图层）…）
+    void actNewOsmLayer();
     void actOpenFile();
     void actBatchProcess();
     void actOpenNavigation();
@@ -239,6 +249,11 @@ private:
     void actZoomIn();
     void actZoomOut();
     void actZoomFit();
+    // 视图 → 定位到经纬度…：给地图设定视野中心与范围（新建空白图层也用它确定编辑区域）
+    void actGoToLocation();
+    // 空白图层的默认编辑范围：优先用最近一次有数据（或定位过）的地图中心，
+    // 否则用默认城市坐标与约 400 米的显示范围（WGS84 经纬度）。
+    osm::Bounds defaultBlankEditBounds() const;
     void actShowRoadmap();
     void actShowNavigationFormatInfo();
     void actShowManual();
@@ -296,7 +311,18 @@ private:
     void readSettings();
     void writeSettings();
 
+    void showMcpSettings();
+    void showNextMcpApproval();
+    void onMcpApprovalFinished(const QString &requestId);
+
     AppController *m_ctrl = nullptr;
+
+    // MCP 接入：工具引擎 + 本机控制端点 + 视图操作确认框
+    std::unique_ptr<WorkbenchAgent> m_workbenchAgent;
+    McpControlServer *m_mcpServer = nullptr;
+    McpApprovalDialog *m_mcpApprovalDialog = nullptr;
+    QList<QJsonObject> m_mcpApprovals;
+    QString m_mcpCurrentApproval;
 
     QHash<QString, QAction *> m_actions;                    // id -> 唯一 QAction
     QHash<QString, std::function<void()>> m_handlers;       // id -> 已实现功能的处理器
@@ -328,7 +354,6 @@ private:
     RoadmapDock *m_roadmapDock = nullptr;
     TopologyDock *m_topologyDock = nullptr;
     ToolboxDock *m_toolboxDock = nullptr;
-    QDockWidget *m_agentDock = nullptr;
     TaskProgressWidget *m_taskProgress = nullptr;
 
     // 状态栏

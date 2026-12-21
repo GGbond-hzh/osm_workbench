@@ -22,6 +22,8 @@ add_library(osm_core SHARED
     io/format/osmbinaryreader.cpp
     io/format/osmbinarywriter.cpp
     io/format/osmjsonexporter.cpp
+    io/format/osmxmlwriter.cpp
+    io/format/osmxmlwriter.h
     io/format/projectfile.cpp
     io/format/navdata.cpp
     io/format/navwire.cpp
