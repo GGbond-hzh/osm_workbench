@@ -350,6 +350,11 @@ if(WIN32)
     target_link_libraries(tst_projectworkflow PRIVATE psapi dwmapi shell32)
 endif()
 add_test(NAME tst_projectworkflow COMMAND tst_projectworkflow -platform offscreen)
+set(OSM_AGENT_TEST_PLUGIN_DIR "" CACHE PATH "Trusted directory containing the demo and spatial test DLLs")
+if(WIN32 AND OSM_AGENT_TEST_PLUGIN_DIR)
+    add_test(NAME tst_agent_external COMMAND tst_projectworkflow -platform offscreen agentExternalPlugins)
+    set_tests_properties(tst_agent_external PROPERTIES TIMEOUT 45)
+endif()
 set_tests_properties(tst_projectworkflow PROPERTIES TIMEOUT 90)
 
 # 作业4 用户体验：快捷键清单/冲突、用户手册内容与导出、主题三模式、对话框离屏构建。
@@ -527,6 +532,12 @@ if(WIN32)
     get_filename_component(_osm_qt_root "${_osm_qt_bin}" DIRECTORY)
     set_tests_properties(${_osm_all_tests} PROPERTIES
         ENVIRONMENT "PATH=${_osm_path_escaped};QT_QPA_PLATFORM_PLUGIN_PATH=${_osm_qt_root}/plugins/platforms;QT_QPA_FONTDIR=$ENV{WINDIR}/Fonts")
+endif()
+
+set_property(TEST tst_projectworkflow APPEND PROPERTY ENVIRONMENT "OSM_AGENT_TEST_PLUGIN_DIR=" "OSM_AGENT_FIXTURE=")
+if(TEST tst_agent_external)
+    set_property(TEST tst_agent_external APPEND PROPERTY ENVIRONMENT
+        "OSM_AGENT_TEST_PLUGIN_DIR=${OSM_AGENT_TEST_PLUGIN_DIR}" "OSM_AGENT_FIXTURE=")
 endif()
 
 # 临时开发工具：把地图渲染成 PNG，目视检查标注效果。

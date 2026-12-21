@@ -29,6 +29,7 @@ namespace app {
 
 class ActionRegistry
 {
+    friend class PluginManager;
 public:
     static ActionRegistry &instance()
     {
@@ -42,6 +43,7 @@ public:
         if (id.isEmpty() || !handler)
             return;
         m_handlers.insert(id, std::move(handler));
+        m_owners.insert(id, m_registeringFile);
     }
 
     bool hasHandler(const QString &id) const { return m_handlers.contains(id); }
@@ -52,11 +54,14 @@ public:
     /** 仅供测试断言「注册确实生效」。 */
     int count() const { return m_handlers.size(); }
 
-    void removeHandler(const QString &id) { m_handlers.remove(id); }
-    void clear() { m_handlers.clear(); }
+    QString ownerFile(const QString &id) const { return m_owners.value(id); }
+    void removeHandler(const QString &id) { m_handlers.remove(id); m_owners.remove(id); }
+    void clear() { m_handlers.clear(); m_owners.clear(); }
 
 private:
     ActionRegistry() = default;
+    QString m_registeringFile;
+    QHash<QString, QString> m_owners;
     QHash<QString, std::function<void()>> m_handlers;
 };
 

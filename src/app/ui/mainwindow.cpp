@@ -39,6 +39,7 @@
 #include "ui/docks/coordinatedock.h"
 #include "ui/docks/eventlogdock.h"
 #include "ui/docks/featureinfodock.h"
+#include "agent/agentdock.h"
 #include "ui/docks/editordock.h"
 #include "ui/docks/attributedock.h"
 #include "ui/docks/allchecksdock.h"
@@ -480,7 +481,7 @@ void MainWindow::buildMenus()
         toolbarMenu->addAction(it.value()->toggleViewAction());
 
     QMenu *dockMenu = viewMenu->addMenu(tr("面板"));
-    const QStringList dockOrder = { QStringLiteral("ToolboxDock"), QStringLiteral("CoordinateDock"), QStringLiteral("BrowserDock"), QStringLiteral("LayersDock"), QStringLiteral("OverviewDock"),
+    const QStringList dockOrder = { QStringLiteral("AgentDock"), QStringLiteral("ToolboxDock"), QStringLiteral("CoordinateDock"), QStringLiteral("BrowserDock"), QStringLiteral("LayersDock"), QStringLiteral("OverviewDock"),
                                     QStringLiteral("FeatureInfoDock"), QStringLiteral("EditorDock"),
                                     QStringLiteral("AttributeDock"),
                                     QStringLiteral("AllChecksDock"),
@@ -741,6 +742,9 @@ void MainWindow::buildDocks()
         connect(component.first, &QDockWidget::visibilityChanged, action, &QAction::setChecked);
     }
     m_toolboxDock = new ToolboxDock(m_actions, this);
+    m_agentDock = new AgentDock(m_ctrl, m_canvas, m_actions,
+        [this](const QString &id) { triggerFeature(id); }, this);
+    m_docks.insert(m_agentDock->objectName(), m_agentDock);
     arrangeComponentDocks();
 
     for (QDockWidget *dock : { static_cast<QDockWidget *>(m_toolboxDock),
@@ -4027,7 +4031,7 @@ void MainWindow::arrangeComponentDocks()
     const QList<QDockWidget *> docks = {m_browserDock, m_layersDock, m_overviewDock, m_tagsDock,
         m_topologyDock, m_propertiesDock, m_eventDock, m_featureInfoDock, m_editorDock,
         m_attributeDock, m_allChecksDock, m_qualityDashboardDock, m_roadmapDock, m_toolboxDock,
-        m_coordinateDock};
+        m_coordinateDock, m_agentDock};
     for (auto *dock : docks) {
         dock->hide();
         dock->setFloating(false);
@@ -4052,6 +4056,9 @@ void MainWindow::arrangeComponentDocks()
     addDockWidget(Qt::RightDockWidgetArea, m_roadmapDock);
     tabifyDockWidget(m_toolboxDock, m_coordinateDock);
     tabifyDockWidget(m_toolboxDock, m_roadmapDock);
+    addDockWidget(Qt::RightDockWidgetArea, m_agentDock);
+    tabifyDockWidget(m_toolboxDock, m_agentDock);
+    m_agentDock->hide();
 
     addDockWidget(Qt::RightDockWidgetArea, m_overviewDock);
     splitDockWidget(m_toolboxDock, m_overviewDock, Qt::Vertical);

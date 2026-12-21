@@ -1,4 +1,8 @@
 #include "appcontroller.h"
+#include "agent/agentdock.h"
+#include "plugin/apppluginhost.h"
+#include "plugin/pluginmanager.h"
+#include "ui/actionregistry.h"
 #include "io/format/navwriter.h"
 #include "io/format/osmbinarywriter.h"
 #include "io/parser/osmparser.h"
@@ -41,6 +45,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QPlainTextEdit>
+#include <QProcess>
 #include <QSettings>
 #include <QScopeGuard>
 #include <QStandardPaths>
@@ -101,6 +106,181 @@ static QStringList crsTreeIds(QTreeWidget *tree)
 class TestProjectWorkflow : public QObject {
     Q_OBJECT
 private slots:
+    void agentSelectionAndCommand()
+    {
+        QSettings().clear();
+        AppController controller;
+        app::MainWindow window(&controller);
+        window.show();
+        auto *dock = dynamic_cast<app::AgentDock *>(window.findChild<QDockWidget *>("AgentDock"));
+        QVERIFY(dock);
+        dock->show();
+        dock->raise();
+        auto *canvas = window.findChild<app::MapCanvasWidget *>();
+        QVERIFY(canvas);
+        const auto &agent = dock->agent();
+        auto before = canvas->zoom();
+        QVERIFY(!agent.run("定位选中地物")["ok"].toBool());
+        QVERIFY(!agent.run("查看选区并放大一级")["ok"].toBool());
+        QCOMPARE(canvas->zoom(), before);
+        QVERIFY(!agent.call("view.zoomin", {{"extra",1}})["ok"].toBool());
+        QVERIFY(!agent.run("放大一级并删除选区")["ok"].toBool());
+        QVERIFY(!agent.run("覆盖工程")["ok"].toBool());
+        QVERIFY(!agent.call("file.project.save")["ok"].toBool());
+        QVERIFY(!agent.run("把选区发给外部服务")["ok"].toBool());
+        QVERIFY(!agent.run("运行示例插件")["ok"].toBool());
+        QCOMPARE(canvas->zoom(),before);
+        QVERIFY(controller.addFiles({QStringLiteral(TOPOLOGY_SAMPLE_PATH)}));
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),15000);
+        QVERIFY(!controller.fileLayers().isEmpty());
+        const auto file = controller.fileLayers().first();
+        QVERIFY(file.scene && !file.scene->pointIds.isEmpty());
+        canvas->selectFeature({file.id,file.scene,0,0});
+        QVERIFY(canvas->selectedElement().valid());
+        before = canvas->zoom();
+        const auto result = agent.run("请先读取选区，然后放大一级");
+        QVERIFY2(result["ok"].toBool(),qPrintable(result["message"].toString()));
+        const auto steps = result["steps"].toArray();
+        QCOMPARE(steps.size(),2);
+        QCOMPARE(steps.at(0).toObject()["output"].toObject()["id"].toString(),
+                 QString::number(file.scene->pointIds.first()));
+        QCOMPARE(steps.at(1).toObject()["tool"].toString(), "view.zoomin");
+        QCOMPARE(canvas->zoom(),before*1.35);
+        const auto focus = agent.run("定位选中地物");
+        QVERIFY(focus["ok"].toBool());
+        QCOMPARE(focus["steps"].toArray().size(),2);
+        QVERIFY(!agent.call("selection.focus",{{"id","stale"},{"type","node"},{"layerId",file.id}})["ok"].toBool());
+        QVERIFY(!agent.call("selection.focus")["ok"].toBool());
+        QVERIFY(!controller.fileLayers().first().modified);
+        auto *input = dock->findChild<QLineEdit *>("AgentInput");
+        auto *history = dock->findChild<QPlainTextEdit *>("AgentHistory");
+        QVERIFY(input && history);
+        input->setText("查看工作区");
+        input->returnPressed();
+        QVERIFY(history->toPlainText().contains("文件图层 1"));
+        for (const auto &entry : agent.tools()) {
+            auto tool = entry.toObject();
+            QVERIFY(!tool["effect"].toString().isEmpty());
+            QCOMPARE(tool["inputSchema"].toObject()["type"].toString(),"object");
+            QCOMPARE(tool["outputSchema"].toObject()["type"].toString(),"object");
+            QCOMPARE(tool["source"].toString(),"native");
+        }
+    }
+
+    void agentExternalPlugins()
+    {
+        // Run in an isolated process. Never discover DLLs from a default path here.
+        const QString root = qEnvironmentVariable("OSM_AGENT_TEST_PLUGIN_DIR");
+        if (root.isEmpty()) QSKIP("Set OSM_AGENT_TEST_PLUGIN_DIR to a trusted test directory");
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        const QStringList dlls{"osm_plugin_example.dll","osm_plugin_spatial.dll"};
+        for (const auto &dll : dlls)
+            QVERIFY(QFile::copy(QDir(root).filePath(dll),fixture.filePath(dll)));
+        QProcess session;
+        auto env = QProcessEnvironment::systemEnvironment();
+        env.insert("OSM_AGENT_FIXTURE",fixture.path());
+        session.setProcessEnvironment(env);
+        session.setProcessChannelMode(QProcess::MergedChannels);
+        const auto report = fixture.filePath("session.txt");
+        session.start(QCoreApplication::applicationFilePath(),
+                      {"-platform","offscreen","agentPluginSession","-o",report+",txt"});
+        QVERIFY(session.waitForFinished(30000));
+        QFile log(report);
+        QVERIFY2(log.open(QIODevice::ReadOnly),session.readAll().constData());
+        const auto result = log.readAll();
+        qInfo().noquote() << QString::fromLocal8Bit(result);
+        QCOMPARE(session.exitStatus(),QProcess::NormalExit);
+        QCOMPARE(session.exitCode(),0);
+        QVERIFY(result.contains("Manual and Agent matched org.example.demo.hello"));
+        QVERIFY(result.contains("Manual and Agent matched org.osmworkbench.spatial.tools"));
+
+        // The previous host has exited. Only disposable copies enter the real removal queue.
+        QSettings settings;
+        settings.clear();
+        QStringList files;
+        for (const auto &dll : dlls) files << fixture.filePath(dll);
+        settings.setValue("plugins/pendingRemove",files);
+        app::PluginManager::applyPendingRemovals();
+        for (const auto &file : files) QVERIFY(!QFileInfo::exists(file));
+        AppController controller;
+        app::AppPluginHost host(&controller.providerRegistry(),&controller);
+        QCOMPARE(app::PluginManager::instance().loadAll(fixture.path(),&host),0);
+        app::MainWindow window(&controller);
+        auto *dock = dynamic_cast<app::AgentDock *>(window.findChild<QDockWidget *>("AgentDock"));
+        QVERIFY(dock);
+        QVERIFY(!dock->agent().call("org.example.demo.hello")["ok"].toBool());
+        QVERIFY(!dock->agent().run("打开空间分析")["ok"].toBool());
+    }
+
+    void agentPluginSession()
+    {
+        const auto fixture = qEnvironmentVariable("OSM_AGENT_FIXTURE");
+        if (fixture.isEmpty()) QSKIP("Child session only");
+        QSettings settings;
+        settings.clear();
+        AppController controller;
+        app::AppPluginHost host(&controller.providerRegistry(),&controller);
+        auto &manager = app::PluginManager::instance();
+        QCOMPARE(manager.loadAll(fixture, &host),2);
+        app::FeatureCatalog::freeze();
+        app::MainWindow window(&controller);
+        window.show();
+        auto *dock = dynamic_cast<app::AgentDock *>(window.findChild<QDockWidget *>("AgentDock"));
+        QVERIFY(dock);
+        const auto &agent = dock->agent();
+        const auto listed = [&agent](const QString &id) {
+            for (const auto &entry : agent.tools())
+                if (entry.toObject()["id"].toString()==id) return true;
+            return false;
+        };
+        const QStringList ids{"org.example.demo.hello","org.osmworkbench.spatial.tools"};
+        const QStringList phrases{"示例插件打招呼","打开空间分析"};
+        for (int i=0; i<ids.size(); ++i) {
+            const auto id = ids.at(i);
+            QVERIFY2(listed(id),qPrintable(id));
+            QAction *manual = nullptr;
+            for (auto *action : window.findChildren<QAction *>())
+                if (action->data().toString()==id) manual = action;
+            QVERIFY(manual);
+            // Observe the actual plugin dialog, then dismiss it without performing any operations.
+            QString observed;
+            QTimer observer;
+            connect(&observer,&QTimer::timeout,&window,[&] {
+                auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                observed = QString::fromLatin1(dialog->metaObject()->className())+" "+dialog->windowTitle();
+                if (auto *box = qobject_cast<QMessageBox *>(dialog)) observed += " "+box->text();
+                dialog->reject();
+            });
+            observer.start(25);
+            manual->trigger();
+            const auto expected = observed;
+            QVERIFY(!expected.isEmpty());
+            if (i==0) QVERIFY(expected.contains("插件命令执行成功"));
+            else QVERIFY(expected.contains("空间"));
+            observed.clear();
+            const auto result = agent.run(phrases.at(i));
+            QVERIFY(result["ok"].toBool());
+            QCOMPARE(observed,expected);
+            qInfo().noquote() << "Manual and Agent matched" << id << expected;
+            observed.clear();
+            const QString file = app::ActionRegistry::instance().ownerFile(id);
+            QVERIFY(!file.isEmpty());
+            settings.setValue("plugins/pendingRemove",QStringList{file});
+            QVERIFY(!listed(id));
+            QVERIFY(!agent.call(id)["ok"].toBool());
+            QVERIFY(observed.isEmpty());
+            settings.remove("plugins/pendingRemove");
+            settings.setValue("plugins/disabled",QStringList{id.section('.',0,-2)});
+            QVERIFY(!listed(id));
+            settings.remove("plugins/disabled");
+            app::ActionRegistry::instance().removeHandler(id);
+            QVERIFY(!agent.run(phrases.at(i))["ok"].toBool());
+            QVERIFY(!listed(id));
+        }
+        settings.clear();
+    }
     void reopenedSpatialSelection();
     void openNavigationFromFileMenu();
     void navigationFormatFeatureImplemented()

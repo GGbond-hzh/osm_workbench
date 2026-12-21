@@ -92,6 +92,8 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
 
     # ---- 界面外壳 ----
     ui/mainwindow.cpp
+    agent/workbenchagent.cpp
+    agent/agentdock.cpp
     ui/mainwindow.h
     ui/theme.cpp
     ui/glassstyle.cpp

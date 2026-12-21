@@ -328,6 +328,7 @@ private:
     RoadmapDock *m_roadmapDock = nullptr;
     TopologyDock *m_topologyDock = nullptr;
     ToolboxDock *m_toolboxDock = nullptr;
+    QDockWidget *m_agentDock = nullptr;
     TaskProgressWidget *m_taskProgress = nullptr;
 
     // 状态栏

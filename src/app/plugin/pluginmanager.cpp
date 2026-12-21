@@ -10,6 +10,8 @@
 // ============================================================================
 
 #include "plugin/pluginmanager.h"
+#include "ui/actionregistry.h"
+#include <QScopedValueRollback>
 
 #include "plugin/host.h"
 #include "plugin/iplugin.h"
@@ -156,6 +158,7 @@ int PluginManager::loadAll(const QString &directory, core::plugin::Host *host)
         QString error;
         bool ok = false;
         try {
+            QScopedValueRollback<QString> owner(ActionRegistry::instance().m_registeringFile, path);
             ok = plugin->initialize(host, &error);
         } catch (const std::exception &ex) {
             error = QString::fromUtf8(ex.what());
