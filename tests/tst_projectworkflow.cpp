@@ -1,5 +1,6 @@
 #include "appcontroller.h"
 #include "agent/workbenchagent.h"
+#include "agent/mcpcontrolserver.h"
 #include "plugin/apppluginhost.h"
 #include "plugin/pluginmanager.h"
 #include "ui/actionregistry.h"
@@ -569,6 +570,94 @@ private slots:
             QVERIFY(!listed(id));
         }
         settings.clear();
+    }
+
+    void loomscapeMcpSession()
+    {
+        // Run only as an isolated test with an explicit trusted plugin directory.
+        const auto root = qEnvironmentVariable("LOOM_MCP_FIXTURE");
+        if (root.isEmpty() || !QCoreApplication::arguments().contains("loomscapeMcpSession"))
+            QSKIP("Dedicated Loomscape integration process only");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QSettings().clear();
+        QVERIFY(QFile::exists(QDir(root).filePath("loomscape.dll")));
+        QFile map(dir.filePath("test.osm"));
+        QVERIFY(map.open(QIODevice::WriteOnly));
+        map.write("<osm><way id='1'/><way id='2'/></osm>");
+        map.close();
+        QImage image(24,24,QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        QVERIFY(image.save(dir.filePath("view.png")));
+        AppController controller;
+        app::AppPluginHost host(&controller.providerRegistry(),&controller);
+        core::plugin::SelectionSnapshot selected{"campus",map.fileName(),"way",1,{}};
+        host.selectionReader = [&] { return selected; };
+        QCOMPARE(app::PluginManager::instance().loadAll(root,&host),1);
+        app::FeatureCatalog::freeze();
+        app::MainWindow window(&controller,nullptr,host.docks);
+        window.show();
+        const auto runtime = dir.filePath("mcp.json");
+        const auto name = "gallery_test_"+QString::number(QCoreApplication::applicationPid());
+        qputenv("OSM_WORKBENCH_MCP_RUNTIME_FILE",runtime.toUtf8());
+        qputenv("OSM_WORKBENCH_MCP_AUDIT_FILE",dir.filePath("audit").toUtf8());
+        qputenv("OSM_WORKBENCH_MCP_SERVER_NAME",name.toUtf8());
+        app::McpControlServer server(*window.workbenchAgent(),&controller);
+        QVERIFY(server.start());
+        QFile file(runtime);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QString token = QJsonDocument::fromJson(file.readAll()).object().value("token").toString();
+        QVERIFY(!token.isEmpty());
+        McpTestClient client;
+        QVERIFY(client.open(name));
+        QVERIFY(client.request("hello",{{"token",token},{"client","gallery-test"}})["ok"].toBool());
+        const auto listed = [&] { return QJsonDocument(client.request("listTools")).toJson(); };
+        QVERIFY(listed().contains("loomscape.gallery"));
+        QJsonObject target{{"layerId","campus"},{"type","way"},{"id","1"}};
+        auto call = [&](QString tool,QJsonObject args) {
+            return client.request("callTool",{{"name",tool},{"arguments",args}})["result"].toObject();
+        };
+        int approvals=0;
+        connect(&server,&app::McpControlServer::approvalRequested,&server,[&](QJsonObject req){
+            server.answerApproval(req["requestId"].toString(),++approvals>1);
+        },Qt::QueuedConnection);
+        auto attach=target;
+        attach["path"]=dir.filePath("view.png");
+        QVERIFY(!call("loomscape.attach",attach)["ok"].toBool());
+        QCOMPARE(call("loomscape.gallery",target)["output"].toObject()["count"].toInt(-1),0);
+        const auto result=call("loomscape.attach",attach);
+        QVERIFY2(result["ok"].toBool(),qPrintable(result["message"].toString()));
+        QCOMPARE(call("loomscape.gallery",target)["output"].toObject()["count"].toInt(),1);
+        selected.id=2;
+        QVERIFY(!call("loomscape.gallery",target)["ok"].toBool());
+        target["id"]="2";
+        auto link=target;
+        link["hash"]=result["output"].toObject()["hash"];
+        QVERIFY(call("loomscape.link",link)["ok"].toBool());
+        QCOMPARE(approvals,3);
+        QCOMPARE(call("loomscape.gallery",target)["output"].toObject()["count"].toInt(),1);
+        QProcess bridge;
+        bridge.start(QCoreApplication::applicationDirPath()+"/osm_workbench.exe",{"--mcp"});
+        QVERIFY(bridge.waitForStarted());
+        QByteArray buffer;
+        auto rpc=[&](int seq,QString method,QJsonObject params) {
+            bridge.write(mcpRequestLine({{"jsonrpc","2.0"},{"id",seq},{"method",method},{"params",params}}));
+            return waitForMcpLine(bridge,buffer,8000)["result"].toObject();
+        };
+        QVERIFY(rpc(1,"initialize",{{"protocolVersion","2025-06-18"}}).contains("capabilities"));
+        bridge.write(mcpRequestLine({{"jsonrpc","2.0"},{"method","notifications/initialized"}}));
+        const auto tools=QJsonDocument(rpc(2,"tools/list",{})).toJson();
+        for (const auto &name : {"loomscape_gallery","loomscape_attach","loomscape_link"})
+            QVERIFY(tools.contains(name));
+        const auto gallery=rpc(3,"tools/call",{{"name","loomscape_gallery"},{"arguments",target}});
+        QVERIFY(!gallery["isError"].toBool(true));
+        QVERIFY(QJsonDocument(gallery).toJson().contains(link["hash"].toString().toUtf8()));
+        bridge.closeWriteChannel();
+        QVERIFY(bridge.waitForFinished(5000));
+        QSettings().setValue("plugins/disabled",QStringList{"org.osmworkbench.loomscape"});
+        QVERIFY(!listed().contains("loomscape."));
+        QVERIFY(!call("loomscape.gallery",target)["ok"].toBool());
+        QSettings().clear();
     }
 
     void agentMcpControlAndTools()

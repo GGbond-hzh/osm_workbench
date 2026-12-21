@@ -25,6 +25,7 @@
 #include <QtCore/qvector.h>
 
 #include <memory>
+#include <QPointer>
 #include <vector>
 
 QT_BEGIN_NAMESPACE
@@ -61,6 +62,7 @@ public:
         Status status = Status::NotAPlugin;
         QString message;///< 失败原因或成功提示
         core::plugin::BuildKey buildKey;
+        QPointer<QObject> instance;
     };
 
     static PluginManager &instance();

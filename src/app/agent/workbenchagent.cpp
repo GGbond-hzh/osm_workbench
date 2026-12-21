@@ -3,6 +3,7 @@
 #include "featuresearch.h"
 #include "osmfileutil.h"
 #include "plugin/pluginmanager.h"
+#include "plugin/referencegallery.h"
 #include "ui/actionregistry.h"
 #include "ui/widgets/mapcanvaswidget.h"
 
@@ -243,6 +244,18 @@ WorkbenchAgent::WorkbenchAgent(AppController *ctrl, MapCanvasWidget *map,
             {"relations","integer"},{"workspaceLayers","integer"},{"bytes","integer"},
             {"elapsedMs","number"}}, {}, {{"layerId",stringField()},{"path",stringField()}},
          "把指定文件图层按当前工作区数据（含已应用编辑）导出到本机文件；格式按后缀：.osm（OSM XML）、.osmx、.json、.geojson、.sqlite、.osmnav。目标文件必须不存在且不能是工作区源文件。"},
+        {"loomscape.gallery", "读取当前地物图库", Effect::Read,
+         {{"count","integer"},{"images",arrayOf(QJsonObject{{"type","object"}})}},
+         "org.osmworkbench.loomscape",identity,
+         "使用 selection.read 的 layerId、type 和 id，列出当前地物图片的 hash、标题、描述、用途和部位，不返回原图或路径。"},
+        {"loomscape.attach", "关联本地图片", Effect::File,
+         {{"hash","string"},{"added","boolean"}}, "org.osmworkbench.loomscape",
+         {{"layerId","string"},{"type","string"},{"id","string"},{"path","string"}},
+         "将用户指定的本地图片绝对路径关联到当前地物。先调用 selection.read，需确认，不覆盖已有标注。"},
+        {"loomscape.link", "复用已关联图片", Effect::Edit,
+         {{"hash","string"},{"added","boolean"}}, "org.osmworkbench.loomscape",
+         {{"layerId","string"},{"type","string"},{"id","string"},{"hash","string"}},
+         "将 loomscape.gallery 返回的图片 hash 关联到同图层当前选中的地物，不修改原关联。"},
         {"org.example.demo.hello", "示例插件打招呼",
          Effect::Dialog, dialog, "org.example.demo", {}, "打开示例插件的问候对话框。"},
         {"org.osmworkbench.spatial.tools", "打开空间分析",
@@ -250,21 +263,33 @@ WorkbenchAgent::WorkbenchAgent(AppController *ctrl, MapCanvasWidget *map,
     };
 }
 
+static core::plugin::ReferenceGalleryV1 *galleryProvider()
+{
+    const auto owner = ActionRegistry::instance().ownerFile("org.osmworkbench.loomscape.bind");
+    for (const auto &entry : PluginManager::instance().entries())
+        if (entry.file==owner && entry.id=="org.osmworkbench.loomscape"
+            && entry.status==PluginManager::Status::Loaded)
+            return dynamic_cast<core::plugin::ReferenceGalleryV1 *>(entry.instance.data());
+    return nullptr;
+}
+
 bool WorkbenchAgent::available(const Tool &tool) const
 {
-    if (tool.effect==Effect::Read || tool.effect==Effect::Edit || tool.effect==Effect::File) return true;
+    if (tool.plugin.isEmpty() && (tool.effect==Effect::Read || tool.effect==Effect::Edit || tool.effect==Effect::File)) return true;
     // No QAction exists for these view tools: they are driven by the agent with
     // validated identity arguments, so availability is about the workspace.
     if (tool.id=="selection.select") return true;
     if (tool.id=="view.center") return true;
     if (tool.id=="selection.focus") return canvas->selectedElement().valid();
-    auto *action = actions.value(tool.id);
+    const bool gallery = tool.plugin=="org.osmworkbench.loomscape";
+    const auto command = gallery ? QStringLiteral("org.osmworkbench.loomscape.bind") : tool.id;
+    auto *action = actions.value(command);
     if (!action || !action->isEnabled()) return false;
     if (tool.plugin.isEmpty()) return tool.effect==Effect::View;
 
     const auto &registry = ActionRegistry::instance();
-    const auto owner = registry.ownerFile(tool.id);
-    if (!registry.hasHandler(tool.id) || owner.isEmpty() || !QFileInfo(owner).isFile()) return false;
+    const auto owner = registry.ownerFile(command);
+    if (!registry.hasHandler(command) || owner.isEmpty() || !QFileInfo(owner).isFile()) return false;
     // The manager retains DLLs until exit. Revoke the Agent's capability as soon
     // as the normal settings dialog marks a file for removal or disables it.
     const QSettings settings;
@@ -272,6 +297,10 @@ bool WorkbenchAgent::available(const Tool &tool) const
         || settings.value("plugins/pendingRemove").toStringList().contains(owner)) return false;
     const auto &manager = PluginManager::instance();
     if (manager.disabledIds().contains(tool.plugin)) return false;
+    if (gallery) {
+        auto *provider = galleryProvider();
+        return provider && provider->galleryReady();
+    }
     for (const auto &entry : manager.entries()) {
         if (entry.file==owner && entry.id==tool.plugin && entry.status==PluginManager::Status::Loaded)
             return true;
@@ -318,7 +347,13 @@ QJsonObject WorkbenchAgent::call(const QString &id, const QJsonObject &arguments
     if (controller->busy() && id!="edit.state") return error("工作区正忙，请稍后重试。");
     QJsonObject output;
     QString message;
-    if (id=="selection.read") {
+    if (tool->plugin=="org.osmworkbench.loomscape") {
+        auto *provider = galleryProvider();
+        if (!provider) return error("图库不可用。");
+        const auto failure = provider->galleryCall(id,arguments,output);
+        if (!failure.isEmpty()) return error(failure);
+        message = tool->title;
+    } else if (id=="selection.read") {
         const auto s = canvas->selectedElement();
         if (!s.valid() || s.layer<0 || s.layer>2) return error("请先在地图上选择一个地物。");
         const QString type = QStringList{"node","way","relation"}.at(s.layer);

@@ -180,6 +180,7 @@ int PluginManager::loadAll(const QString &directory, core::plugin::Host *host)
         }
 
         entry.status = Status::Loaded;
+        entry.instance = instance;
         entry.message = QStringLiteral("初始化成功");
         m_entries.append(entry);
         ++loaded;
