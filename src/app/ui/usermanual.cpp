@@ -1,6 +1,6 @@
 // ============================================================================
 // usermanual.cpp —— 用户手册解析、功能参考生成与导出
-// 所属：src/app/ui（osm_workbench 可执行目标）
+// 所属：src/app/ui（mapworker 可执行目标）
 //
 // 作用：实现 usermanual.h 声明的全部能力。
 // 思路：章节按 Markdown 二级标题（"## "）切分；功能参考直接遍历
@@ -71,7 +71,7 @@ QString UserManual::sourceMarkdown()
 
     // 资源缺失时的兜底：查看器仍然能打开，并明确告知用户手册正文不可用
     return QStringLiteral(
-        "# OSM Workbench 用户手册\n\n"
+        "# Mapworker 用户手册\n\n"
         "## 1. 快速开始\n\n"
         "本次构建未包含用户手册正文（资源 :/docs/user-manual.md 缺失）。\n\n"
         "基本流程：打开 OSM 文件 → 等待解析 → 查看右侧概览/检查结果 → "

@@ -1,6 +1,6 @@
 // ============================================================================
 // app/plugin/apppluginhost.cpp —— 宿主能力的实现
-// 所属：src/app（osm_workbench 可执行目标）
+// 所属：src/app（mapworker 可执行目标）
 //
 // 作用：把 core::plugin::FeatureContribution 翻译成 app::FeatureSpec，
 //       写进功能目录，并把处理器放进 ActionRegistry。

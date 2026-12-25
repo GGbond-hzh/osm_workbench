@@ -1,6 +1,6 @@
 // ============================================================================
 // topologyworker.h —— GUI 后台拓扑检查任务 TopologyWorker
-// 所属：src/app（osm_workbench 可执行目标）
+// 所属：src/app（mapworker 可执行目标）
 //
 // 作用：声明 run()（在子线程里完整解析源文件并跑一次拓扑检查）与 cancel()
 //       （置原子取消标志）；finished 信号携带 TopologyReport、耗时与净峰值内存。

@@ -1,6 +1,6 @@
 // ============================================================================
 // theme.h —— 语义色板定义
-// 所属：src/app/ui（osm_workbench 可执行目标）
+// 所属：src/app/ui（mapworker 可执行目标）
 //
 // 作用：定义 ThemeMode（深色/浅色）与 Theme（一组语义颜色），把原本散落在
 //       QML Main.qml:42-60 的 19 个 color 属性搬进 C++，供 QPalette、QSS 与

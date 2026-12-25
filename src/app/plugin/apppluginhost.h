@@ -1,6 +1,6 @@
 // ============================================================================
 // app/plugin/apppluginhost.h —— 宿主能力的实现（core::plugin::Host）
-// 所属：src/app（osm_workbench 可执行目标）
+// 所属：src/app（mapworker 可执行目标）
 //
 // 职责：把插件提出的两类请求落到具体位置：
 //   · providers()          → AppController 持有的 DataProviderRegistry

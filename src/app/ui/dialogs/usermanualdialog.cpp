@@ -1,6 +1,6 @@
 // ============================================================================
 // usermanualdialog.cpp —— 用户手册查看器实现
-// 所属：src/app/ui/dialogs（osm_workbench 可执行目标）
+// 所属：src/app/ui/dialogs（mapworker 可执行目标）
 //
 // 作用：装配目录/正文/搜索三部分，并实现跨章节查找。
 // 思路：每章单独 setMarkdown，QTextBrowser 自带查找与高亮；跨章搜索按章节
@@ -31,7 +31,7 @@ UserManualDialog::UserManualDialog(QWidget *parent)
     : QDialog(parent)
 {
     setObjectName(QStringLiteral("UserManualDialog"));
-    setWindowTitle(tr("使用说明 — OSM Workbench"));
+    setWindowTitle(tr("使用说明 — Mapworker"));
     setAttribute(Qt::WA_DeleteOnClose);
     setMinimumSize(860, 560);
     resize(1020, 700);

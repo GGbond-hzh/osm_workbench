@@ -1,6 +1,6 @@
 // ============================================================================
 // topologyworker.cpp —— TopologyWorker 实现：完整解析 + 拓扑检查
-// 所属：src/app（osm_workbench 可执行目标）
+// 所属：src/app（mapworker 可执行目标）
 //
 // 作用：run() 打开文件 → .osmx 走 OsmBinaryReader、其余经工厂创建解析器 →
 //       强制 summaryOnly = false 完整读入 → qa::checkTopology 三项一次算完 →

@@ -1,6 +1,6 @@
 // ============================================================================
 // appcontroller.cpp —— 控制器实现：线程调度、状态拼装与线程回收
-// 所属：src/app（osm_workbench 可执行目标）
+// 所属：src/app（mapworker 可执行目标）
 //
 // 作用：parse()/exportTo() 创建 worker + QThread 并接线信号；onParseFinished
 //       把统计同时写入结构化字段（计数/耗时/内存/范围）与概览文本，并填充

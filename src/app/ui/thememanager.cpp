@@ -1,6 +1,6 @@
 // ============================================================================
 // thememanager.cpp —— 主题应用实现（QPalette + 全局 QSS）
-// 所属：src/app/ui（osm_workbench 可执行目标）
+// 所属：src/app/ui（mapworker 可执行目标）
 //
 // 作用：buildPalette() 把语义色映射到 QPalette 角色；buildStyleSheet() 生成
 //       扁平化 QSS；apply() 把两者交给 QApplication。

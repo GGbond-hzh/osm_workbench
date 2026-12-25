@@ -1,6 +1,6 @@
 // ============================================================================
 // featurecatalog.cpp —— 功能目录的全部条目
-// 所属：src/app/ui（osm_workbench 可执行目标）
+// 所属：src/app/ui（mapworker 可执行目标）
 //
 // 作用：实现 FeatureCatalog::all()（一张 46 条目的静态表）、find()、byJob()
 //       与若干显示名转换。
@@ -532,7 +532,7 @@ QVector<FeatureSpec> FeatureCatalog::buildAll()
     add(D(F(QStringLiteral("help.shortcuts"), tr("快捷键一览"), kHelp, Impl, NoJob,
              QStringLiteral("keyboard"), {}, 30, QKeySequence(Qt::CTRL | Qt::Key_F1)),
           tr("按类别搜索当前功能的全部快捷键与画布手势")));
-    add(D(F(QStringLiteral("help.about"), tr("关于 OSM Workbench"), kHelp, Impl, NoJob,
+    add(D(F(QStringLiteral("help.about"), tr("关于 Mapworker"), kHelp, Impl, NoJob,
              QStringLiteral("about"), {}, 40),
           tr("版本、构建信息与工程说明")));
 

@@ -1,6 +1,6 @@
 // ============================================================================
 // fileassociation.h —— 把 .osmwp 关联到本程序（双击工程文件即打开）
-// 所属：src/app（osm_workbench 可执行目标）
+// 所属：src/app（mapworker 可执行目标）
 //
 // 作用：读写「当前用户」级的文件关联，使资源管理器里的 .osmwp 双击能直接
 //       启动本程序并带上文件路径（程序侧由 main.cpp 的位置参数接收）。
@@ -21,10 +21,10 @@
 
 namespace app {
 
-/** ProgID：注册表里代表「OSM Workbench 工程文件」这个类型的标识。 */
+/** ProgID：注册表里代表「Mapworker 工程文件」这个类型的标识。 */
 QString projectProgId();
 
-/** 当前 exe 对应的 open 命令，形如 "D:\...\osm_workbench.exe" "%1"。 */
+/** 当前 exe 对应的 open 命令，形如 "D:\...\mapworker.exe" "%1"。 */
 QString projectOpenCommand();
 
 /** 是否已把 .osmwp 关联到当前可执行文件。 */

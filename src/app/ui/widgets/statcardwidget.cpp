@@ -1,6 +1,6 @@
 // ============================================================================
 // statcardwidget.cpp —— 统计卡片实现
-// 所属：src/app/ui/widgets（osm_workbench 可执行目标）
+// 所属：src/app/ui/widgets（mapworker 可执行目标）
 //
 // 作用：实现卡片的自绘背景、色条与三行文字的配色刷新。
 // 思路：文字颜色一律通过 QPalette 设置（QLabel 的前景色角色是 WindowText），

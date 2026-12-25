@@ -1,6 +1,6 @@
 // ============================================================================
 // exportworker.h —— GUI 后台导出任务 ExportWorker
-// 所属：src/app（osm_workbench 可执行目标）
+// 所属：src/app（mapworker 可执行目标）
 //
 // 作用：声明 run()（读取源数据并按输出后缀写出 .osmx/.json/.osmnav）与 cancel()；
 //       exportFinished/exportFailed 信号回报结果、耗时与失败原因。

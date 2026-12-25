@@ -1,6 +1,6 @@
 // ============================================================================
 // shortcutsdialog.cpp —— 快捷键一览实现
-// 所属：src/app/ui/dialogs（osm_workbench 可执行目标）
+// 所属：src/app/ui/dialogs（mapworker 可执行目标）
 //
 // 作用：装配搜索框与分组表格，并实现过滤。
 // 思路：先按固定分组顺序建树，再按“功能名 + 快捷键 + 状态 + 说明”的拼接文本
@@ -30,7 +30,7 @@ ShortcutsDialog::ShortcutsDialog(QWidget *parent)
     : QDialog(parent)
 {
     setObjectName(QStringLiteral("ShortcutsDialog"));
-    setWindowTitle(tr("快捷键一览 — OSM Workbench"));
+    setWindowTitle(tr("快捷键一览 — Mapworker"));
     setAttribute(Qt::WA_DeleteOnClose);
     setMinimumSize(720, 480);
     resize(820, 620);

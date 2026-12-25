@@ -1,6 +1,6 @@
 // ============================================================================
 // fileassociation.cpp —— Windows 用户级文件关联（HKCU\Software\Classes）
-// 所属：src/app（osm_workbench 可执行目标）
+// 所属：src/app（mapworker 可执行目标）
 //
 // 作用：见头文件。这里只做三件事——拼命令串、写注册表、通知 Shell。
 // 思路：
@@ -33,7 +33,7 @@ namespace {
 constexpr char kProgId[] = "OSMWorkbench.Project";
 constexpr char kExtensionKey[] = ".osmwp";
 constexpr char kContentType[] = "application/x-osm-workbench-project";
-constexpr char kTypeName[] = "OSM Workbench 工程文件";
+constexpr char kTypeName[] = "Mapworker 工程文件";
 
 QSettings classesDb()
 {

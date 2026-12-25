@@ -1,4 +1,4 @@
-# OSM 数据工作台 · 图标生成提示词
+# Mapworker · 图标生成提示词
 
 ## 主提示词（英文，推荐给 Midjourney / Flux / SD / Nano Banana / 即梦）
 

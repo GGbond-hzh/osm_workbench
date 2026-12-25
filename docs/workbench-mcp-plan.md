@@ -1,6 +1,6 @@
 # 工作台 MCP 接入方案（feat/workbench-mcp）
 
-本文是「方案 A」的实施计划与测试用例。目标：让本机 MCP 客户端（WorkBuddy 等）通过 `osm_workbench.exe --mcp` 调用工作台内置工具，读取工作区/选区/质检状态、调整地图视图并截取画布，用于辅助操作与诊断。
+本文是「方案 A」的实施计划与测试用例。目标：让本机 MCP 客户端（WorkBuddy 等）通过 `mapworker.exe --mcp` 调用工作台内置工具，读取工作区/选区/质检状态、调整地图视图并截取画布，用于辅助操作与诊断。
 
 ## 1. 范围
 
@@ -20,7 +20,7 @@
 ## 2. 架构
 
 ```
-MCP 客户端 ──stdio JSON-RPC──▶ osm_workbench.exe --mcp（McpBridge）
+MCP 客户端 ──stdio JSON-RPC──▶ mapworker.exe --mcp（McpBridge）
                                      │ QLocalSocket（本机）
                                      ▼
                          GUI 进程：McpControlServer（由 MainWindow 持有，开关在 设置 → MCP 服务…）
@@ -35,7 +35,7 @@ MCP 客户端 ──stdio JSON-RPC──▶ osm_workbench.exe --mcp（McpBridge�
 
 ### 2.1 运行时文件与发现
 
-- 运行时文件：`%APPDATA%/OSMWorkbench/OSM Workbench/mcp-runtime.json`（即 `QStandardPaths::AppDataLocation`），内容 `{"server":"<名>","token":"<随机>","pid":<pid>}`，仅启用 MCP 时存在。
+- 运行时文件：`%APPDATA%/Mapworker/Mapworker/mcp-runtime.json`（即 `QStandardPaths::AppDataLocation`），内容 `{"server":"<名>","token":"<随机>","pid":<pid>}`，仅启用 MCP 时存在。
 - 服务名：`osm_workbench-agent-<home 路径 SHA1 前 12 位>`，避免与其他用户/实例冲突。
 - 环境变量（测试与调试用，优先级高于默认值）：
   - `OSM_WORKBENCH_MCP_RUNTIME_FILE`：运行时文件路径
@@ -58,7 +58,7 @@ MCP 客户端 ──stdio JSON-RPC──▶ osm_workbench.exe --mcp（McpBridge�
 - 单行上限 256KB，超出断开；非法 JSON 返回错误。
 - `arguments` 缺失按 `{}` 处理。
 
-### 2.3 MCP stdio 协议（`osm_workbench.exe --mcp`）
+### 2.3 MCP stdio 协议（`mapworker.exe --mcp`）
 
 按行分隔的 JSON-RPC 2.0（无 Content-Length 头），`stdout` 只写协议响应，日志/错误走 `stderr` 或不输出。
 
@@ -135,7 +135,7 @@ MCP 客户端 ──stdio JSON-RPC──▶ osm_workbench.exe --mcp（McpBridge�
 | `src/app/ui/dialogs/mcpapprovaldialog.h/.cpp` | 外部视图调用确认框：`McpApprovalLabel`/`McpApprovalAllow`/`McpApprovalDeny`/`McpApprovalRemember` |
 | `src/app/main.cpp` | 识别 `--mcp`，在创建 `QApplication` 前进入无界面桥模式 |
 | `src/app/CMakeLists.txt` | 加入新源文件 |
-| `tests/CMakeLists.txt` | `tst_projectworkflow` 依赖 `osm_workbench` 目标（端到端测试需要 exe） |
+| `tests/CMakeLists.txt` | `tst_projectworkflow` 依赖 `mapworker` 目标（端到端测试需要 exe） |
 | `tests/tst_projectworkflow.cpp` | 新增 `agentMcpControlAndTools`、`agentMcpStdioBridge` 用例 |
 | `docs/workbench-agent.md` | 增加 MCP 一节，指向本文 |
 
@@ -179,7 +179,7 @@ MCP 客户端 ──stdio JSON-RPC──▶ osm_workbench.exe --mcp（McpBridge�
 
 | 编号 | 场景 | 步骤 | 预期 |
 | --- | --- | --- | --- |
-| TC-23 | 进程启动握手 | 以 `--mcp` 启动构建出的 `osm_workbench.exe`，发送 `initialize` | 返回 `protocolVersion`、`capabilities.tools`、`serverInfo.name=osm-workbench` |
+| TC-23 | 进程启动握手 | 以 `--mcp` 启动构建出的 `mapworker.exe`，发送 `initialize` | 返回 `protocolVersion`、`capabilities.tools`、`serverInfo.name=osm-workbench` |
 | TC-24 | 工具列表转换 | 发送 `notifications/initialized` 与 `tools/list` | 收到 `tools` 数组；名称形如 `workspace_summary`（无点号），每项有非空 `description` 和 `inputSchema`；包含 `layer_list`、`view_snapshot` 等 |
 | TC-25 | 只读工具调用 | `tools/call` 调用 `workspace_summary` | `isError:false`，`content[0].type=text`，文本含消息与 JSON 输出 |
 | TC-26 | 快照工具调用 | `tools/call` 调用 `view_snapshot` | `isError:false`，文本中的路径指向真实存在的 PNG 文件 |
@@ -237,7 +237,7 @@ MCP 客户端 ──stdio JSON-RPC──▶ osm_workbench.exe --mcp（McpBridge�
 
 ## 7. 验收标准
 
-- `osm_workbench.exe --mcp` 可被 MCP 客户端（或测试脚本）启动，完成 `initialize → tools/list → tools/call` 全流程。
+- `mapworker.exe --mcp` 可被 MCP 客户端（或测试脚本）启动，完成 `initialize → tools/list → tools/call` 全流程。
 - 上述 TC-01～TC-32 全部通过（TC-32 按既有条件运行）。
 - MCP 默认关闭；未开启时无监听、无运行时文件；开启后仅本机可连接且必须带 token。
 - 任何写数据/删文件/导出/运行外部程序的能力都不出现在 MCP 工具列表中，也不能通过 `tools/call` 调起。
@@ -249,7 +249,7 @@ MCP 客户端 ──stdio JSON-RPC──▶ osm_workbench.exe --mcp（McpBridge�
 运行方式（MSVC + Ninja 调试构建；先 `scripts\env.bat`，本机缺少 SDK 工具路径时把 Windows Kits 的 `bin\10.0.26100.0\x64` 加入 `PATH`）：
 
 ```powershell
-cmake --build build\ninja-debug --target osm_workbench tst_projectworkflow
+cmake --build build\ninja-debug --target mapworker tst_projectworkflow
 ctest --test-dir build\ninja-debug -R "^tst_projectworkflow$" --output-on-failure
 # 或单独跑新增用例
 build\ninja-debug\tst_projectworkflow.exe -platform offscreen agentMcpControlAndTools
@@ -262,7 +262,7 @@ build\ninja-debug\tst_projectworkflow.exe -platform offscreen agentMcpStdioBridg
 {
   "mcpServers": {
     "osm-workbench": {
-      "command": "D:/qt_application/osm_workbench/build/ninja-debug/osm_workbench.exe",
+      "command": "D:/qt_application/osm_workbench/build/ninja-debug/mapworker.exe",
       "args": ["--mcp"]
     }
   }

@@ -22,7 +22,7 @@
 | `.osmx` | 本程序的二进制中间格式（**含数据**） | 同上 |
 | `.osmwp` | 本程序的工程文件（**只含配置**） | 「打开工程…」/ 双击 |
 
-`.osmwp` = OSM Workbench Project。选它的理由：与 `.osmx` 一眼可辨（后者是数据），又不至于像 `.owp` / `.proj` 那样与别的软件撞名；六个字符，资源管理器里不会被截断成难以分辨的样式。
+`.osmwp` = Mapworker Project。选它的理由：与 `.osmx` 一眼可辨（后者是数据），又不至于像 `.owp` / `.proj` 那样与别的软件撞名；六个字符，资源管理器里不会被截断成难以分辨的样式。
 
 识别不只看后缀：读文件时还校验 JSON 里的 `format` 字段，防止把随便一个 `.json` 改名成 `.osmwp` 后当成工程读出一个空工作区。
 
@@ -53,7 +53,7 @@ UTF-8（无 BOM）、缩进 2 空格的 JSON：
 
 ```json
 {
-    "application": "OSM Workbench",
+    "application": "Mapworker",
     "applicationVersion": "0.1",
     "format": "osm-workbench-project",
     "formatVersion": 2,
@@ -183,10 +183,10 @@ HKEY_CURRENT_USER\Software\Classes
 │   ├── Content Type       = application/x-osm-workbench-project
 │   └── OpenWithProgids\OSMWorkbench.Project = (空)
 ├── OSMWorkbench.Project
-│   ├── (Default)          = OSM Workbench 工程文件
+│   ├── (Default)          = Mapworker 工程文件
 │   ├── DefaultIcon        = "<exe 路径>,0"
 │   └── shell\open\command = "<exe 路径>" "%1"
-└── Applications\osm_workbench.exe
+└── Applications\mapworker.exe
     ├── shell\open\command = "<exe 路径>" "%1"
     └── SupportedTypes\.osmwp = (空)
 ```
@@ -196,7 +196,7 @@ HKEY_CURRENT_USER\Software\Classes
 - 最后调用 `SHChangeNotify(SHCNE_ASSOCCHANGED)` 让资源管理器立即刷新图标与双击行为；
 - 再点一次同一菜单项可取消关联；若 `.osmwp` 已被别家程序占用，则拒绝改动。
 
-未安装器/未注册关联时，也可以「打开方式 → 选择其他应用 → 浏览到 osm_workbench.exe」，或在程序内用「文件 → 打开工程…」。
+未安装器/未注册关联时，也可以「打开方式 → 选择其他应用 → 浏览到 mapworker.exe」，或在程序内用「文件 → 打开工程…」。
 
 ## 7. 版本演进
 

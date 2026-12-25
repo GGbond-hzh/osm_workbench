@@ -44,7 +44,7 @@ if errorlevel 1 exit /b 1
 
 echo.
 echo 完成。可执行文件：
-echo     %ROOT%\build\ninja-%CONFIG%\osm_workbench.exe
+echo     %ROOT%\build\ninja-%CONFIG%\mapworker.exe
 echo     %ROOT%\build\ninja-%CONFIG%\osm_cli.exe
 echo 运行图形界面：scripts\run.bat   跑测试：scripts\test.bat
 exit /b 0

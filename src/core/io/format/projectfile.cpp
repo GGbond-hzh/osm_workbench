@@ -166,7 +166,7 @@ QString projectSuffix()
 QString projectFilter()
 {
     // 与 QFileDialog 的过滤器语法一致：说明文字 (*.扩展名)
-    return QStringLiteral("OSM Workbench 工程文件 (*.%1)").arg(QLatin1String(kExtension));
+    return QStringLiteral("Mapworker 工程文件 (*.%1)").arg(QLatin1String(kExtension));
 }
 
 LoadResult read(const QString &filePath)
@@ -199,7 +199,7 @@ LoadResult read(const QString &filePath)
     // 先认门：format 不符的文件（例如随手选的 .json）绝不能按工程读，否则
     // 用户会看到「打开了一个空工作区」这种比报错更糟的结果。
     if (root.value(QStringLiteral("format")).toString() != QLatin1String(kFormatId)) {
-        result.error = QStringLiteral("不是 OSM Workbench 工程文件（缺少 format 标识 %1）。")
+        result.error = QStringLiteral("不是 Mapworker 工程文件（缺少 format 标识 %1）。")
                            .arg(QLatin1String(kFormatId));
         return result;
     }
@@ -418,7 +418,7 @@ bool write(const QString &filePath, const Project &project, QString *error)
     workspace.insert(QStringLiteral("layers"), layers);
 
     QJsonObject root;
-    root.insert(QStringLiteral("application"), QStringLiteral("OSM Workbench"));
+    root.insert(QStringLiteral("application"), QStringLiteral("Mapworker"));
     root.insert(QStringLiteral("applicationVersion"), project.applicationVersion);
     root.insert(QStringLiteral("format"), QLatin1String(kFormatId));
     root.insert(QStringLiteral("formatVersion"), kFormatVersion);

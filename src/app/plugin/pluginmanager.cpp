@@ -1,6 +1,6 @@
 // ============================================================================
 // app/plugin/pluginmanager.cpp —— 插件加载的实现
-// 所属：src/app（osm_workbench 可执行目标）
+// 所属：src/app（mapworker 可执行目标）
 //
 // 作用：按文件名字典序遍历目录、加载 DLL、校验 BuildKey、调用 initialize()。
 // 思路：先 instance() 再 qobject_cast，最后才比 BuildKey——顺序有讲究：

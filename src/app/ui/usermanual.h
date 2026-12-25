@@ -1,6 +1,6 @@
 // ============================================================================
 // usermanual.h —— 用户手册内容源与导出
-// 所属：src/app/ui（osm_workbench 可执行目标）
+// 所属：src/app/ui（mapworker 可执行目标）
 //
 // 作用：把 docs/user-manual.md（编译进 Qt 资源 :/docs/user-manual.md）解析成
 //       按章节目录；在手册末尾追加由 FeatureCatalog 自动生成的功能参考；

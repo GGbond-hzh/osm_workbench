@@ -1,6 +1,6 @@
 // ============================================================================
 // topologydock.h —— 拓扑检查结果面板
-// 所属：src/app/ui/docks（osm_workbench 可执行目标）
+// 所属：src/app/ui/docks（mapworker 可执行目标）
 //
 // 作用：展示 AppController 缓存的 TopologyReport：顶部一行摘要，下面三个标签页
 //       分别列出悬挂边 / 孤立节点 / 重复节点明细，底部一个「导出清单…」按钮。

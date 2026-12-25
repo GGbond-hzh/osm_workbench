@@ -1,6 +1,6 @@
 // ============================================================================
 // presetcatalog.cpp —— 预设 JSON 解析、几何筛选、反查打分与标签合并
-// 所属：src/app/preset（osm_workbench 可执行目标）
+// 所属：src/app/preset（mapworker 可执行目标）
 //
 // 作用：见 presetcatalog.h 的契约说明。这里只写纯逻辑，不碰界面、不开线程。
 // 思路：

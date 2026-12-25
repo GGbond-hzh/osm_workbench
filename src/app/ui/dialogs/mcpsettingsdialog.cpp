@@ -50,7 +50,7 @@ McpSettingsDialog::McpSettingsDialog(McpControlServer *server, QWidget *parent)
     m_status->setTextFormat(Qt::PlainText);
     layout->addWidget(m_status);
 
-    auto *paths = new QLabel(tr("接入命令：osm_workbench.exe --mcp\n审计日志：%1")
+    auto *paths = new QLabel(tr("接入命令：mapworker.exe --mcp\n审计日志：%1")
                                  .arg(QDir::toNativeSeparators(mcpAuditFilePath())), this);
     paths->setObjectName("McpSettingsPaths");
     paths->setWordWrap(true);

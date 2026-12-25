@@ -50,13 +50,13 @@ if defined OSM_SQLITE_ROOT if exist "%OSM_SQLITE_ROOT%\bin" set "PATH=%PATH%;%OS
 if defined OSM_SPATIALITE_ROOT set "PATH=%PATH%;%OSM_SPATIALITE_ROOT%"
 if defined OSM_PG_ROOT if exist "%OSM_PG_ROOT%\bin" set "PATH=%PATH%;%OSM_PG_ROOT%\bin"
 
-set "EXE=%ROOT%\build\ninja-debug\osm_workbench.exe"
-if not exist "%EXE%" set "EXE=%ROOT%\build\ninja-release\osm_workbench.exe"
-if not exist "%EXE%" set "EXE=%ROOT%\build\ninja-debug\osm_workbench.exe"
-if not exist "%EXE%" set "EXE=%ROOT%\build\vs2022\Debug\osm_workbench.exe"
-if not exist "%EXE%" set "EXE=%ROOT%\build\vs2022\Release\osm_workbench.exe"
+set "EXE=%ROOT%\build\ninja-debug\mapworker.exe"
+if not exist "%EXE%" set "EXE=%ROOT%\build\ninja-release\mapworker.exe"
+if not exist "%EXE%" set "EXE=%ROOT%\build\ninja-debug\mapworker.exe"
+if not exist "%EXE%" set "EXE=%ROOT%\build\vs2022\Debug\mapworker.exe"
+if not exist "%EXE%" set "EXE=%ROOT%\build\vs2022\Release\mapworker.exe"
 if not exist "%EXE%" (
-    echo [错误] 没找到已构建的 osm_workbench.exe
+    echo [错误] 没找到已构建的 mapworker.exe
     echo        先运行 scripts\build.bat
     exit /b 1
 )

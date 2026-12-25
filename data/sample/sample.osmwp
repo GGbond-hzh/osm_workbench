@@ -1,5 +1,5 @@
 {
-    "application": "OSM Workbench",
+    "application": "Mapworker",
     "applicationVersion": "0.1",
     "format": "osm-workbench-project",
     "formatVersion": 1,

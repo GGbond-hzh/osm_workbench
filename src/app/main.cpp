@@ -1,6 +1,6 @@
 // ============================================================================
-// main.cpp —— GUI 程序 osm_workbench 的入口
-// 所属：src/app（osm_workbench 可执行目标）
+// main.cpp —— GUI 程序 mapworker 的入口
+// 所属：src/app（mapworker 可执行目标）
 //
 // 作用：创建 QApplication；装配应用图标；把样式固定为 Fusion；注册跨线程
 //       元类型 shared_ptr<osm::OsmData>；加载中文翻译；应用持久化的主题；
@@ -41,7 +41,7 @@
 
 int main(int argc, char *argv[])
 {
-    // Headless MCP bridge: `osm_workbench --mcp` speaks JSON-RPC over
+    // Headless MCP bridge: `mapworker --mcp` speaks JSON-RPC over
     // stdin/stdout and forwards to the running GUI instance. It never creates
     // a QApplication, so it works without a display and does not load plugins.
     for (int i = 1; i < argc; ++i) {
@@ -52,8 +52,8 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
 
     // QSettings 的存储位置由这两个名字决定，必须在读取设置之前设好
-    QCoreApplication::setOrganizationName(QStringLiteral("OSMWorkbench"));
-    QCoreApplication::setApplicationName(QStringLiteral("OSM Workbench"));
+    QCoreApplication::setOrganizationName(QStringLiteral("Mapworker"));
+    QCoreApplication::setApplicationName(QStringLiteral("Mapworker"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.1"));
     // Exercise the deployed executable and its real plugin DLLs in CTest.
     const auto testDock = qEnvironmentVariable("OSM_WB_TEST_STARTUP_DOCK");
@@ -63,7 +63,7 @@ int main(int argc, char *argv[])
         if (!testSettings->isValid()) return 2;
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, testSettings->path());
-        QCoreApplication::setOrganizationName(QStringLiteral("OSMWorkbenchTests"));
+        QCoreApplication::setOrganizationName(QStringLiteral("MapworkerTests"));
     }
 
     // 应用图标（矢量主稿 brand/icon/vector/osm_workbench.svg 光栅化而来）：

@@ -1,6 +1,6 @@
 // ============================================================================
 // propertiesdock.cpp —— 解析信息面板实现
-// 所属：src/app/ui/docks（osm_workbench 可执行目标）
+// 所属：src/app/ui/docks（mapworker 可执行目标）
 //
 // 作用：搭好表单骨架，并在 refresh() 中填充全部字段。
 // 思路：数值一律走 app::formatutils.h 的格式化函数，与概览面板保持同一口径；

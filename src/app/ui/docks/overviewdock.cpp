@@ -1,6 +1,6 @@
 // ============================================================================
 // overviewdock.cpp —— 概览统计面板实现
-// 所属：src/app/ui/docks（osm_workbench 可执行目标）
+// 所属：src/app/ui/docks（mapworker 可执行目标）
 //
 // 作用：装配数据源信息组、2×2 统计卡片网格与解析结果文本，并在
 //       statsChanged/filePathChanged 时刷新。

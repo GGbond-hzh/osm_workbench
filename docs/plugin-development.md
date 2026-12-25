@@ -1,4 +1,4 @@
-# OSM Workbench 插件开发指南
+# Mapworker 插件开发指南
 
 ## MCP 接入
 

@@ -207,7 +207,7 @@ else
     qWarning(...);                             // 目录标了已实现却没人接
 ```
 
-单例本身是安全的：`src/app` 只编进 `osm_workbench` 一个可执行目标，
+单例本身是安全的：`src/app` 只编进 `mapworker` 一个可执行目标，
 不存在第二份。这点与 core 里的单例性质不同，不要一概而论。
 
 ### 7.4 只有一个插件接口
@@ -502,7 +502,7 @@ ctest --test-dir build/ninja-release -R tst_pluginhost
 - 测试：所有链接 `osm_core` 的测试目标都要拿到 DLL。优先"拷到测试 exe 同目录"，
   其次是给 `ctest` 的 `ENVIRONMENT PATH` 前面加上 `$<TARGET_FILE_DIR:osm_core>`
   （见 `tests/CMakeLists.txt:344-374` 已有的机制）。
-- 安装：`install(TARGETS osm_workbench osm_cli osm_core …)`，
+- 安装：`install(TARGETS mapworker osm_cli osm_core …)`，
   插件目录 `install(DIRECTORY ... DESTINATION plugins)`。
 - 插件搜索路径：`<exe目录>/plugins`，可用环境变量 `OSM_WB_PLUGIN_PATH` 覆盖
   （测试与开发都用它，避免往源码树里拷 DLL）。
@@ -557,7 +557,7 @@ CLI 不加载插件，因此没有对应输出——这是 v1 的刻意取舍，
 3. GUI「工具 → 插件 → 示例」出现菜单项，点击后有可见效果。
 4. 故意把插件 BuildKey 改错（改 `_MSC_VER` 或 Debug/Release），
    主程序正常启动、插件被拒绝、日志有明确原因。
-5. `ctest` 全绿；`scripts\build.bat` 后双击 `osm_workbench.exe` 不报缺 DLL；
+5. `ctest` 全绿；`scripts\build.bat` 后双击 `mapworker.exe` 不报缺 DLL；
    `osm_cli` 的行为与改造前完全一致（不加载插件、不新增依赖）。
 6. 全部改造完成后，`grep -rn "DataProviderRegistry::instance" src` 只剩
    定义处与测试——生产路径零单例调用。

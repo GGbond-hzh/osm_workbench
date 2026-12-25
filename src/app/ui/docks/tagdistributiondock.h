@@ -1,6 +1,6 @@
 // ============================================================================
 // tagdistributiondock.h —— 标签分布停靠面板
-// 所属：src/app/ui/docks（osm_workbench 可执行目标）
+// 所属：src/app/ui/docks（mapworker 可执行目标）
 //
 // 作用：用两列表格展示出现次数最多的标签键 Top20，次数列以比例条呈现。
 // 思路：直接复用 AppController 暴露的 TagCountModel（已按次数降序），额外交

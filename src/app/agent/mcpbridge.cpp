@@ -250,8 +250,8 @@ void McpBridge::callControl(const QString &method, const QJsonObject &params, in
 int runMcpStdio(int &argc, char **argv)
 {
     QCoreApplication app(argc, argv);
-    QCoreApplication::setOrganizationName(QStringLiteral("OSMWorkbench"));
-    QCoreApplication::setApplicationName(QStringLiteral("OSM Workbench"));
+    QCoreApplication::setOrganizationName(QStringLiteral("Mapworker"));
+    QCoreApplication::setApplicationName(QStringLiteral("Mapworker"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.1"));
 #ifdef Q_OS_WIN
     _setmode(_fileno(stdin), _O_BINARY);

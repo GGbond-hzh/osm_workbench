@@ -1,5 +1,5 @@
 # ============================================================================
-# CMakeLists.txt（src/app）—— GUI 可执行目标 osm_workbench
+# CMakeLists.txt（src/app）—— GUI 可执行目标 mapworker
 #
 # 作用：编译 GUI 程序（main/appcontroller/parseworker/exportworker/
 #       tagcountmodel + ui/ 下的全部 QtWidgets 界面代码），链接 osm_core 与
@@ -24,7 +24,7 @@ if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
         "${CMAKE_SOURCE_DIR}/src/core/plugin/selectionhost.h")
 endif()
 
-qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
+qt_add_executable(mapworker WIN32 MACOSX_BUNDLE
     main.cpp
     mapscene.cpp
     mapindex.cpp
@@ -219,7 +219,7 @@ qt_add_executable(osm_workbench WIN32 MACOSX_BUNDLE
     ui/docks/qualitydashboarddock.h
 )
 
-target_link_libraries(osm_workbench PRIVATE osm_core Qt6::Widgets Qt6::Network)
+target_link_libraries(mapworker PRIVATE osm_core Qt6::Widgets Qt6::Network)
 
 # ---- 应用图标 ---------------------------------------------------------------
 # 三层是同一份矢量主稿（brand/icon/vector/osm_workbench.svg）的不同产物，
@@ -230,21 +230,21 @@ target_link_libraries(osm_workbench PRIVATE osm_core Qt6::Widgets Qt6::Network)
 #      fileassociation.cpp 注册的 ".osmwp → <exe>,0" 文件关联图标；
 #   3) macOS .icns → 打进 .app 的 Resources，管 Finder/Dock。
 set(OSM_WB_QRC "${CMAKE_SOURCE_DIR}/resources/icons/osm_workbench.qrc")
-set_property(TARGET osm_workbench APPEND PROPERTY
+set_property(TARGET mapworker APPEND PROPERTY
              SOURCES "${OSM_WB_QRC}")
 # 地物预设表：presetcatalog.cpp 按 :/presets/features.json 读取。改 JSON 后
 # 重新编译即生效，不需要改代码（加地物就是这么加）。
 set(OSM_WB_PRESETS_QRC "${CMAKE_SOURCE_DIR}/resources/presets/presets.qrc")
-set_property(TARGET osm_workbench APPEND PROPERTY
+set_property(TARGET mapworker APPEND PROPERTY
              SOURCES "${OSM_WB_PRESETS_QRC}")
 # rcc 生成 qrc_osm_workbench.cpp 需要 AUTORCC（qt_standard_project_setup
 # 在部分 Qt 版本里不默认打开，这里显式指定，避免换机器构建时资源悄悄缺失）。
-set_property(TARGET osm_workbench PROPERTY AUTORCC ON)
+set_property(TARGET mapworker PROPERTY AUTORCC ON)
 
 if(WIN32)
     set(_osm_wb_icon_dir "${CMAKE_SOURCE_DIR}/resources/platform/win")
     set(_osm_wb_rc "${_osm_wb_icon_dir}/osm_workbench.rc")
-    set_property(TARGET osm_workbench APPEND PROPERTY SOURCES "${_osm_wb_rc}")
+    set_property(TARGET mapworker APPEND PROPERTY SOURCES "${_osm_wb_rc}")
     # .rc 用相对文件名引用 .ico，这里把图标目录加进 rc.exe 的头文件搜索路径
     set_source_files_properties("${_osm_wb_rc}" PROPERTIES
         COMPILE_FLAGS "/I\"${_osm_wb_icon_dir}\"")
@@ -252,19 +252,19 @@ endif()
 
 if(APPLE)
     set(_osm_wb_icns "${CMAKE_SOURCE_DIR}/resources/platform/mac/osm_workbench.icns")
-    set_property(TARGET osm_workbench APPEND PROPERTY SOURCES "${_osm_wb_icns}")
+    set_property(TARGET mapworker APPEND PROPERTY SOURCES "${_osm_wb_icns}")
     set_source_files_properties("${_osm_wb_icns}" PROPERTIES
         MACOSX_PACKAGE_LOCATION Resources)
-    set_target_properties(osm_workbench PROPERTIES
+    set_target_properties(mapworker PROPERTIES
         MACOSX_BUNDLE_ICON_FILE osm_workbench.icns
-        MACOSX_BUNDLE_BUNDLE_NAME "OSM Workbench"
-        MACOSX_BUNDLE_GUI_IDENTIFIER "org.osmworkbench.app")
+        MACOSX_BUNDLE_BUNDLE_NAME "Mapworker"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "org.mapworker.app")
 endif()
 
 # 用户手册正文编译进程序资源：:/docs/user-manual.md。文档源文件仍在 docs/，
 # 应用内查看与“生成用户手册”共用这一份内容，避免两处各写一遍。
 # 用 FILES + BASE 形式（直接传 .qrc 的旧写法在 Qt 6.10 不会生成资源源文件）。
-qt_add_resources(osm_workbench "user_manual"
+qt_add_resources(mapworker "user_manual"
     PREFIX "/docs"
     BASE "${CMAKE_SOURCE_DIR}/docs"
     FILES "${CMAKE_SOURCE_DIR}/docs/user-manual.md"
@@ -275,13 +275,13 @@ qt_add_resources(osm_workbench "user_manual"
 )
 
 # 让 ui/ 内部可以写 "appcontroller.h" / "ui/theme.h" 这类短路径
-target_include_directories(osm_workbench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(mapworker PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 # [改动] 新增：Windows 下链接 psapi 系统库，用于测量进程内存占用（GetProcessMemoryInfo）
 #               dwmapi 用于把窗口标题栏切换成深色（DwmSetWindowAttribute）
 #               shell32 提供 SHChangeNotify，注册 .osmwp 关联后通知外壳刷新
 if(WIN32)
-    target_link_libraries(osm_workbench PRIVATE psapi dwmapi shell32)
+    target_link_libraries(mapworker PRIVATE psapi dwmapi shell32)
 endif()
 
 # 中文翻译。RESOURCE_PREFIX 必须显式写死为 "/i18n"——main.cpp 按
@@ -294,7 +294,7 @@ set(_osm_translation_options)
 if(Qt6_VERSION VERSION_GREATER_EQUAL "6.7")
     list(APPEND _osm_translation_options IMMEDIATE_CALL)
 endif()
-qt_add_translations(osm_workbench
+qt_add_translations(mapworker
     ${_osm_translation_options}
     TS_FILES "${CMAKE_SOURCE_DIR}/resources/osm_workbench_zh_CN.ts"
     RESOURCE_PREFIX "/i18n"
@@ -302,5 +302,5 @@ qt_add_translations(osm_workbench
 
 # 构建期把 Qt / GEOS / SQLite / SpatiaLite 运行库拷到 exe 同目录（见顶层 CMakeLists）
 if(WIN32)
-    osm_deploy_runtime_dlls(osm_workbench)
+    osm_deploy_runtime_dlls(mapworker)
 endif()

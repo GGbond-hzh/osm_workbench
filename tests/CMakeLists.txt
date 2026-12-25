@@ -328,7 +328,7 @@ add_test(NAME tst_layerstyle COMMAND tst_layerstyle -platform offscreen)
 
 # Exercise project restoration and real window actions with the same GUI sources.
 # Omit main.cpp and generated resource/translation sources; tests own QApplication.
-get_target_property(_osm_gui_sources osm_workbench SOURCES)
+get_target_property(_osm_gui_sources mapworker SOURCES)
 set(_osm_workflow_sources)
 foreach(_source IN LISTS _osm_gui_sources)
     if(_source MATCHES "\\.cpp$" AND NOT _source STREQUAL "main.cpp" AND NOT IS_ABSOLUTE "${_source}")
@@ -336,7 +336,7 @@ foreach(_source IN LISTS _osm_gui_sources)
     endif()
 endforeach()
 qt_add_executable(tst_projectworkflow tst_projectworkflow.cpp ${_osm_workflow_sources})
-# 地物预设资源：上面只从 osm_workbench 的 SOURCES 里收 .cpp，.qrc 被过滤掉了。
+# 地物预设资源：上面只从 mapworker 的 SOURCES 里收 .cpp，.qrc 被过滤掉了。
 # 不补这一行，工作流测试里的属性栏会是空列表，和真实程序的行为不一致。
 set_property(TARGET tst_projectworkflow APPEND PROPERTY
              SOURCES "${CMAKE_SOURCE_DIR}/resources/presets/presets.qrc")
@@ -349,7 +349,7 @@ target_compile_definitions(tst_projectworkflow PRIVATE
 if(WIN32)
     target_link_libraries(tst_projectworkflow PRIVATE psapi dwmapi shell32)
 endif()
-add_dependencies(tst_projectworkflow osm_workbench)
+add_dependencies(tst_projectworkflow mapworker)
 add_test(NAME tst_projectworkflow COMMAND tst_projectworkflow -platform offscreen)
 add_library(mcp_fixture MODULE mcp_fixture.cpp)
 set_target_properties(mcp_fixture PROPERTIES AUTOMOC ON

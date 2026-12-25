@@ -1,6 +1,6 @@
 // ============================================================================
 // app/plugin/pluginmanager.h —— 插件发现、校验与加载
-// 所属：src/app（osm_workbench 可执行目标）
+// 所属：src/app（mapworker 可执行目标）
 //
 // 职责：扫描插件目录，逐个用 QPluginLoader 打开，校验接口与 BuildKey，
 //       调用 IPlugin::initialize() 让插件把能力注册进宿主。

@@ -952,7 +952,7 @@
     </message>
     <message>
         <location filename="../src/app/ui/featurecatalog.cpp" line="423"/>
-        <source>关于 OSM Workbench</source>
+        <source>关于 Mapworker</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -1230,7 +1230,7 @@
     <message>
         <location filename="../src/app/ui/mainwindow.cpp" line="195"/>
         <location filename="../src/app/ui/mainwindow.cpp" line="1208"/>
-        <source>OSM Workbench</source>
+        <source>Mapworker</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -1520,7 +1520,7 @@
     </message>
     <message>
         <location filename="../src/app/ui/mainwindow.cpp" line="846"/>
-        <source>&lt;p&gt;&lt;b&gt;OSM Workbench&lt;/b&gt; —— OSM 数据解析、清洗质检与标准化导出工具。&lt;/p&gt;&lt;p&gt;&lt;b&gt;基本流程&lt;/b&gt;&lt;/p&gt;&lt;ol&gt;&lt;li&gt;&lt;b&gt;打开文件&lt;/b&gt;：菜单「文件 → 打开 OSM 文件…」（Ctrl+O），或把 .osm / .pbf / .osmx 文件直接拖进窗口。&lt;/li&gt;&lt;li&gt;&lt;b&gt;开始解析&lt;/b&gt;：按 F5 或点工具栏的「开始解析」。解析在后台线程进行，可随时按 Shift+F5 取消。大文件会先弹确认框。&lt;/li&gt;&lt;li&gt;&lt;b&gt;查看结果&lt;/b&gt;：右侧「概览」显示要素计数与耗时，「标签分布」显示出现次数最多的标签键，「解析信息」汇总文件与范围信息，「事件日志」记录每一步操作。&lt;/li&gt;&lt;li&gt;&lt;b&gt;导出结果&lt;/b&gt;：点工具栏的「导出…」，在保存对话框里选择格式（OSMX 二进制中间格式 / JSON）；菜单「文件 → 导出为 OSMX…/导出为 JSON…」可直接指定格式。中央画布会按数据的地理范围绘制经纬度网格——范围取自源文件的声明，PBF 这类不含范围声明的数据则按节点经纬度极值推算。&lt;/li&gt;&lt;li&gt;&lt;b&gt;拓扑检查（作业2）&lt;/b&gt;：菜单「工具 → 数据清洗与质检（作业2）」下的「悬挂边检测」「孤立节点检测」「重复节点检测」三项。第一次点击会完整读取源文件并一次算完三项，结果缓存下来，因此再点另外两项只是切换标签页，不会重新解析。右侧「拓扑检查」面板列出问题清单并在地图上标注问题点，双击任意一行可把画布定位到该点；「导出清单…」可导出 CSV 作为数据质量报告。&lt;/li&gt;&lt;/ol&gt;&lt;p&gt;&lt;b&gt;尚未实现的功能&lt;/b&gt;：菜单「工具」下按作业分组列出了后续计划实现的全部功能，点击任意一项会弹出该功能的算法规划说明；「帮助 → 功能路线图」可按作业总览进度。&lt;/p&gt;&lt;p&gt;&lt;b&gt;界面布局&lt;/b&gt;：所有面板都可以拖动、浮动、堆叠为标签页，布局会自动记忆；「视图 → 重置界面布局」可恢复默认。&lt;/p&gt;</source>
+        <source>&lt;p&gt;&lt;b&gt;Mapworker&lt;/b&gt; —— OSM 数据解析、清洗质检与标准化导出工具。&lt;/p&gt;&lt;p&gt;&lt;b&gt;基本流程&lt;/b&gt;&lt;/p&gt;&lt;ol&gt;&lt;li&gt;&lt;b&gt;打开文件&lt;/b&gt;：菜单「文件 → 打开 OSM 文件…」（Ctrl+O），或把 .osm / .pbf / .osmx 文件直接拖进窗口。&lt;/li&gt;&lt;li&gt;&lt;b&gt;开始解析&lt;/b&gt;：按 F5 或点工具栏的「开始解析」。解析在后台线程进行，可随时按 Shift+F5 取消。大文件会先弹确认框。&lt;/li&gt;&lt;li&gt;&lt;b&gt;查看结果&lt;/b&gt;：右侧「概览」显示要素计数与耗时，「标签分布」显示出现次数最多的标签键，「解析信息」汇总文件与范围信息，「事件日志」记录每一步操作。&lt;/li&gt;&lt;li&gt;&lt;b&gt;导出结果&lt;/b&gt;：点工具栏的「导出…」，在保存对话框里选择格式（OSMX 二进制中间格式 / JSON）；菜单「文件 → 导出为 OSMX…/导出为 JSON…」可直接指定格式。中央画布会按数据的地理范围绘制经纬度网格——范围取自源文件的声明，PBF 这类不含范围声明的数据则按节点经纬度极值推算。&lt;/li&gt;&lt;li&gt;&lt;b&gt;拓扑检查（作业2）&lt;/b&gt;：菜单「工具 → 数据清洗与质检（作业2）」下的「悬挂边检测」「孤立节点检测」「重复节点检测」三项。第一次点击会完整读取源文件并一次算完三项，结果缓存下来，因此再点另外两项只是切换标签页，不会重新解析。右侧「拓扑检查」面板列出问题清单并在地图上标注问题点，双击任意一行可把画布定位到该点；「导出清单…」可导出 CSV 作为数据质量报告。&lt;/li&gt;&lt;/ol&gt;&lt;p&gt;&lt;b&gt;尚未实现的功能&lt;/b&gt;：菜单「工具」下按作业分组列出了后续计划实现的全部功能，点击任意一项会弹出该功能的算法规划说明；「帮助 → 功能路线图」可按作业总览进度。&lt;/p&gt;&lt;p&gt;&lt;b&gt;界面布局&lt;/b&gt;：所有面板都可以拖动、浮动、堆叠为标签页，布局会自动记忆；「视图 → 重置界面布局」可恢复默认。&lt;/p&gt;</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -1550,12 +1550,12 @@
     </message>
     <message>
         <location filename="../src/app/ui/mainwindow.cpp" line="899"/>
-        <source>关于 OSM Workbench</source>
+        <source>关于 Mapworker</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
         <location filename="../src/app/ui/mainwindow.cpp" line="900"/>
-        <source>&lt;p&gt;&lt;b&gt;OSM Workbench&lt;/b&gt; %1&lt;/p&gt;&lt;p&gt;一个 OpenStreetMap 数据处理工具：解析（XML / PBF / 自定义二进制中间格式）、统计、数据清洗与质检、坐标转换与标准化导出。&lt;/p&gt;&lt;p&gt;&lt;b&gt;构建信息&lt;/b&gt;&lt;br/&gt;Qt 版本：%2&lt;br/&gt;程序版本：%3&lt;/p&gt;&lt;p&gt;界面仿照 merkaartor 的经典桌面 GIS 布局：菜单栏 + 工具栏 + 可停靠面板 + 中央地图画布 + 状态栏。&lt;/p&gt;</source>
+        <source>&lt;p&gt;&lt;b&gt;Mapworker&lt;/b&gt; %1&lt;/p&gt;&lt;p&gt;一个 OpenStreetMap 数据处理工具：解析（XML / PBF / 自定义二进制中间格式）、统计、数据清洗与质检、坐标转换与标准化导出。&lt;/p&gt;&lt;p&gt;&lt;b&gt;构建信息&lt;/b&gt;&lt;br/&gt;Qt 版本：%2&lt;br/&gt;程序版本：%3&lt;/p&gt;&lt;p&gt;界面仿照 merkaartor 的经典桌面 GIS 布局：菜单栏 + 工具栏 + 可停靠面板 + 中央地图画布 + 状态栏。&lt;/p&gt;</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -1692,7 +1692,7 @@
     </message>
     <message>
         <location filename="../src/app/ui/mainwindow.cpp" line="1210"/>
-        <source>%1 — OSM Workbench</source>
+        <source>%1 — Mapworker</source>
         <translation type="unfinished"></translation>
     </message>
     <message>

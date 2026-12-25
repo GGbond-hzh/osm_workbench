@@ -1,6 +1,6 @@
 // ============================================================================
 // thememanager.h —— 主题单例
-// 所属：src/app/ui（osm_workbench 可执行目标）
+// 所属：src/app/ui（mapworker 可执行目标）
 //
 // 作用：持有当前 Theme，提供 setMode()/toggle() 切换，并把主题应用到整个
 //       QApplication（QPalette + 全局 QSS），切换时发出 themeChanged()。

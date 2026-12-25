@@ -6,7 +6,7 @@
 
 ## 1. 概述
 
-第一阶段实现 OSM XML 解析器：流式解析 `.osm` 文件中的 node / way / relation 及标签，结果保存为自定义二进制中间格式 `.osmx`，并提供 JSON 导出用于调试。核心逻辑位于静态库 `osm_core`（仅依赖 QtCore），GUI（`osm_workbench`）与命令行（`osm_cli`）均为薄前端。
+第一阶段实现 OSM XML 解析器：流式解析 `.osm` 文件中的 node / way / relation 及标签，结果保存为自定义二进制中间格式 `.osmx`，并提供 JSON 导出用于调试。核心逻辑位于静态库 `osm_core`（仅依赖 QtCore），GUI（`mapworker`）与命令行（`osm_cli`）均为薄前端。
 
 ## 2. 数据结构
 

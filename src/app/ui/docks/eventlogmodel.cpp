@@ -1,6 +1,6 @@
 // ============================================================================
 // eventlogmodel.cpp —— 事件日志模型实现
-// 所属：src/app/ui/docks（osm_workbench 可执行目标）
+// 所属：src/app/ui/docks（mapworker 可执行目标）
 //
 // 作用：实现头部插入（带裁剪）与角色取值。
 // 思路：插入与裁剪都走 beginInsertRows/beginRemoveRows 精确通知，避免整体

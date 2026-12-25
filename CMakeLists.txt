@@ -12,7 +12,7 @@
 # ============================================================================
 
 cmake_minimum_required(VERSION 3.25)
-project(osm_workbench VERSION 0.1 LANGUAGES CXX)
+project(mapworker VERSION 0.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -219,13 +219,13 @@ enable_testing()
 add_subdirectory(tests)
 
 include(GNUInstallDirs)
-install(TARGETS osm_workbench osm_cli osm_core
+install(TARGETS mapworker osm_cli osm_core
     BUNDLE DESTINATION .
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
 )
 qt_generate_deploy_app_script(
-    TARGET osm_workbench
+    TARGET mapworker
     OUTPUT_SCRIPT deploy_script
     NO_UNSUPPORTED_PLATFORM_ERROR
 )

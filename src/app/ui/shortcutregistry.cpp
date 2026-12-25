@@ -1,6 +1,6 @@
 // ============================================================================
 // shortcutregistry.cpp —— 快捷键分组与冲突检查实现
-// 所属：src/app/ui（osm_workbench 可执行目标）
+// 所属：src/app/ui（mapworker 可执行目标）
 //
 // 作用：遍历 FeatureCatalog 生成 ShortcutEntry，并追加画布手势。
 // 思路：按 id 前缀分组，顺序固定，保证对话框每次都一样；重复检查用

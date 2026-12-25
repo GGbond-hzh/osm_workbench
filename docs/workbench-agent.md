@@ -5,7 +5,7 @@
 ## 启用与配置
 
 1. 打开「设置 → MCP 服务…」，勾选「启用 MCP 服务（仅本机）」。勾选后立即在本机命名管道（Windows）/ 域套接字（Unix）上启动控制端点，并把服务名与随机 token 写入运行时文件 `mcp-runtime.json`；取消勾选立即停止监听并删除该文件。开关状态持久化到 `QSettings`（`agent/mcpEnabled`），下次启动自动恢复；若启动失败会复位为关闭并写入事件日志。
-2. 客户端以 `osm_workbench.exe --mcp` 作为 stdio MCP 服务器接入（无界面模式，按行 JSON-RPC 2.0，只做转发，不创建第二个工作区）。支持 `initialize`、`tools/list`、`tools/call`、`ping`。WorkBuddy 的 `mcp.json` 写法见 `docs/workbench-mcp-plan.md` 第 8 节。
+2. 客户端以 `mapworker.exe --mcp` 作为 stdio MCP 服务器接入（无界面模式，按行 JSON-RPC 2.0，只做转发，不创建第二个工作区）。支持 `initialize`、`tools/list`、`tools/call`、`ping`。WorkBuddy 的 `mcp.json` 写法见 `docs/workbench-mcp-plan.md` 第 8 节。
 3. 工具清单由 `WorkbenchAgent::tools()` 统一声明，MCP 客户端通过 `tools/list` 获取；界面上不再有「可用工具」面板按钮。
 
 ## 工具与权限
@@ -55,13 +55,13 @@
 
 ## 复测
 
-在已配置 MSVC、Qt 和项目依赖的构建环境中，`tst_projectworkflow` 覆盖：工具注册表调用与越权拒绝（`workbenchAgentTools`）、MCP 设置/确认框/审计（`agentMcpControlAndTools`）、MCP 编辑全流程（`agentMcpEditing`：编辑会话、新建/移动/改标签/删除、按坐标建线与建面、撤销重做、拒绝路径、记住编辑许可、源文件不被修改）、MCP 文件操作（`agentMcpFiles`：新建空白 OSM 图层、导出 `.osm`/`.osmx`、OSM XML 往返校验、拒绝覆盖已有文件）、空白图层默认编辑范围与 `view.center` / `view.gotolocation`（`blankLayerDefaultExtent`）、新建 OSM 对话框的参考系/范围换算与端到端流程（`newOsmFileDialogRangeAndCrs`、`newOsmLayerDialogFlow`）、`osm_workbench.exe --mcp` 端到端桥接（`agentMcpStdioBridge`），以及外部插件门控（`agentPluginSession` / `agentExternalPlugins`）。下列命令复用已配置的调试构建树（先进入 `scripts\env.bat` 环境）：
+在已配置 MSVC、Qt 和项目依赖的构建环境中，`tst_projectworkflow` 覆盖：工具注册表调用与越权拒绝（`workbenchAgentTools`）、MCP 设置/确认框/审计（`agentMcpControlAndTools`）、MCP 编辑全流程（`agentMcpEditing`：编辑会话、新建/移动/改标签/删除、按坐标建线与建面、撤销重做、拒绝路径、记住编辑许可、源文件不被修改）、MCP 文件操作（`agentMcpFiles`：新建空白 OSM 图层、导出 `.osm`/`.osmx`、OSM XML 往返校验、拒绝覆盖已有文件）、空白图层默认编辑范围与 `view.center` / `view.gotolocation`（`blankLayerDefaultExtent`）、新建 OSM 对话框的参考系/范围换算与端到端流程（`newOsmFileDialogRangeAndCrs`、`newOsmLayerDialogFlow`）、`mapworker.exe --mcp` 端到端桥接（`agentMcpStdioBridge`），以及外部插件门控（`agentPluginSession` / `agentExternalPlugins`）。下列命令复用已配置的调试构建树（先进入 `scripts\env.bat` 环境）：
 
 ```powershell
 $plugins = (Resolve-Path out/fixtures).Path
 $env:OSM_WB_TEST_PLUGIN_DIR = $plugins
 cmake -S . -B out "-DOSM_AGENT_TEST_PLUGIN_DIR=$plugins"
-cmake --build out --target osm_workbench tst_projectworkflow tst_pluginhost tst_pluginabi tst_featurecatalog tst_mapcanvas
+cmake --build out --target mapworker tst_projectworkflow tst_pluginhost tst_pluginabi tst_featurecatalog tst_mapcanvas
 ctest --test-dir out -R 'tst_(agent_external|projectworkflow|pluginhost|pluginabi|featurecatalog|mapcanvas)$' --output-on-failure
 ```
 

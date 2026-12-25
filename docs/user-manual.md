@@ -1,6 +1,6 @@
-# OSM Workbench 用户手册
+# Mapworker 用户手册
 
-本手册面向使用 OSM Workbench 处理 OpenStreetMap 数据的桌面用户。它按“打开数据 → 检查质量 → 清洗/编辑 → 坐标转换 → 导出”的实际工作顺序组织，并给出界面位置、操作步骤、结果口径与常见问题。
+本手册面向使用 Mapworker 处理 OpenStreetMap 数据的桌面用户。它按“打开数据 → 检查质量 → 清洗/编辑 → 坐标转换 → 导出”的实际工作顺序组织，并给出界面位置、操作步骤、结果口径与常见问题。
 
 > 版本：0.1（第 4 次作业版）
 > 适用平台：Windows 10/11；界面为 Qt Widgets 桌面布局。
@@ -388,7 +388,7 @@ osm_cli <input.osm|input.pbf|input.osmx>
 - 「帮助 → 功能路线图」：按作业查看全部功能与实现状态；
 - 「帮助 → 快捷键一览」`Ctrl+F1`：搜索快捷键；
 - 「帮助 → 生成用户手册…」：把本手册导出为 Markdown、HTML 与 Word 可打开的 `.doc`，并附当前版本功能清单；
-- 「帮助 → 关于 OSM Workbench」：版本与构建信息。
+- 「帮助 → 关于 Mapworker」：版本与构建信息。
 
 ![用户手册查看器](images/manual-viewer.png)
 

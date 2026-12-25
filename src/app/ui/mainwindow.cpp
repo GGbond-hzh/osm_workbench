@@ -1,6 +1,6 @@
 // ============================================================================
 // mainwindow.cpp —— 主窗口实现
-// 所属：src/app/ui（osm_workbench 可执行目标）
+// 所属：src/app/ui（mapworker 可执行目标）
 //
 // 作用：装配菜单栏、工具栏、停靠面板、中央地图画布与状态栏；把控制器信号接
 //       到界面刷新；分发全部功能动作。
@@ -302,7 +302,7 @@ MainWindow::MainWindow(AppController *ctrl, QWidget *parent,
     , m_ctrl(ctrl)
 {
     setObjectName(QStringLiteral("MainWindow"));
-    setWindowTitle(tr("OSM Workbench"));
+    setWindowTitle(tr("Mapworker"));
 
     // 初始尺寸必须按屏幕可用区域收缩。字号默认按 DPI 放大，在高 DPI 的小屏
     // 上（例如 2560×1600 @200%，逻辑分辨率为 1280×800）写死的 1360×860 会
@@ -1535,7 +1535,7 @@ void MainWindow::actNewWorkspace()
     m_ctrl->clearWorkspace(true);
     m_editorDock->finishSession();
     m_eventDock->clearEvents();
-    // 新建工作区 = 换一个工程：路径与状态都清掉，标题回到「OSM Workbench」
+    // 新建工作区 = 换一个工程：路径与状态都清掉，标题回到「Mapworker」
     m_projectPath.clear();
     m_projectDirty = false;
     m_projectRestorePending = false;
@@ -3077,8 +3077,8 @@ void MainWindow::actGenerateManual()
 
 void MainWindow::actShowAbout()
 {
-    showNotice(this, QMessageBox::Information, tr("关于 OSM Workbench"),
-               tr("<p><b>OSM Workbench</b> %1</p>"
+    showNotice(this, QMessageBox::Information, tr("关于 Mapworker"),
+               tr("<p><b>Mapworker</b> %1</p>"
                   "<p>一个 OpenStreetMap 数据处理工具：解析（XML / PBF / 自定义二进制中间格式）、"
                   "统计、数据清洗与质检、坐标转换与标准化导出。</p>"
                   "<p><b>构建信息</b><br/>"
@@ -4226,14 +4226,14 @@ void MainWindow::updateActionStates()
 void MainWindow::updateWindowTitle()
 {
     const QString name = m_ctrl->sourceFileName();
-    QString title = tr("OSM Workbench");
+    QString title = tr("Mapworker");
     if (!m_projectPath.isEmpty()) {
         // 打开了工程就以工程为单位命名：它才是"用户以为自己打开的那个东西"
-        title = tr("%1 — OSM Workbench").arg(QFileInfo(m_projectPath).completeBaseName());
+        title = tr("%1 — Mapworker").arg(QFileInfo(m_projectPath).completeBaseName());
         if (m_projectDirty)
             title += tr("（工程未保存）");
     } else if (!name.isEmpty()) {
-        title = tr("%1 — OSM Workbench").arg(name);
+        title = tr("%1 — Mapworker").arg(name);
     }
     if (m_ctrl->fileLayers().size() > 1)
         title += tr("（%1 个文件图层）").arg(m_ctrl->fileLayers().size());

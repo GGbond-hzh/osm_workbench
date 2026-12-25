@@ -692,7 +692,7 @@ private slots:
         QCOMPARE(approvals,3);
         QCOMPARE(call("loomscape.gallery",target)["output"].toObject()["count"].toInt(),1);
         QProcess bridge;
-        bridge.start(QCoreApplication::applicationDirPath()+"/osm_workbench.exe",{"--mcp"});
+        bridge.start(QCoreApplication::applicationDirPath()+"/mapworker.exe",{"--mcp"});
         QVERIFY(bridge.waitForStarted());
         QByteArray buffer;
         auto rpc=[&](int seq,QString method,QJsonObject params) {
@@ -1098,9 +1098,9 @@ private slots:
         QVERIFY(QFile::exists(runtimeFile));
 
 #ifdef Q_OS_WIN
-        const QString exe = QCoreApplication::applicationDirPath() + "/osm_workbench.exe";
+        const QString exe = QCoreApplication::applicationDirPath() + "/mapworker.exe";
 #else
-        const QString exe = QCoreApplication::applicationDirPath() + "/osm_workbench";
+        const QString exe = QCoreApplication::applicationDirPath() + "/mapworker";
 #endif
         QVERIFY2(QFileInfo::exists(exe), qPrintable(exe));
 
@@ -3554,7 +3554,7 @@ int main(int argc, char **argv)
     QApplication application(argc, argv);
     QStandardPaths::setTestModeEnabled(true);
     QTemporaryDir settings;
-    QCoreApplication::setOrganizationName("OSMWorkbenchTests");
+    QCoreApplication::setOrganizationName("MapworkerTests");
     QCoreApplication::setApplicationName("ProjectWorkflow");
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());

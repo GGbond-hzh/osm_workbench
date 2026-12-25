@@ -1,6 +1,6 @@
 // ============================================================================
 // topologyissuemodel.h —— 拓扑问题清单的表格模型
-// 所属：src/app/ui/docks（osm_workbench 可执行目标）
+// 所属：src/app/ui/docks（mapworker 可执行目标）
 //
 // 作用：把 qa::TopologyReport 里的一类问题明细（悬挂边 / 孤立节点 / 重复节点）
 //       适配成 QTableView 能吃的表格：列集合随问题类型变化，行的前景色随

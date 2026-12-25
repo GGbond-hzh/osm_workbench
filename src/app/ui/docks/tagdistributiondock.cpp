@@ -1,6 +1,6 @@
 // ============================================================================
 // tagdistributiondock.cpp —— 标签分布面板实现
-// 所属：src/app/ui/docks（osm_workbench 可执行目标）
+// 所属：src/app/ui/docks（mapworker 可执行目标）
 //
 // 作用：装配 QTableView + TagBarDelegate，维护空态切换与列宽策略。
 // 思路：键名列可伸缩、次数列固定宽度，保证条形长度在同一标尺下可比。模型

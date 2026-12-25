@@ -1,6 +1,6 @@
 // ============================================================================
 // tagcountmodel.cpp —— TagCountModel 实现（列定义、表头与整表替换）
-// 所属：src/app（osm_workbench 可执行目标）
+// 所属：src/app（mapworker 可执行目标）
 //
 // 作用：实现 rowCount/columnCount/data/headerData/roleNames/setRows/maxCount。
 // 思路：DisplayRole 按列返回标签键或次数；次数列右对齐、键列左对齐，均由

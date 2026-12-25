@@ -38,7 +38,7 @@ private:
     QString m_clientLabel = QStringLiteral("MCP 客户端");
 };
 
-// Entry point of `osm_workbench.exe --mcp`. Runs a QCoreApplication (no GUI)
+// Entry point of `mapworker.exe --mcp`. Runs a QCoreApplication (no GUI)
 // and serves newline-delimited JSON-RPC 2.0 on stdin/stdout.
 int runMcpStdio(int &argc, char **argv);
 

@@ -1,6 +1,6 @@
 // ============================================================================
 // cleanworker.cpp —— CleanWorker 实现：检查 → 清洗 → 复检 → 地图场景
-// 所属：src/app（osm_workbench 可执行目标）
+// 所属：src/app（mapworker 可执行目标）
 //
 // 作用：run() 取数据（工作区快照优先，否则完整解析源文件）→ qa::checkTopology
 //       拿到问题清单 → cleaner::cleanTopology 落地修复 → 对清洗结果再检查一次

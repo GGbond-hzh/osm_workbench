@@ -1,6 +1,6 @@
 // ============================================================================
 // qualitydashboarddock.cpp —— 数据质量仪表盘装配与数据刷新
-// 所属：src/app/ui/docks（osm_workbench 可执行目标）
+// 所属：src/app/ui/docks（mapworker 可执行目标）
 // ============================================================================
 
 #include "qualitydashboarddock.h"

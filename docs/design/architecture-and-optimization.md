@@ -1,8 +1,8 @@
-# OSM 数据工作台 —— 架构、实现与优化说明
+# Mapworker —— 架构、实现与优化说明
 
 - 文档日期：2026-10-10
 - 对应代码版本：`main` 分支 `8742361`
-- 适用范围：核心库 `osm_core`、GUI `osm_workbench`、命令行 `osm_cli`、测试工程
+- 适用范围：核心库 `osm_core`、GUI `mapworker`、命令行 `osm_cli`、测试工程
 - 相关文档：[OSM 解析器设计文档](osm-parser-design.md)｜[解析器测试报告](../reports/parser-test-report.md)｜[UI 验证报告](../reports/ui-validation-report.md)｜[GUI 导出功能规范](../superpowers/specs/2026-09-28-gui-export-design.md)
 
 ---
@@ -48,7 +48,7 @@
 
 ```
 ┌──────────────────────────┐   ┌──────────────────────────┐
-│  osm_workbench (GUI)     │   │  osm_cli (命令行)         │
+│  mapworker (GUI)         │   │  osm_cli (命令行)         │
 │  QtWidgets 界面 + 控制器/工作线程 │   │  QCommandLineParser       │
 └───────────┬──────────────┘   └───────────┬──────────────┘
             │            （薄前端，仅依赖 QtCore + QtWidgets/ZlibPrivate）
@@ -86,7 +86,7 @@ osm_workbench/
 │   │   ├── io/                    中间格式：.osmx 读写 + JSON 流式导出
 │   │   ├── stats/                 统计计算
 │   │   └── qa/                    质检：拓扑检查 + 问题清单 CSV 写出
-│   ├── app/                       GUI 程序 osm_workbench
+│   ├── app/                       GUI 程序 mapworker
 │   │   ├── ui/                    Widgets 界面：主窗口/主题/功能目录/停靠面板/自绘控件
 │   │   └── parseworker · exportworker · topologyworker · tagcountmodel   控制器与后台工作线程
 │   └── cli/                       命令行程序 osm_cli
@@ -153,7 +153,7 @@ osm_workbench/
 | 目标 | 类型 | 链接 | 说明 |
 |------|------|------|------|
 | `osm_core` | 静态库 | Qt6::Core、Qt6::ZlibPrivate | 全部核心逻辑 |
-| `osm_workbench` | 可执行（WIN32） | osm_core、Qt6::Widgets、psapi、dwmapi | 中文翻译 `osm_workbench_zh_CN.qm` 编译进资源（前缀 `/i18n`）；`dwmapi` 用于深色标题栏 |
+| `mapworker` | 可执行（WIN32） | osm_core、Qt6::Widgets、psapi、dwmapi | 中文翻译 `osm_workbench_zh_CN.qm` 编译进资源（前缀 `/i18n`）；`dwmapi` 用于深色标题栏 |
 | `osm_cli` | 可执行 | osm_core、psapi | 控制台程序 |
 | `tst_*` 6 个 | 可执行 | osm_core、Qt6::Test | 单元测试 |
 | `cli_stats_smoke` | CTest 用例 | — | 用样例数据跑 CLI 并匹配关键输出 |
